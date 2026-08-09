@@ -38,5 +38,6 @@ GitHub مرجع اصلی سورس پروژه است. برای هر تغییر، 
 - قواعد ثابت پروژه و Codex: [AGENTS.md](AGENTS.md)
 - تاریخچه تغییرات: [CHANGELOG.md](CHANGELOG.md)
 - راه‌اندازی امن متغیرهای محلی: [.env.example](.env.example)
+- انتشار کنترل‌شدهٔ Worker: [راهنمای Production](docs/PRODUCTION-DEPLOYMENT.md)
 
 هیچ رمز، Token، Backup دیتابیس یا داده واقعی عملیاتی و مالی نباید در GitHub قرار گیرد.
