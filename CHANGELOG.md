@@ -6,6 +6,8 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Manual GitHub Actions Production deployment workflow protected by the `production` environment, mandatory confirmation, repeat validation, Wrangler dry-run, and smoke test.
+- Production deployment guide that keeps D1 migrations separate from Worker deployment and requires backup/preflight before schema changes.
 - Repository-level Codex and contributor rules in `AGENTS.md`.
 - GitHub Actions validation for pull requests and `main`.
 - A safe `.env.example` containing only non-secret local tool defaults.
