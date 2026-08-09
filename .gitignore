@@ -29,6 +29,7 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
 
 # vercel
 .vercel
@@ -39,6 +40,9 @@ next-env.d.ts
 /legacy/server/
 /.wrangler/
 /.deploy-runtime/
+/.deploy-tools/
+/.codex-log/
 /.sites-runtime/
+/backups/
 /outputs/
 /work/
