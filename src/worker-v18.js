@@ -348,8 +348,11 @@ function csvCell(value) {
 }
 
 async function canAccessVehicle(env, profile, vehicleId) {
-  if (profile.canViewAllVehicles) return true;
-  if (profile.canFinance) return Boolean(await env.DB.prepare("SELECT id FROM vehicles WHERE id=?").bind(vehicleId).first());
+  // Always verify the vehicle exists before applying any role-based access rule.
+  // This prevents an operational or management form from referencing an orphan ID.
+  if (profile.canViewAllVehicles || profile.canFinance) {
+    return Boolean(await env.DB.prepare("SELECT id FROM vehicles WHERE id=?").bind(vehicleId).first());
+  }
   const row = await env.DB.prepare(`SELECT id FROM vehicles WHERE id=? AND (
     current_responsible=? OR EXISTS (
       SELECT 1 FROM work_orders WHERE work_orders.vehicle_id=vehicles.id AND (contractor=? OR delivered_by=?)
