@@ -19,6 +19,9 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Fixed
 
+- Forms now reject non-existent vehicle IDs for every role before saving a record.
+- Persian-digit and grouped-number entry works consistently in structured form amount, quantity, and odometer fields.
+- A failed attachment upload no longer presents a saved form as a failed submission, preventing accidental duplicate form records.
 - Repaired the structured business forms migration and internal forms-center failure.
 - Removed the large empty management-dashboard gap with independent responsive columns.
 - Added safe one-time VAPID configuration for device notifications.
