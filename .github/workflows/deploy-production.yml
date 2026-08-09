@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: ${{ inputs.confirmation == 'DEPLOY_PRODUCTION' }}
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'DEPLOY_PRODUCTION' }}
     name: Build, validate, and deploy
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -41,10 +41,10 @@ jobs:
 
     steps:
       - name: Check out approved main
-        uses: actions/checkout@v7
+        uses: actions/checkout@v6
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v6
         with:
           node-version: 22.13.0
           package-manager-cache: false
