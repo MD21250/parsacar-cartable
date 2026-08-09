@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f45a1f">
+  <meta name="description" content="دفتر کنترل مالی، اسناد و خروجی سپیدار پارساکار">
+  <title>مرکز مالی | پارساکار</title>
+  <link rel="stylesheet" href="/workspace-v18.css">
+  <link rel="stylesheet" href="/app-v18.css">
+  <link rel="manifest" href="/manifest-v18.webmanifest">
+</head>
+<body>
+  <div id="loading" class="loading"><span class="spinner"></span><b>در حال آماده‌سازی مرکز مالی…</b></div>
+  <div id="app" hidden>
+    <header class="top">
+      <div class="topin">
+        <div class="brand"><div class="logo">پ</div><div><b>پارساکار</b><small>مرکز کنترل مالی و سپیدار</small></div></div>
+        <div class="user">
+          <a id="dashboardLink" class="v18-dashboard-link" href="/manager-v18" aria-label="بازگشت به داشبورد">داشبورد</a>
+          <a href="/forms-v18">فرم‌های مجموعه</a>
+          <div><b id="userName">—</b><small id="userRole">—</small></div>
+          <a href="/" id="logout">خروج</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section class="hero">
+        <div><small>دفتر مالی قابل کنترل</small><h1>مرکز مالی پارساکار</h1><p>ثبت گردش پول، تطبیق با بانک، اسناد، پرسش از ثبت‌کننده و خروجی کنترل‌شده برای ورود به سپیدار.</p></div>
+        <div id="clock" class="clock">—</div>
+      </section>
+
+      <div class="financeNote"><b>قاعده قطعی:</b> بانک مرجع وقوع پول است. انتقال داخلی درآمد یا هزینه نیست. مبلغ نامعلوم خالی می‌ماند و هیچ رکورد اشتباه حذف نمی‌شود؛ لغو و اصلاح به‌صورت رکورد جدا ثبت می‌شود.</div>
+
+      <section class="quick" aria-label="عملیات سریع">
+        <button id="newTransaction" class="primary" data-open="transaction"><span>＋</span><b>ثبت تراکنش</b></button>
+        <button data-show-tab="review"><span>⌕</span><b>صف تطبیق بانک</b></button>
+        <button data-show-tab="files"><span>▱</span><b>اسناد مالی</b></button>
+        <button data-show-tab="questions"><span>؟</span><b>پرسش و پاسخ</b></button>
+        <button id="sepidarExport"><span>⇩</span><b>خروجی کنترل سپیدار</b></button>
+      </section>
+
+      <section id="metrics" class="metrics" aria-label="شاخص‌های مالی"></section>
+
+      <nav class="tabs" aria-label="بخش‌های مالی">
+        <button class="active" data-tab="overview">نمای کلی</button>
+        <button data-tab="transactions">دفتر تراکنش‌ها</button>
+        <button data-tab="review">تطبیق بانکی</button>
+        <button data-tab="files">اسناد مالی</button>
+        <button data-tab="questions">پرسش از ثبت‌کننده</button>
+        <button data-tab="sepidar">کنترل سپیدار</button>
+      </nav>
+
+      <section id="pane-overview" class="pane active">
+        <div class="grid2">
+          <article class="panel"><div class="head"><div><h2>کارهای نیازمند اقدام</h2><p>مغایرت، سند ناقص و پاسخ‌های باز</p></div></div><div id="controlList" class="list"></div></article>
+          <article class="panel"><div class="head"><div><h2>آخرین ثبت‌ها</h2><p>همراه با منبع و ثبت‌کننده</p></div><button data-show-tab="transactions">مشاهده همه</button></div><div id="recentList" class="list"></div></article>
+        </div>
+      </section>
+
+      <section id="pane-transactions" class="pane">
+        <article class="panel">
+          <div class="head"><div><h2>دفتر تراکنش‌ها</h2><p>هر ردیف منبع، اطمینان، ثبت‌کننده و سابقه کنترل دارد.</p></div><div class="head-actions"><input id="search" placeholder="جستجو در طرف حساب، خودرو، حساب یا پیگیری"><button data-open="transaction">＋ ثبت</button></div></div>
+          <div id="txList" class="list"></div>
+        </article>
+      </section>
+
+      <section id="pane-review" class="pane">
+        <article class="panel"><div class="head"><div><h2>صف تطبیق بانکی</h2><p>فقط پس از مشاهده در گردش بانک «قطعی طبق بانک» انتخاب شود.</p></div></div><div id="reviewList" class="list"></div></article>
+      </section>
+
+      <section id="pane-files" class="pane">
+        <article class="panel"><div class="head"><div><h2>رسیدها و اسناد مالی</h2><p>فایل‌ها از همین‌جا باز می‌شوند و دسترسی آن‌ها در سمت سرور کنترل می‌شود.</p></div></div><div id="fileList" class="list filelist"></div></article>
+      </section>
+
+      <section id="pane-questions" class="pane">
+        <article class="panel"><div class="head"><div><h2>پرسش از ثبت‌کننده</h2><p>زهرا می‌تواند ابهام هر تراکنش را به شخصی که آن را ثبت کرده یا یک پاسخ‌گوی مشخص ارجاع دهد.</p></div><select id="questionFilter"><option value="">همه پرسش‌ها</option><option value="باز">باز</option><option value="پاسخ‌داده‌شده">پاسخ‌داده‌شده</option></select></div><div id="questionList" class="list"></div></article>
+      </section>
+
+      <section id="pane-sepidar" class="pane">
+        <div class="grid2">
+          <article class="panel"><div class="head"><div><h2>آمادگی انتقال به سپیدار</h2><p>ردیف فقط وقتی آماده است که مبلغ ریالی، وقوع قطعی بانک و تأیید کنترل داشته باشد.</p></div></div><div id="sepidarChecks" class="list"></div></article>
+          <article class="panel"><h2>مرز این خروجی</h2><div class="financeNote"><b>این فایل «خروجی کنترل» است، نه فایل ورود رسمی سپیدار.</b><br>تا نمونه رسمی قالب مقصد نصب نشود، ساخت XLS ظاهری یا حدس‌زدن ستون‌های سپیدار ممنوع است. انتقال‌های داخلی نیز جدا و دستی کنترل می‌شوند.</div><button id="sepidarExportSecondary" class="primary">دریافت CSV کنترل سپیدار</button></article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="backdrop" class="backdrop" hidden>
+    <form id="form" class="modal">
+      <header><div><h2>ثبت تراکنش مالی</h2><p>برای مورد نامشخص فیلد را خالی بگذارید؛ حدس نزنید.</p></div><button type="button" class="close" id="close">×</button></header>
+      <div class="fields">
+        <label><span>نوع گردش *</span><select name="transactionType" required><option>دریافت</option><option>پرداخت</option><option>انتقال داخلی</option><option>هزینه</option><option>تعهد/چک</option></select></label>
+        <label><span>مبلغ</span><div class="money-field"><input name="amount" inputmode="decimal" placeholder="اگر معلوم نیست خالی"><select name="amountUnit"><option value="toman">تومان</option><option value="rial">ریال</option></select></div><small class="help" id="amountPreview">مبلغ نامشخص مجاز است</small></label>
+        <label><span>خودرو</span><select name="vehicleId" id="vehicleSelect"><option value="">بدون خودرو / نامشخص</option></select></label>
+        <label><span>طرف حساب</span><input name="counterparty" list="contacts" placeholder="نام شخص یا شرکت"><datalist id="contacts"></datalist></label>
+        <label><span>هدف اقتصادی *</span><input name="economicPurpose" required placeholder="خرید خودرو، خدمت، تسویه تأمین‌کننده…"></label>
+        <label><span>گروه خدمت / هزینه</span><select name="serviceCategory"><option value="">انتخاب نشده</option><option>خرید خودرو</option><option>قطعه</option><option>خدمات فنی</option><option>بدنه و رنگ</option><option>حمل و جابه‌جایی</option><option>بیمه و اداری</option><option>حقوق و دستمزد</option><option>فروش خودرو</option><option>سایر</option></select></label>
+        <label><span>دوره تسویه</span><input name="settlementPeriod" placeholder="مثلاً پورآذر · مرداد ۱۴۰۵"></label>
+        <label><span>روش پرداخت</span><select name="paymentMethod"><option value="">نامشخص</option><option>انتقال بانکی</option><option>کارت‌به‌کارت</option><option>چک</option><option>نقد</option><option>تهاتر</option><option>انتقال داخلی</option></select></label>
+        <label><span>حساب مبدأ</span><input name="sourceAccount" placeholder="بانک / شماره حساب / شبا"></label>
+        <label><span>حساب مقصد</span><input name="destinationAccount" placeholder="بانک / شماره حساب / شبا"></label>
+        <label><span>تاریخ و ساعت *</span><input name="occurredAt" type="datetime-local" required></label>
+        <label><span>شماره پیگیری / چک</span><input name="trackingRef"></label>
+        <label><span>وضعیت بانک</span><select name="bankStatus"><option>نیازمند تطبیق</option><option>قطعی طبق بانک</option><option>تعهد/ثبت موقت</option><option>لغوشده</option></select></label>
+        <label><span>منبع</span><select name="sourceType"><option>ثبت دستی</option><option>صورت‌حساب بانکی</option><option>رسید/فیش</option><option>اظهار شخص</option><option>صدای مدیر</option><option>پیامک تأمین‌کننده</option></select></label>
+        <label><span>اطمینان</span><select name="confidence"><option>باز/نیازمند بررسی</option><option>احتمالی</option><option>قوی</option><option>قطعی</option></select></label>
+        <label><span>وضعیت بررسی</span><select name="reviewStatus"><option>نیازمند بررسی</option><option>تأییدشده</option><option>ردشده</option></select></label>
+        <label><span>وضعیت سند</span><select name="documentStatus"><option>بدون سند</option><option>سند پیوست شد</option><option>سند نزد ثبت‌کننده</option><option>نیازمند دریافت سند</option><option>سند تأیید شد</option></select></label>
+        <label><span>مرجع پیام/تأمین‌کننده</span><input name="supplierMessageRef" placeholder="شماره پیامک، بازه پیام یا نام تأمین‌کننده"></label>
+        <label><span>کد حساب سپیدار</span><input name="sepidarAccountCode" placeholder="در صورت قطعی بودن"></label>
+        <label><span>کد طرف حساب سپیدار</span><input name="sepidarPartyCode" placeholder="در صورت قطعی بودن"></label>
+        <label class="wide"><span>رسید، پرینت بانک یا PDF</span><input name="files" type="file" multiple accept="image/*,application/pdf"><small class="help">حداکثر ۱۵ مگابایت برای هر فایل؛ فقط نقش مالی به آن دسترسی دارد.</small></label>
+        <label class="wide"><span>شرح خام و دلیل اقتصادی</span><textarea name="description" placeholder="شرح اصلی را بدون حذف نگه دارید؛ خدمت، دوره تسویه یا مغایرت را بنویسید."></textarea></label>
+      </div>
+      <div id="formError" class="formError" hidden></div>
+      <footer><button type="button" id="cancel">انصراف</button><button class="save" id="save">ثبت نهایی</button></footer>
+    </form>
+  </div>
+
+  <div id="questionBackdrop" class="backdrop" hidden>
+    <form id="questionForm" class="modal compact-modal">
+      <header><div><h2>پرسش از ثبت‌کننده</h2><p id="questionContext">—</p></div><button type="button" class="close" id="questionClose">×</button></header>
+      <input name="transactionId" type="hidden">
+      <label><span>پاسخ‌گو</span><select name="assignedTo" id="questionAssignee"><option value="">ثبت‌کننده تراکنش (خودکار)</option></select></label>
+      <label><span>پرسش دقیق *</span><textarea name="question" required placeholder="مثلاً این پرداخت مربوط به کدام خدمت و کدام دوره تسویه است؟"></textarea></label>
+      <div id="questionError" class="formError" hidden></div>
+      <footer><button type="button" id="questionCancel">انصراف</button><button class="save">ارسال پرسش و اعلان</button></footer>
+    </form>
+  </div>
+
+  <div id="detailsBackdrop" class="backdrop" hidden>
+    <form id="detailsForm" class="modal">
+      <header><div><h2>تکمیل جزئیات تراکنش</h2><p id="detailsContext">—</p></div><button type="button" class="close" id="detailsClose">×</button></header>
+      <input name="transactionId" type="hidden">
+      <div class="fields">
+        <label><span>هدف اقتصادی *</span><input name="economicPurpose" required placeholder="این گردش پول بابت چه خرید، خدمت یا تسویه‌ای است؟"></label>
+        <label><span>گروه خدمت / هزینه</span><select name="serviceCategory"><option value="">انتخاب نشده</option><option>خرید خودرو</option><option>قطعه</option><option>خدمات فنی</option><option>بدنه و رنگ</option><option>حمل و جابه‌جایی</option><option>بیمه و اداری</option><option>حقوق و دستمزد</option><option>فروش خودرو</option><option>سایر</option></select></label>
+        <label><span>دوره تسویه</span><input name="settlementPeriod" placeholder="مثلاً پورآذر · مرداد ۱۴۰۵"></label>
+        <label><span>روش پرداخت</span><select name="paymentMethod"><option value="">نامشخص</option><option>انتقال بانکی</option><option>کارت‌به‌کارت</option><option>چک</option><option>نقد</option><option>تهاتر</option><option>انتقال داخلی</option></select></label>
+        <label><span>وضعیت سند</span><select name="documentStatus"><option>بدون سند</option><option>سند پیوست شد</option><option>سند نزد ثبت‌کننده</option><option>نیازمند دریافت سند</option><option>سند تأیید شد</option></select></label>
+        <label><span>مرجع پیام/تأمین‌کننده</span><input name="supplierMessageRef" placeholder="شماره پیام، بازه یا نام تأمین‌کننده"></label>
+        <label><span>کد حساب سپیدار</span><input name="sepidarAccountCode"></label>
+        <label><span>کد طرف حساب سپیدار</span><input name="sepidarPartyCode"></label>
+        <label class="wide"><span>افزودن رسید یا سند</span><input name="files" type="file" multiple accept="image/*,application/pdf"><small class="help">اسناد تازه بدون حذف اسناد قبلی به تراکنش افزوده می‌شوند.</small></label>
+        <label class="wide"><span>شرح خام / توضیح تکمیلی</span><textarea name="rawDescription"></textarea></label>
+      </div>
+      <div id="detailsError" class="formError" hidden></div>
+      <footer><button type="button" id="detailsCancel">انصراف</button><button class="save">ذخیره جزئیات و اسناد</button></footer>
+    </form>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/finance-v18.js"></script>
+  <script type="module" src="/app-v18.js"></script>
+</body>
+</html>

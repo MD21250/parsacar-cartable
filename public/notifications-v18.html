@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f45a1f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>اعلان‌ها | پارساکار</title>
+  <link rel="manifest" href="/manifest-v18.webmanifest">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/notifications-v18.css">
+  <link rel="stylesheet" href="/app-v18.css">
+</head>
+<body>
+  <header class="notification-top">
+    <div class="brand"><div class="logo">پ</div><div><b>پارساکار</b><small>مرکز اعلان و ارجاع</small></div></div>
+    <div class="top-actions"><a href="/forms-v18">فرم‌های مجموعه</a><a id="back" class="v18-dashboard-link" href="/" aria-label="بازگشت به داشبورد">داشبورد</a><a href="/" id="logout">خروج</a></div>
+  </header>
+  <main class="notification-shell">
+    <section class="notification-hero">
+      <div><small>همه دستگاه‌ها، هر کاربر</small><h1>اعلان‌های من</h1><p>وظیفه جدید، خودروی جدید و پرسش مالی بلافاصله به صندوق شما می‌آید و در صورت فعال‌بودن مرورگر، Push نیز ارسال می‌شود.</p></div>
+      <div id="unreadMetric"><strong>—</strong><span>خوانده‌نشده</span></div>
+    </section>
+
+    <section id="state" class="card">در حال بررسی حساب و مرورگر…</section>
+
+    <div class="notification-grid">
+      <section class="card inbox-card">
+        <header><div><h2>صندوق اعلان‌ها</h2><p>اعلان‌ها برای هر حساب جدا هستند.</p></div><button id="refreshInbox" type="button">↻ تازه‌سازی</button></header>
+        <div id="inbox" class="notification-list"></div>
+      </section>
+
+      <section class="card push-card">
+        <header><div><h2>اعلان روی دستگاه</h2><p>Windows، Android و iOS</p></div></header>
+        <div id="platformHelp" class="platform-help"></div>
+        <div class="actions"><button id="enable" class="primary">فعال‌سازی اعلان این دستگاه</button><button id="test">ارسال آزمایشی</button><button id="disable" class="danger">غیرفعال‌سازی این دستگاه</button></div>
+        <div id="pushReason" class="push-reason" hidden></div>
+        <div id="deviceStatus" class="device-status">—</div>
+      </section>
+    </div>
+
+    <section id="finance-questions" class="card">
+      <header><div><h2>پرسش‌های مالی ارجاع‌شده به من</h2><p>اگر واحد مالی درباره ثبت شما سؤال دارد، پاسخ مستند را همین‌جا وارد کنید.</p></div></header>
+      <div id="questionInbox" class="notification-list"></div>
+    </section>
+
+    <section class="card">
+      <header><div><h2>یادآوری‌های زمان‌بندی‌شده حساب</h2><p>اعلان‌های رویدادی مستقل از این برنامه و فوری هستند.</p></div></header>
+      <div id="rules" class="rules"></div>
+    </section>
+  </main>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/notifications-v18.js"></script>
+  <script type="module" src="/app-v18.js"></script>
+</body>
+</html>

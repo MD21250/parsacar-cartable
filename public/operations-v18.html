@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fe6625">
+  <title>مرکز عملیات خودرو | پارساکار</title>
+  <link rel="stylesheet" href="/operations-v18.css">
+<link rel="stylesheet" href="/app-v18.css"><link rel="manifest" href="/manifest-v18.webmanifest"></head>
+<body>
+  <div id="loading" class="loading"><span></span><b>در حال بارگذاری گردش عملیاتی…</b></div>
+  <main id="app" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <a href="/" class="back" aria-label="بازگشت به داشبورد">→</a>
+        <div class="mark">پ</div>
+        <div><strong>گردش عملیاتی خودرو</strong><small id="clock">—</small></div>
+      </div>
+      <div class="user"><a href="/compliance-v18">اسناد و بیمه</a><a href="/forms-v18">فرم‌های مجموعه</a><span id="userName">—</span><a class="v18-dashboard-link" href="/manager-v18" aria-label="بازگشت به داشبورد">داشبورد اصلی</a><a href="/" id="logout">خروج</a></div>
+    </header>
+
+    <section class="hero">
+      <div><p>گردش یکپارچه عملیات</p><h1>دستورکار، گزارش و کنترل انبار</h1><span>تمام تغییرات در پایگاه داده و تاریخچه حسابرسی ثبت می‌شوند.</span></div>
+      <button id="newWorkOrder" class="primary">＋ دستورکار جدید</button>
+    </section>
+
+    <nav class="tabs" aria-label="بخش‌های عملیات">
+      <button data-tab="work-orders" class="active">دستورکارها</button>
+      <button data-tab="reports">گزارش روزانه</button>
+      <button data-tab="inventory">انبار و قطعات</button>
+    </nav>
+
+    <div id="message" class="message" hidden></div>
+
+    <section id="work-orders" class="tabPage active">
+      <div id="workMetrics" class="metrics"></div>
+      <div class="sectionHead"><div><h2>دستورکارهای فعال</h2><p>ارجاع، پیگیری، بازگشت و کنترل کیفیت</p></div><button id="refreshWork">بازخوانی</button></div>
+      <div id="workOrders" class="workGrid"></div>
+    </section>
+
+    <section id="reports" class="tabPage">
+      <div class="sectionHead"><div><h2>گزارش‌های روزانه</h2><p>گزارش کارکنان با اتصال به خودرو و پیوست</p></div><button id="newReport" class="primary">＋ ثبت گزارش</button></div>
+      <div id="reportsList" class="list"></div>
+    </section>
+
+    <section id="inventory" class="tabPage">
+      <div class="sectionHead"><div><h2>انبار و گردش قطعه</h2><p>موجودی واقعی، ورود، خروج و تخصیص به خودرو</p></div><div class="headActions"><button id="newInventoryItem">قلم جدید</button><button id="newInventoryMovement" class="primary">ثبت گردش</button></div></div>
+      <div id="inventoryMetrics" class="metrics"></div>
+      <div id="inventoryList" class="inventoryGrid"></div>
+      <h3 class="subheading">آخرین گردش‌ها</h3>
+      <div id="inventoryMovements" class="list compact"></div>
+    </section>
+  </main>
+
+  <dialog id="workDialog">
+    <form method="dialog" id="workForm" class="form">
+      <header><div><strong>دستورکار جدید</strong><small>خودرو با ثبت دستورکار به پیمانکار تحویل می‌شود.</small></div><button value="cancel" aria-label="بستن">×</button></header>
+      <div class="fields">
+        <label><span>خودرو *</span><select name="vehicleId" required></select></label>
+        <label><span>نوع خدمت *</span><select name="serviceId" required></select></label>
+        <label><span>پیمانکار *</span><select name="contractorContactId" required></select></label>
+        <label><span>موعد پیگیری</span><input name="dueAt" type="datetime-local"></label>
+        <label><span>تحویل‌دهنده</span><input name="deliveredBy" placeholder="نام کارمند"></label>
+        <label class="wide"><span>شرح دقیق کار *</span><textarea name="description" required placeholder="کار مورد انتظار، ایرادها و اقلام تحویلی…"></textarea></label>
+        <label class="wide"><span>یادداشت داخلی</span><textarea name="notes"></textarea></label>
+      </div>
+      <footer><button value="cancel">انصراف</button><button type="submit" value="default" class="primary">ثبت و تحویل خودرو</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="detailDialog">
+    <div class="detail" id="detailContent"></div>
+  </dialog>
+
+  <dialog id="reportDialog">
+    <form method="dialog" id="reportForm" class="form">
+      <header><div><strong>ثبت گزارش روزانه</strong><small>متن گزارش و فایل‌ها به نام کاربر واردشده ثبت می‌شوند.</small></div><button value="cancel">×</button></header>
+      <div class="fields">
+        <label><span>خودرو</span><select name="vehicleId"><option value="">بدون خودرو</option></select></label>
+        <label><span>تاریخ گزارش</span><input name="reportDate" type="date" required></label>
+        <label class="wide"><span>شرح گزارش *</span><textarea name="rawText" required placeholder="کارهای انجام‌شده، مشکل‌ها و کار بعدی…"></textarea></label>
+        <label class="wide"><span>عکس، PDF یا فایل صوتی</span><input name="files" type="file" multiple accept="image/*,audio/*,application/pdf"><small>حداکثر ۱۵ مگابایت برای هر فایل</small></label>
+      </div>
+      <footer><button value="cancel">انصراف</button><button type="submit" value="default" class="primary">ثبت گزارش</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="inventoryItemDialog">
+    <form method="dialog" id="inventoryItemForm" class="form smallForm">
+      <header><div><strong>تعریف قلم انبار</strong><small>قلم جدید بدون ادغام با نام‌های مشابه ثبت می‌شود.</small></div><button value="cancel">×</button></header>
+      <div class="fields">
+        <label><span>نام قلم *</span><input name="name" required></label>
+        <label><span>واحد</span><select name="unit"><option>عدد</option><option>لیتر</option><option>دست</option><option>متر</option><option>کیلوگرم</option></select></label>
+        <label><span>موجودی اولیه</span><input name="quantity" inputmode="decimal" value="0"></label>
+        <label><span>حداقل موجودی</span><input name="minimumQuantity" inputmode="decimal" value="0"></label>
+        <label><span>شماره فنی</span><input name="partNumber"></label>
+        <label><span>محل نگهداری</span><input name="locationLabel"></label>
+      </div>
+      <footer><button value="cancel">انصراف</button><button type="submit" value="default" class="primary">ثبت قلم</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="inventoryMovementDialog">
+    <form method="dialog" id="inventoryMovementForm" class="form smallForm">
+      <header><div><strong>ثبت گردش انبار</strong><small>خروج مصرفی باید به خودرو متصل شود.</small></div><button value="cancel">×</button></header>
+      <div class="fields">
+        <label><span>قلم *</span><select name="itemId" required></select></label>
+        <label><span>نوع گردش *</span><select name="movementType"><option>خروج</option><option>ورود</option></select></label>
+        <label><span>تعداد *</span><input name="quantity" inputmode="decimal" value="1" required></label>
+        <label><span>خودرو</span><select name="vehicleId"><option value="">بدون خودرو</option></select></label>
+        <label class="wide"><span>توضیح</span><textarea name="note"></textarea></label>
+      </div>
+      <footer><button value="cancel">انصراف</button><button type="submit" value="default" class="primary">ثبت گردش</button></footer>
+    </form>
+  </dialog>
+
+  <script type="module" src="/operations-v18.js"></script>
+<script type="module" src="/app-v18.js"></script></body>
+</html>

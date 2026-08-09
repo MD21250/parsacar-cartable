@@ -1,0 +1,39 @@
+# Release 19 static cache policy. HTML and the service worker are never cached.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/*-v18.html
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/*-v18.js
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*-v18.css
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*-v19.html
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/*-v19.js
+  Cache-Control: public, max-age=300, must-revalidate
+
+/*-v19.css
+  Cache-Control: public, max-age=300, must-revalidate
+
+/workspace-v18.css
+  Cache-Control: public, max-age=300, must-revalidate
+
+/app-v18.css
+  Cache-Control: public, max-age=300, must-revalidate
+
+/app-v18.js
+  Cache-Control: public, max-age=300, must-revalidate
+
+/sw-v18.js
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/manifest-v18.webmanifest
+  Cache-Control: no-cache, must-revalidate

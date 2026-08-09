@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fe6625">
+  <meta name="description" content="مرکز شش فرم عملیاتی و مالی مجموعه پارساکار">
+  <title>فرم‌های مجموعه | پارساکار</title>
+  <link rel="stylesheet" href="/forms-v18.css">
+  <link rel="stylesheet" href="/app-v18.css">
+  <link rel="manifest" href="/manifest-v18.webmanifest">
+</head>
+<body>
+  <div id="loading" class="loading"><span class="spinner"></span><b>در حال آماده‌سازی فرم‌های مجموعه…</b></div>
+  <main id="app" hidden>
+    <header class="formsTop">
+      <div class="brand"><div class="logo">پ</div><div><b>پارساکار</b><small>مرکز فرم‌های مجموعه</small></div></div>
+      <div class="user"><a class="v18-dashboard-link" href="/manager-v18" aria-label="بازگشت به داشبورد">داشبورد</a><a href="/notifications-v18" class="v18-notification-link">اعلان‌ها</a><div><b id="userName">—</b><small id="userRole">—</small></div><button id="logout" type="button">خروج</button></div>
+    </header>
+
+    <section class="formsShell">
+      <section class="formsHero">
+        <div><small>شش فرم مستقل و قابل حسابرسی</small><h1>ثبت اطلاعات واقعی مجموعه</h1><p>هر موضوع در فرم خودش ثبت می‌شود؛ گزارش صوتی فقط یک روش سریع برای پرکردن همین فرم‌هاست.</p></div>
+        <div class="heroCount"><strong id="totalCount">۰</strong><span>فرم قابل مشاهده</span></div>
+      </section>
+
+      <section id="voiceDraft" class="voiceDraft" hidden><div><b>متن ارسال‌شده از ثبت صوتی آماده است</b><p id="voiceDraftText"></p></div><button id="clearVoiceDraft" type="button">حذف پیش‌نویس</button></section>
+
+      <section id="catalog" class="formCatalog" aria-label="انواع فرم"></section>
+
+      <section class="recordsPanel">
+        <header><div><h2>فرم‌های ثبت‌شده</h2><p>فهرست بر اساس سطح دسترسی حساب شما نمایش داده می‌شود.</p></div><div class="filters"><select id="typeFilter"><option value="">همه فرم‌های مجاز</option></select><input id="search" type="search" placeholder="جستجو در عنوان، خودرو یا ثبت‌کننده"></div></header>
+        <div id="records" class="records"><div class="empty">هنوز فرمی برای این حساب ثبت نشده است.</div></div>
+      </section>
+    </section>
+  </main>
+
+  <dialog id="formDialog" class="formDialog">
+    <form id="businessForm" method="dialog">
+      <header><div><small id="formKind">فرم</small><h2 id="formTitle">ثبت فرم</h2><p id="formDescription">—</p></div><button id="formClose" type="button" aria-label="بستن">×</button></header>
+      <div class="baseFields">
+        <label><span>تاریخ *</span><input id="entryDate" name="entryDate" type="date" required></label>
+        <label><span>خودرو مرتبط</span><select id="vehicleId" name="vehicleId"><option value="">بدون خودرو / نامشخص</option></select></label>
+      </div>
+      <div id="dynamicFields" class="dynamicFields"></div>
+      <label class="fileField"><span>پیوست‌ها</span><input id="formFiles" name="files" type="file" multiple accept="image/*,audio/*,application/pdf,.xls,.xlsx"><small>عکس، صدا، PDF یا اکسل؛ حداکثر ۱۵ مگابایت برای هر فایل</small></label>
+      <div id="formError" class="formError" hidden></div>
+      <footer><button id="formCancel" type="button">انصراف</button><button id="formSave" class="primary" type="submit">ثبت نهایی</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="detailsDialog" class="detailsDialog">
+    <article>
+      <header><div><small id="detailsKind">فرم</small><h2 id="detailsTitle">جزئیات فرم</h2><p id="detailsMeta">—</p></div><button id="detailsClose" type="button" aria-label="بستن">×</button></header>
+      <div id="detailsBody" class="detailsBody"></div>
+      <section class="attachmentSection"><h3>پیوست‌ها</h3><div id="detailsFiles" class="detailsFiles"></div></section>
+    </article>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/forms-v18.js"></script>
+  <script type="module" src="/app-v18.js"></script>
+</body>
+</html>

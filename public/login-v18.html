@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fe6625">
+  <title>ورود به کارتابل پارساکار</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/login-v18.css">
+<link rel="stylesheet" href="/app-v18.css"><link rel="manifest" href="/manifest-v18.webmanifest"></head>
+<body>
+  <main class="login-shell">
+    <section class="brand-panel" aria-label="معرفی کارتابل">
+      <div class="brand-mark">پ</div>
+      <div>
+        <p class="eyebrow">سامانه داخلی پارساکار</p>
+        <h1>کارتابل عملیات</h1>
+        <p>هر کاربر پس از ورود مستقیماً به میز مجاز خودش منتقل می‌شود.</p>
+      </div>
+      <ul>
+        <li>کنترل دسترسی سمت سرور</li>
+        <li>ثبت پایدار در پایگاه داده</li>
+        <li>نمایش خطای روشن و قابل پیگیری</li>
+      </ul>
+    </section>
+
+    <section class="login-card">
+      <header>
+        <span class="lock" aria-hidden="true">●</span>
+        <div>
+          <h2>ورود امن</h2>
+          <p id="status">نام کاربری و رمز خود را وارد کنید.</p>
+        </div>
+      </header>
+
+      <form id="loginForm" autocomplete="on">
+        <label>
+          <span>نام کاربری</span>
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <label>
+          <span>رمز عبور</span>
+          <div class="password-field">
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+            <button id="togglePassword" type="button" aria-label="نمایش رمز">نمایش</button>
+          </div>
+        </label>
+        <div id="error" class="error" role="alert" hidden></div>
+        <button id="submit" class="submit" type="submit">ورود به میز کار</button>
+      </form>
+
+      <footer>Release 19 · Parsacar</footer>
+    </section>
+  </main>
+  <script type="module" src="/login-v18.js"></script>
+<script type="module" src="/app-v18.js"></script></body>
+</html>

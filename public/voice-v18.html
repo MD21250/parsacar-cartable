@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="theme-color" content="#fe6625" />
+  <link rel="manifest" href="/manifest-v18.webmanifest" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <title>ثبت صوتی مدیر | پارساکار</title>
+  <link rel="stylesheet" href="/voice-v18.css" />
+<link rel="stylesheet" href="/app-v18.css"></head>
+<body>
+  <main class="appShell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo">پ</div>
+        <div><small>کارتابل پارساکار</small><h1>بگو، من ثبت می‌کنم</h1></div>
+      </div>
+      <div class="toplinks"><a href="/notifications-v18" class="back v18-notification-link">🔔 اعلان‌ها</a><a href="/manager-v18" class="back v18-dashboard-link" aria-label="بازگشت به داشبورد">داشبورد</a><a href="/" id="logout" class="back">خروج</a></div>
+    </header>
+
+    <section id="authState" class="notice">در حال بررسی حساب…</section>
+
+    <section id="recorder" class="recorder" hidden>
+      <div class="micOrb" id="micOrb">🎙️</div>
+      <h2>فقط صحبت کن</h2>
+      <p>سالنامه، گردش قطعه، تراکنش مهندس، فاکتور تأمین‌کننده، قولنامه یا ورود و خروج خودرو را طبیعی بگو. فایل خام صدا نگهداری می‌شود و هیچ اطلاعاتی بدون تأیید تو ثبت نمی‌شود.</p>
+      <div id="timer" class="timer">۰۰:۰۰</div>
+      <div class="recordActions">
+        <button id="recordBtn" class="primary">شروع ضبط</button>
+        <button id="stopBtn" class="danger" disabled>پایان و تحلیل</button>
+        <label class="fileVoice">انتخاب فایل صوتی<input id="audioFile" type="file" accept="audio/*" hidden></label>
+      </div>
+      <div id="recordHint" class="hint">برای دقت بیشتر، پلاک/شناسه خودرو، نام شخص، مبلغ و واحد «تومان/ریال» را واضح بگو. اگر ضبط مرورگر در دسترس نبود، فایل صوتی را انتخاب کن.</div>
+    </section>
+
+    <section id="processing" class="processing" hidden>
+      <i></i><div><b>در حال ذخیره صدای اصلی و تحلیل…</b><span>ابتدا فایل در آرشیو ذخیره می‌شود، بعد تبدیل به متن و پیشنهاد عملیات انجام می‌شود.</span></div>
+    </section>
+
+    <section id="currentResult" class="result" hidden>
+      <div class="sectionHead"><div><small>آخرین ویس</small><h2>متن و پیشنهادهای آماده تأیید</h2></div><button id="newVoiceBtn">ویس جدید</button></div>
+      <audio id="currentAudio" controls></audio>
+      <details open class="transcriptBox"><summary>متن استخراج‌شده — قبل از ثبت بررسی و اصلاح کن</summary><textarea id="transcriptEditor" aria-label="متن قابل ویرایش ویس"></textarea><small>این متن پیش‌نویس است. اصلاح آن، پیشنهادهای قبلی را ثبت نمی‌کند؛ فقط تحلیل تازه می‌سازد.</small></details>
+      <div id="proposalList" class="proposalList"></div>
+      <div id="correctionBox" class="correctionBox">
+        <label>توضیح تکمیلی (اختیاری)</label>
+        <textarea id="correctionText" placeholder="مثلاً: منظورم T9 سفید بود و مبلغ به تومان گفته شد."></textarea>
+        <button id="reanalyzeBtn" class="primary">ذخیره متن اصلاح‌شده و تحلیل دوباره</button>
+        <button id="sendToFormsBtn" type="button">انتقال متن به یکی از شش فرم</button>
+      </div>
+    </section>
+
+    <section class="archive">
+      <div class="sectionHead"><div><small>آرشیو قابل رجوع</small><h2>صداهای خام مدیر</h2></div><button id="refreshBtn">تازه‌سازی</button></div>
+      <div id="archiveList" class="archiveList"><div class="empty">هنوز صدایی ثبت نشده است.</div></div>
+    </section>
+  </main>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/voice-v18.js"></script>
+<script type="module" src="/app-v18.js"></script></body>
+</html>

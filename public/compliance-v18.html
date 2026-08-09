@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fe6625">
+  <title>اسناد، بیمه و تعهدات پارساکار</title>
+  <link rel="stylesheet" href="/compliance-v18.css">
+<link rel="stylesheet" href="/app-v18.css"><link rel="manifest" href="/manifest-v18.webmanifest"></head>
+<body>
+  <div id="loading" class="loading"><span></span><b>در حال بارگذاری اسناد و تعهدات…</b></div>
+  <main id="app" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <a href="/" class="back" aria-label="بازگشت به داشبورد">→</a>
+        <div class="mark">پ</div>
+        <div><strong>کنترل اسناد و تعهدات</strong><small id="clock">—</small></div>
+      </div>
+      <nav class="toplinks"><a href="/operations-v18">گردش عملیاتی</a><a href="/forms-v18">فرم‌های مجموعه</a><span id="userName">—</span><a class="v18-dashboard-link" href="/manager-v18" aria-label="بازگشت به داشبورد">داشبورد</a><a href="/" id="logout">خروج</a></nav>
+    </header>
+
+    <section class="hero">
+      <div><p>کنترل یکپارچه اسناد خودرو</p><h1>مدارک، بیمه و دیون قانونی</h1><span>اطلاعات ناقص، سررسیدها و مسئول پیگیری هر خودرو در یک محل ثبت می‌شود.</span></div>
+      <div class="heroActions"><button id="newDocument">＋ ثبت مدرک</button><button id="newInsurance" class="primary">＋ ثبت بیمه</button></div>
+    </section>
+
+    <section id="metrics" class="metrics"></section>
+
+    <nav class="tabs" aria-label="بخش‌های کنترل اسناد">
+      <button data-tab="documents" class="active">مدارک خودرو</button>
+      <button data-tab="insurance">بیمه‌نامه‌ها</button>
+      <button data-tab="obligations">دیون و تعهدات</button>
+    </nav>
+
+    <div id="message" class="message" hidden></div>
+
+    <section id="documents" class="tabPage active">
+      <div class="sectionHead"><div><h2>مدارک خودرو</h2><p>برگ سبز، کارت خودرو، بیمه‌نامه، معاینه فنی، کارت سوخت و وکالت</p></div><button id="newDocument2">＋ مدرک جدید</button></div>
+      <div id="documentsList" class="records"></div>
+    </section>
+
+    <section id="insurance" class="tabPage">
+      <div class="sectionHead"><div><h2>بیمه‌نامه‌ها</h2><p>تاریخ شروع، پایان شمسی، شرکت بیمه و وضعیت اعتبار</p></div><button id="newInsurance2" class="primary">＋ بیمه جدید</button></div>
+      <div id="insuranceList" class="records"></div>
+    </section>
+
+    <section id="obligations" class="tabPage">
+      <div class="sectionHead"><div><h2>دیون و تعهدات قانونی</h2><p>خلافی، مالیات، عوارض، تعویض پلاک، چک و سایر تعهدات</p></div><button id="newObligation" class="primary">＋ تعهد جدید</button></div>
+      <div id="obligationsList" class="records"></div>
+    </section>
+  </main>
+
+  <dialog id="documentDialog">
+    <form id="documentForm" class="form">
+      <header><div><strong>ثبت مدرک خودرو</strong><small>هر مدرک با وضعیت و منبع مستقل نگهداری می‌شود.</small></div><button type="button" data-close>×</button></header>
+      <div class="fields">
+        <label><span>خودرو *</span><select name="vehicleId" required></select></label>
+        <label><span>نوع مدرک *</span><select name="documentType" required><option>برگ سبز</option><option>کارت خودرو</option><option>بیمه‌نامه</option><option>معاینه فنی</option><option>کارت سوخت</option><option>وکالت</option><option>قولنامه</option><option>سایر</option></select></label>
+        <label><span>وضعیت *</span><select name="status"><option>موجود</option><option>ناقص</option><option>منقضی</option><option>تحویل‌نشده</option><option>نیازمند پیگیری</option><option>نامشخص</option></select></label>
+        <label><span>شماره مدرک</span><input name="documentNumber"></label>
+        <label><span>تاریخ صدور</span><input name="issuedAt" type="date"></label>
+        <label><span>تاریخ انقضا</span><input name="expiresAt" type="date"></label>
+        <label><span>درجه اطمینان</span><select name="confidence"><option>قطعی</option><option>قوی</option><option>احتمالی</option><option>باز/نیازمند بررسی</option></select></label>
+        <label><span>وضعیت بررسی</span><select name="reviewStatus"><option>تأییدشده</option><option>نیازمند بررسی</option><option>ردشده</option></select></label>
+        <label class="wide uploadField"><span>عکس یا PDF مدرک</span><input name="files" type="file" accept="image/*,application/pdf" multiple><small>می‌توانید از دوربین/گالری گوشی عکس انتخاب کنید یا PDF بفرستید. حداکثر هر فایل ۱۵ مگابایت.</small></label>
+        <label class="wide"><span>توضیحات</span><textarea name="notes"></textarea></label>
+      </div>
+      <footer><button type="button" data-close>انصراف</button><button type="submit" class="primary">ثبت مدرک</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="insuranceDialog">
+    <form id="insuranceForm" class="form">
+      <header><div><strong>ثبت بیمه‌نامه</strong><small>تاریخ پایان در پرونده اصلی خودرو نیز به‌روزرسانی می‌شود.</small></div><button type="button" data-close>×</button></header>
+      <div class="fields">
+        <label><span>خودرو *</span><select name="vehicleId" required></select></label>
+        <label><span>نوع بیمه *</span><select name="policyType"><option>شخص ثالث</option><option>بدنه</option><option>سایر</option></select></label>
+        <label><span>شرکت بیمه</span><input name="insurer"></label>
+        <label><span>شماره بیمه‌نامه</span><input name="policyNumber"></label>
+        <label><span>تاریخ شروع</span><input name="startsAt" type="date"></label>
+        <label><span>تاریخ پایان *</span><input name="expiresAt" type="date" required></label>
+        <label><span>وضعیت</span><select name="status"><option>معتبر</option><option>نزدیک انقضا</option><option>منقضی</option><option>نیازمند بررسی</option></select></label>
+        <label class="wide uploadField"><span>تصویر یا PDF بیمه‌نامه</span><input name="files" type="file" accept="image/*,application/pdf" multiple><small>اصل فایل در آرشیو R2 نگهداری و به همین بیمه‌نامه و خودرو متصل می‌شود.</small></label>
+        <label class="wide"><span>توضیحات</span><textarea name="notes"></textarea></label>
+      </div>
+      <footer><button type="button" data-close>انصراف</button><button type="submit" class="primary">ثبت بیمه‌نامه</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="obligationDialog">
+    <form id="obligationForm" class="form">
+      <header><div><strong>ثبت دین یا تعهد</strong><small>مبلغ برای کاربران فاقد دسترسی مالی نمایش داده نمی‌شود.</small></div><button type="button" data-close>×</button></header>
+      <div class="fields">
+        <label><span>خودرو *</span><select name="vehicleId" required></select></label>
+        <label><span>نوع تعهد *</span><select name="obligationType"><option>خلافی</option><option>عوارض</option><option>مالیات</option><option>تعویض پلاک</option><option>چک یا تعهد پرداخت</option><option>فک رهن</option><option>شکایت یا منع حقوقی</option><option>سایر</option></select></label>
+        <label><span>مبلغ ریال</span><input name="amountRial" inputmode="numeric"></label>
+        <label><span>مسئول پیگیری</span><input name="responsiblePerson"></label>
+        <label><span>مهلت</span><input name="dueAt" type="date"></label>
+        <label><span>وضعیت</span><select name="status"><option>باز</option><option>در حال پیگیری</option><option>تسویه‌شده</option><option>لغوشده</option></select></label>
+        <label class="wide"><span>توضیحات</span><textarea name="notes"></textarea></label>
+      </div>
+      <footer><button type="button" data-close>انصراف</button><button type="submit" class="primary">ثبت تعهد</button></footer>
+    </form>
+  </dialog>
+
+  <script type="module" src="/compliance-v18.js"></script>
+<script type="module" src="/app-v18.js"></script></body>
+</html>

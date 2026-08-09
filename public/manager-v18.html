@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fe6625">
+  <title>داشبورد مدیریت | پارساکار</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/manager-v18.css">
+<link rel="stylesheet" href="/app-v18.css"><link rel="manifest" href="/manifest-v18.webmanifest"></head>
+<body>
+  <div id="boot" class="boot"><span></span><b>در حال آماده‌سازی داشبورد مدیریت…</b><small>حداکثر زمان انتظار ۲۰ ثانیه است.</small></div>
+
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <header><div class="logo">پ</div><div><strong>پارساکار</strong><small>مدیریت عملیات</small></div></header>
+      <nav aria-label="ماژول‌ها">
+        <a class="active" href="/manager-v18">داشبورد</a>
+        <a href="/operations-v18">عملیات خودرو</a>
+        <a href="/compliance-v18">اسناد و بیمه</a>
+        <a href="/finance-v18">مالی و تطبیق</a>
+        <a href="/forms-v18">فرم‌های مجموعه</a>
+        <a href="/voice-v18">ثبت صوتی</a>
+        <a href="/notifications-v18">اعلان‌های گوشی</a>
+      </nav>
+      <footer><div class="avatar" id="avatar">م</div><div><strong id="userName">—</strong><small id="userRole">—</small></div><button id="logout" title="خروج">↪</button></footer>
+    </aside>
+
+    <main class="content">
+      <header class="topbar">
+        <div><p class="eyebrow">کارتابل مدیریتی</p><h1>نمای امروز مجموعه</h1><small id="clock">—</small></div>
+        <div class="top-actions"><button id="refresh" class="secondary">↻ بروزرسانی</button><button id="newTask" class="primary" type="button">＋ وظیفه جدید</button><a class="secondary" href="/operations-v18">ثبت عملیات</a></div>
+      </header>
+
+      <section id="globalError" class="global-error" hidden><div><b>بخشی از اطلاعات بارگذاری نشد</b><p id="globalErrorText"></p></div><button id="retry">تلاش دوباره</button></section>
+
+      <section id="metrics" class="metrics" aria-label="شاخص‌های اصلی">
+        <article><small>خودروهای فعال</small><strong>—</strong><em>در انتظار داده</em></article>
+        <article><small>خارج از مجموعه</small><strong>—</strong><em>در انتظار داده</em></article>
+        <article><small>وظایف باز</small><strong>—</strong><em>در انتظار داده</em></article>
+        <article><small>گزارش‌های امروز</small><strong>—</strong><em>در انتظار داده</em></article>
+      </section>
+
+      <section class="quick-grid" aria-label="دسترسی سریع">
+        <a href="/operations-v18"><span>⌁</span><div><b>عملیات خودرو</b><small>ورود، خروج، دستورکار و گزارش</small></div></a>
+        <a href="/compliance-v18"><span>▤</span><div><b>اسناد و بیمه</b><small>مدارک ناقص، بیمه و تعهدات</small></div></a>
+        <a href="/finance-v18"><span>◈</span><div><b>کنترل مالی</b><small>تراکنش، تطبیق و اسناد مالی</small></div></a>
+        <a href="/forms-v18"><span>▤</span><div><b>شش فرم مجموعه</b><small>سالنامه، قطعات، مالی، فاکتور، قولنامه و تحویل</small></div></a>
+        <a href="/voice-v18"><span>●</span><div><b>ثبت صوتی مدیر</b><small>صدا، تحلیل و پیشنهاد عملیات</small></div></a>
+      </section>
+
+      <div class="dashboard-grid">
+        <div class="dashboard-column dashboard-column-main">
+          <section class="panel vehicles-panel">
+            <header><div><h2>وضعیت خودروها</h2><p>محل، مسئول و اقدام باز</p></div><input id="vehicleSearch" placeholder="جستجوی خودرو یا پلاک"></header>
+            <div id="vehicles" class="list"><div class="skeleton"></div></div>
+          </section>
+
+          <section class="panel assistant-panel">
+            <header><div><h2>دستیار عملیاتی پارساکار</h2><p>پاسخ، پیشنهاد و اجرای کنترل‌شده با تأیید شما</p></div><span class="online">فعال</span></header>
+            <div id="assistantMessages" class="messages"><p class="assistant">سؤال بپرسید یا دستور بدهید؛ مثلاً «برای داریوش یک وظیفه فوری برای پیگیری خودرو تعریف کن». هر تغییر ابتدا به‌صورت پیشنهاد نمایش داده می‌شود.</p></div>
+            <form id="assistantForm"><textarea id="assistantInput" placeholder="سؤال یا دستور عملیاتی…" required></textarea><button>ارسال</button></form>
+          </section>
+        </div>
+
+        <div class="dashboard-column dashboard-column-side">
+          <section class="panel tasks-panel">
+            <header><div><h2>وظایف نیازمند اقدام</h2><p>باز، فوری و نزدیک سررسید</p></div><a href="/operations-v18">مدیریت</a></header>
+            <div id="tasks" class="list"><div class="skeleton"></div></div>
+          </section>
+
+          <section class="panel notifications-panel">
+            <header><div><h2>هشدارهای مدیریتی</h2><p>موارد واقعی ثبت‌شده</p></div><a href="/notifications-v18">تنظیم اعلان</a></header>
+            <div id="notifications" class="list"><div class="skeleton"></div></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+  <dialog id="taskDialog" class="manager-dialog">
+    <form id="taskForm">
+      <header><div><h2>تعریف وظیفه جدید</h2><p>عنوان، شرح، مسئول، همکار اختیاری و مهلت دقیق را ثبت کنید.</p></div><button type="button" data-close-task aria-label="بستن">×</button></header>
+      <div class="dialog-fields">
+        <label><span>عنوان وظیفه *</span><input name="title" maxlength="200" required></label>
+        <label><span>مسئول انجام *</span><select name="assignee" required></select></label>
+        <label class="wide"><span>شرح کامل *</span><textarea name="description" rows="4" maxlength="2000" required></textarea></label>
+        <label><span>همکار (اختیاری)</span><select name="collaborator"></select></label>
+        <label><span>خودرو مرتبط</span><select name="vehicleId"></select></label>
+        <label><span>اولویت</span><select name="priority"><option>عادی</option><option>مهم</option><option>فوری</option></select></label>
+        <label><span>وضعیت اولیه</span><select name="status"></select></label>
+        <label><span>تاریخ مهلت</span><input name="dueDate" type="date"></label>
+        <label><span>ساعت مهلت</span><input name="dueTime" type="time"></label>
+        <label class="wide"><span>پیوست‌ها</span><input name="files" type="file" multiple accept="image/*,audio/*,application/pdf"><small>هر فایل حداکثر ۱۵ مگابایت</small></label>
+      </div>
+      <p id="taskFormError" class="dialog-error" hidden></p>
+      <footer><button type="button" data-close-task>انصراف</button><button class="primary" type="submit">ثبت وظیفه</button></footer>
+    </form>
+  </dialog>
+  <dialog id="taskFilesDialog" class="manager-dialog files-dialog"><div id="taskFilesContent"></div></dialog>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/manager-v18.js"></script>
+<script type="module" src="/app-v18.js"></script></body>
+</html>

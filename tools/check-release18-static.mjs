@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { access, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const client = path.join(root, "dist", "client");
+const names = ["login", "manager", "alireza", "finance", "employee", "operations", "compliance", "voice", "notifications", "forms"];
+const pages = names.map((name) => `${name}-v18.html`);
+const pageScripts = names.map((name) => `${name}-v18.js`);
+let checks = 0;
+
+async function exists(file, label) {
+  checks += 1;
+  await assert.doesNotReject(() => access(file), undefined, label);
+}
+
+for (const page of pages) {
+  const file = path.join(client, page);
+  await exists(file, `${page} exists`);
+  const html = await readFile(file, "utf8");
+  checks += 1;
+  assert.match(html, /\/app-v18\.css/, `${page} loads the shared visual system`);
+  checks += 1;
+  assert.match(html, /\/app-v18\.js/, `${page} loads branding, Persian normalization and notifications`);
+  checks += 1;
+  assert.match(html, /\/manifest-v18\.webmanifest/, `${page} loads the unified PWA manifest`);
+  checks += 1;
+  assert.equal((html.match(/\/manifest-v18\.webmanifest/g) || []).length, 1, `${page} loads exactly one v18 manifest`);
+  checks += 1;
+  assert.doesNotMatch(html, /href=["']\/manifest\.webmanifest/, `${page} does not load the obsolete generic manifest`);
+  checks += 1;
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i, `${page} must not have inline scripts`);
+  checks += 1;
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i, `${page} must not have inline event handlers`);
+  for (const match of html.matchAll(/(?:href|src)=["'](\/[^"'#?]+)["']/gi)) {
+    const reference = match[1];
+    if (reference === "/" || reference.startsWith("/api/") || !path.extname(reference)) continue;
+    await exists(path.join(client, reference.slice(1)), `${page} reference ${reference} exists`);
+  }
+}
+
+for (const script of pageScripts) {
+  const file = path.join(client, script);
+  await exists(file, `${script} exists`);
+  const source = await readFile(file, "utf8");
+  checks += 1;
+  assert.match(source, /AbortController/, `${script} caps network waits`);
+  checks += 1;
+  assert.doesNotMatch(source, /javascript:/i, `${script} does not inject javascript URLs`);
+}
+
+const sharedCss = await readFile(path.join(client, "app-v18.css"), "utf8");
+checks += 1;
+assert.match(sharedCss, /\[hidden\]\{display:none!important\}/, "global hidden rule prevents boot and voice spinner loops");
+checks += 1;
+assert.match(sharedCss, /@media\(max-width:780px\)/, "shared design has mobile breakpoint");
+
+const financeHtml = await readFile(path.join(client, "finance-v18.html"), "utf8");
+for (const requirement of ["بازگشت", "ثبت تراکنش", "اسناد مالی", "پرسش از ثبت‌کننده", "کنترل سپیدار", "تکمیل جزئیات تراکنش"]) {
+  checks += 1;
+  assert.match(financeHtml, new RegExp(requirement), `finance UI includes ${requirement}`);
+}
+
+const alirezaJs = await readFile(path.join(client, "alireza-v18.js"), "utf8");
+checks += 1;
+assert.match(alirezaJs, /vehicle_intake_media/, "vehicle intake uploads exterior media");
+checks += 1;
+assert.match(alirezaJs, /video\/mp4/, "vehicle intake accepts safe video formats");
+
+const voiceJs = await readFile(path.join(client, "voice-v18.js"), "utf8");
+checks += 1;
+assert.match(voiceJs, /finally\{busy=false;\$\('#processing'\)\.hidden=true/, "voice processing always clears its busy spinner");
+checks += 1;
+assert.match(voiceJs, /120000/, "voice processing has an explicit bounded request timeout");
+
+const notificationJs = await readFile(path.join(client, "notifications-v18.js"), "utf8");
+for (const platformName of ["iOS", "Android", "Windows"]) {
+  checks += 1;
+  assert.match(notificationJs, new RegExp(platformName), `notification setup handles ${platformName}`);
+}
+
+const operationsHtml = await readFile(path.join(client, "operations-v18.html"), "utf8");
+checks += 1;
+assert.doesNotMatch(operationsHtml, /نسخه ۱۱|مرحله سوم MVP/, "operations page has no stale release copy");
+
+for (const obsolete of ["manager-v17.html", "finance-v16.html", "voice-v17.js", "sw-v16.js", "manifest-engineer-v17.webmanifest"]) {
+  checks += 1;
+  await assert.rejects(() => access(path.join(client, obsolete)), undefined, `${obsolete} is removed from the release assets`);
+}
+
+for (const file of [
+  path.join(root, "src", "worker-v18.js"),
+  path.join(root, "src", "voice-parser-v18.js"),
+  path.join(client, "app-v18.js"),
+  path.join(client, "sw-v18.js"),
+  ...pageScripts.map((name) => path.join(client, name)),
+  path.join(root, "tools", "check-role-access.mjs"),
+  path.join(root, "tools", "check-public-release.mjs"),
+  path.join(root, "tools", "activate-employee-accounts.mjs"),
+  path.join(root, "tools", "reset-mobin-password.mjs"),
+  path.join(root, "tools", "generate-vapid.mjs"),
+  path.join(root, "tools", "setup-push-19-1.mjs"),
+  path.join(root, "tools", "generate-checksums.mjs"),
+]) {
+  const syntax = spawnSync(process.execPath, ["--check", file], { encoding:"utf8" });
+  checks += 1;
+  assert.equal(syntax.status, 0, `${path.relative(root, file)} syntax failed: ${syntax.stderr}`);
+}
+
+for (const file of [...pages, ...pageScripts, "app-v18.css", "app-v18.js", "sw-v18.js", "manifest-v18.webmanifest"]) {
+  const source = await readFile(path.join(client, file), "utf8");
+  checks += 1;
+  assert.doesNotMatch(source, /\/(?:alireza-v163|finance-v16|employee-v165|operations-v11|compliance-v15|voice-v16|notifications-v16|sw-v16)(?:\.|["'/?])/i, `${file} has no cached legacy resource reference`);
+}
+
+console.log(`Release 18 static checks passed: ${checks}`);

@@ -1,0 +1,1089 @@
+import legacyWorker from "./legacy-core.js";
+
+const VERSION = "19.0.0";
+const MANAGERS = new Set(["pejman", "mobin"]);
+const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
+const FINANCE = new Set(["pejman", "mobin", "zahra"]);
+const EMPLOYEES = new Set(["amir", "dariush", "abolfazl", "yousef"]);
+const TECHNICIANS = new Set(["moslem"]);
+const GENERAL_TASK_USERS = new Set(["pejman", "mobin", "alireza", "amir", "dariush", "abolfazl", "yousef"]);
+const FORM_USERS = new Set([...MANAGERS, ...OPERATIONS, ...FINANCE, ...EMPLOYEES]);
+const KNOWN_USERS = new Set([...FORM_USERS, ...TECHNICIANS]);
+const FULL_NAMES = {
+  pejman: "پژمان آقمیان",
+  mobin: "مبین داس‌دار",
+  alireza: "علیرضا محمودی",
+  zahra: "زهرا نوعی",
+  amir: "امیر ذوالفقاری",
+  dariush: "داریوش سعادتی",
+  abolfazl: "ابوالفضل شاهرخی",
+  yousef: "یوسف ذوالفقاری",
+  moslem: "مسلم رضایی چگینی",
+};
+const ROLES = {
+  pejman: "مدیر مجموعه",
+  mobin: "مدیر اجرایی",
+  alireza: "مسئول فروش و عملیات",
+  zahra: "کنترل و گزارش مالی",
+  amir: "کارمند مجموعه",
+  dariush: "کارمند مجموعه",
+  abolfazl: "همکار پروژه‌ای",
+  yousef: "همکار پروژه‌ای",
+  moslem: "مکانیک همکار",
+};
+const STATIC_EXTENSIONS = /\.(?:css|js|mjs|png|jpg|jpeg|webp|gif|svg|ico|woff2?|webmanifest|txt|map)$/i;
+const pageGroups = [
+  { paths: ["/manager", "/manager-v17", "/manager-v18", "/manager-v18.html"], asset: "/manager-v18.html", allowed: MANAGERS },
+  { paths: ["/alireza", "/alireza-v16", "/alireza-v16.html", "/alireza-v17", "/alireza-v17.html", "/alireza-v18", "/alireza-v18.html"], asset: "/alireza-v18.html", allowed: OPERATIONS },
+  { paths: ["/finance", "/zahra", "/finance-v16", "/finance-v16.html", "/finance-v17", "/finance-v17.html", "/finance-v18", "/finance-v18.html"], asset: "/finance-v18.html", allowed: FINANCE },
+  { paths: ["/employee", "/employee-v165", "/employee-v165.html", "/employee-v17", "/employee-v17.html", "/employee-v18", "/employee-v18.html"], asset: "/employee-v18.html", allowed: new Set([...MANAGERS, ...EMPLOYEES]) },
+  { paths: ["/technical", "/technician", "/technical-v19", "/technical-v19.html"], asset: "/technical-v19.html", allowed: TECHNICIANS },
+  { paths: ["/operations", "/operations-v11", "/operations-v11.html", "/operations-v17", "/operations-v17.html", "/operations-v18", "/operations-v18.html"], asset: "/operations-v18.html", allowed: OPERATIONS },
+  { paths: ["/compliance", "/compliance-v11", "/compliance-v11.html", "/compliance-v17", "/compliance-v17.html", "/compliance-v18", "/compliance-v18.html"], asset: "/compliance-v18.html", allowed: OPERATIONS },
+  { paths: ["/voice", "/voice-v16", "/voice-v16.html", "/voice-v17", "/voice-v17.html", "/voice-v18", "/voice-v18.html"], asset: "/voice-v18.html", allowed: MANAGERS },
+  { paths: ["/forms", "/forms-v18", "/forms-v18.html"], asset: "/forms-v18.html", allowed: FORM_USERS },
+  { paths: ["/notifications", "/notifications-setup", "/notifications-v16", "/notifications-v16.html", "/notifications-v17", "/notifications-v17.html", "/notifications-v18", "/notifications-v18.html"], asset: "/notifications-v18.html", allowed: FORM_USERS },
+].map((group) => ({ ...group, paths: new Set(group.paths.flatMap((path) => [path, `${path}/`])) }));
+
+function base64Url(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+async function sha256(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return base64Url(new Uint8Array(digest));
+}
+
+function sessionToken(request) {
+  const cookie = request.headers.get("cookie") || "";
+  for (const part of cookie.split(";")) {
+    const [name, ...value] = part.trim().split("=");
+    if (name === "parsacar_session") return value.join("=") || null;
+  }
+  return null;
+}
+
+async function currentUserId(request, db) {
+  const token = sessionToken(request);
+  if (!token) return null;
+  const row = await db.prepare("SELECT person_id FROM auth_sessions WHERE token_hash=? AND expires_at>CURRENT_TIMESTAMP").bind(await sha256(token)).first();
+  return row?.person_id && KNOWN_USERS.has(String(row.person_id)) ? String(row.person_id) : null;
+}
+
+function cleanText(value, maxLength = 1000) {
+  return String(value ?? "").trim().slice(0, maxLength);
+}
+
+function normalizeText(value) {
+  return cleanText(value, 4000)
+    .replace(/[يى]/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[ۀة]/g, "ه")
+    .replace(/\s+/g, " ");
+}
+
+function normalizeDigits(value) {
+  return String(value ?? "")
+    .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
+    .replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)));
+}
+
+function numberOrNull(value) {
+  const normalized = normalizeDigits(value).replace(/[\s,٬،]/g, "");
+  if (!normalized) return null;
+  const number = Number(normalized);
+  return Number.isFinite(number) ? number : null;
+}
+
+function profileFor(userId) {
+  if (!userId) return null;
+  return {
+    id: userId,
+    fullName: FULL_NAMES[userId],
+    role: ROLES[userId],
+    accessLevel: TECHNICIANS.has(userId) ? "technical" : EMPLOYEES.has(userId) ? "self" : userId === "zahra" ? "finance" : userId === "alireza" ? "operations_no_finance" : "full",
+    isManager: MANAGERS.has(userId),
+    canOperate: OPERATIONS.has(userId),
+    canFinance: FINANCE.has(userId),
+    canManageTasks: OPERATIONS.has(userId),
+    canViewAllVehicles: OPERATIONS.has(userId),
+  };
+}
+
+const FORM_DEFINITIONS = Object.freeze({
+  daily_almanac: { label: "سالنامه و گزارش روزانه", icon: "▤", description: "اتفاقات روز، کارهای انجام‌شده، مشکل و اقدام بعدی" },
+  parts_movement: { label: "گردش روزانه قطعات", icon: "⇄", description: "ورود، خروج، تحویل، نصب یا برگشت قطعه" },
+  manager_transaction: { label: "تراکنش‌های نوشته‌شده توسط مهندس", icon: "◈", description: "یادداشت مالی نیازمند تطبیق با پرینت بانک" },
+  supplier_invoice: { label: "فاکتور تأمین‌کنندگان", icon: "▱", description: "فاکتور قطعه یا خدمت و وضعیت پرداخت آن" },
+  purchase_contract: { label: "قولنامه خرید و فروش", icon: "✎", description: "طرفین، مبلغ، چک‌ها، تعهدات و تحویل" },
+  vehicle_handover: { label: "ورود، خروج و تحویل خودرو", icon: "⌁", description: "مدارک، لوازم همراه، وضعیت بدنه و تحویل‌گیرنده" },
+});
+const ALL_FORM_TYPES = Object.freeze(Object.keys(FORM_DEFINITIONS));
+const OPERATIONAL_FORM_TYPES = Object.freeze(["daily_almanac", "parts_movement", "vehicle_handover"]);
+const FINANCIAL_FORM_TYPES = Object.freeze(["manager_transaction", "supplier_invoice", "purchase_contract"]);
+const FORM_FIELDS = Object.freeze({
+  daily_almanac: ["workDone", "problems", "nextAction", "followUpAt"],
+  parts_movement: ["itemName", "movementType", "quantity", "unit", "sourceOrDestination", "deliveredBy", "recipient", "invoiceRef", "note"],
+  manager_transaction: ["transactionType", "amountToman", "counterparty", "sourceAccount", "destinationAccount", "trackingRef", "bankStatus", "description"],
+  supplier_invoice: ["supplierName", "invoiceNumber", "amountToman", "paymentStatus", "relatedService", "description"],
+  purchase_contract: ["contractKind", "counterparty", "totalPriceToman", "depositToman", "paymentPlan", "checks", "commissionToman", "obligations", "deliveryStatus"],
+  vehicle_handover: ["direction", "counterparty", "location", "odometer", "registrationDocument", "vehicleCard", "insuranceDocument", "saleContract", "greenCard", "jack", "wheelWrench", "jackRod", "spareTire", "spareKey", "multimedia", "bodyCondition", "missingItems"],
+});
+const FORM_NUMBER_FIELDS = new Set(["quantity", "amountToman", "totalPriceToman", "depositToman", "commissionToman", "odometer"]);
+const FORM_BOOLEAN_FIELDS = new Set(["registrationDocument", "vehicleCard", "insuranceDocument", "saleContract", "greenCard", "jack", "wheelWrench", "jackRod", "spareTire", "spareKey", "multimedia"]);
+
+function allowedFormTypes(profile, mode = "view") {
+  if (profile.isManager) return [...ALL_FORM_TYPES];
+  if (profile.id === "zahra") return mode === "create" ? ["supplier_invoice", "purchase_contract"] : [...FINANCIAL_FORM_TYPES];
+  if (profile.id === "alireza" || EMPLOYEES.has(profile.id)) return [...OPERATIONAL_FORM_TYPES];
+  return [];
+}
+
+function sanitizeFormPayload(formType, input) {
+  const source = input && typeof input === "object" && !Array.isArray(input) ? input : {};
+  const payload = {};
+  for (const field of FORM_FIELDS[formType] || []) {
+    if (FORM_BOOLEAN_FIELDS.has(field)) payload[field] = source[field] === true || source[field] === "true" || source[field] === "on";
+    else if (FORM_NUMBER_FIELDS.has(field)) payload[field] = numberOrNull(source[field]);
+    else payload[field] = cleanText(source[field], field === "description" || field === "workDone" || field === "obligations" || field === "bodyCondition" ? 4000 : 1200);
+  }
+  if (payload.amountToman != null) payload.amountRial = Math.round(payload.amountToman * 10);
+  if (payload.totalPriceToman != null) payload.totalPriceRial = Math.round(payload.totalPriceToman * 10);
+  if (payload.depositToman != null) payload.depositRial = Math.round(payload.depositToman * 10);
+  if (payload.commissionToman != null) payload.commissionRial = Math.round(payload.commissionToman * 10);
+  if (formType === "manager_transaction") payload.bankStatus = "نیازمند تطبیق";
+  return payload;
+}
+
+function validateFormPayload(formType, payload, vehicleId) {
+  if (formType === "daily_almanac" && !payload.workDone) return "شرح کارهای انجام‌شده الزامی است";
+  if (formType === "parts_movement" && (!payload.itemName || !payload.movementType || !(payload.quantity > 0))) return "نام قطعه، نوع گردش و تعداد معتبر الزامی است";
+  if (formType === "manager_transaction" && (!payload.transactionType || !(payload.amountToman > 0))) return "نوع تراکنش و مبلغ معتبر الزامی است";
+  if (formType === "supplier_invoice" && (!payload.supplierName || !(payload.amountToman > 0))) return "نام تأمین‌کننده و مبلغ معتبر الزامی است";
+  if (formType === "purchase_contract" && (!payload.contractKind || !payload.counterparty || !(payload.totalPriceToman > 0))) return "نوع قولنامه، طرف معامله و مبلغ کل معتبر الزامی است";
+  if (formType === "vehicle_handover" && (!vehicleId || !payload.direction || !payload.counterparty)) return "خودرو، نوع ورود/خروج و تحویل‌دهنده یا تحویل‌گیرنده الزامی است";
+  return null;
+}
+
+function structuredFormTitle(formType, payload) {
+  if (formType === "parts_movement") return `گردش قطعه${payload.itemName ? ` · ${payload.itemName}` : ""}`;
+  if (formType === "manager_transaction") return `تراکنش دست‌نویس مهندس${payload.counterparty ? ` · ${payload.counterparty}` : ""}`;
+  if (formType === "supplier_invoice") return `فاکتور تأمین‌کننده${payload.supplierName ? ` · ${payload.supplierName}` : ""}`;
+  if (formType === "purchase_contract") return `قولنامه ${payload.contractKind || "خودرو"}${payload.counterparty ? ` · ${payload.counterparty}` : ""}`;
+  if (formType === "vehicle_handover") return `${payload.direction || "تحویل"} خودرو`;
+  return FORM_DEFINITIONS[formType]?.label || "فرم پارساکار";
+}
+
+function homeFor(userId) {
+  if (MANAGERS.has(userId)) return "/manager-v18";
+  if (userId === "alireza") return "/alireza-v18";
+  if (userId === "zahra") return "/finance-v18";
+  if (EMPLOYEES.has(userId)) return "/employee-v18";
+  if (TECHNICIANS.has(userId)) return "/technical-v19";
+  return null;
+}
+
+function taskInboxFor(userId) {
+  if (userId === "alireza") return "/alireza-v18#tasks";
+  if (MANAGERS.has(userId)) return "/manager-v18#tasks";
+  if (EMPLOYEES.has(userId)) return "/employee-v18#tasks";
+  if (TECHNICIANS.has(userId)) return "/technical-v19";
+  return "/notifications-v18";
+}
+
+function sameOrigin(request) {
+  const origin = request.headers.get("origin");
+  const expected = new URL(request.url).origin;
+  if (origin) return origin === expected;
+  const referer = request.headers.get("referer");
+  if (referer) {
+    try { return new URL(referer).origin === expected; } catch { return false; }
+  }
+  return false;
+}
+
+function jsonError(message, status) {
+  return Response.json({ error: message }, { status });
+}
+
+function securityHeaders(response, { html = false, api = false } = {}) {
+  const headers = new Headers(response.headers);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "strict-origin-when-cross-origin");
+  headers.set("permissions-policy", "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()");
+  headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
+  headers.set("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'");
+  headers.set("x-parsacar-release", VERSION);
+  if (html || api) headers.set("cache-control", "no-store, max-age=0");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function redirect(request, path) {
+  return Response.redirect(new URL(path, request.url).toString(), 302);
+}
+
+async function assetResponse(request, env, assetPath, html = false) {
+  const response = await env.ASSETS.fetch(new Request(new URL(assetPath, request.url), { method: "GET", headers: request.headers }));
+  return securityHeaders(response, { html });
+}
+
+function notFound() {
+  return securityHeaders(new Response("صفحه پیدا نشد", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } }), { html: true });
+}
+
+function validPushEndpoint(value) {
+  try {
+    const url = new URL(String(value));
+    if (url.protocol !== "https:") return false;
+    const host = url.hostname.toLowerCase();
+    return host === "push.apple.com"
+      || host.endsWith(".push.apple.com")
+      || host === "fcm.googleapis.com"
+      || host.endsWith(".push.services.mozilla.com")
+      || host === "updates.push.services.mozilla.com"
+      || host.endsWith(".notify.windows.com")
+      || host.endsWith(".push.microsoft.com");
+  } catch {
+    return false;
+  }
+}
+
+function base64UrlJson(value) {
+  return base64Url(new TextEncoder().encode(JSON.stringify(value)));
+}
+
+async function vapidAuthorization(endpoint, env) {
+  if (!env.VAPID_PRIVATE_JWK || !env.VAPID_PUBLIC_KEY) throw new Error("VAPID_NOT_CONFIGURED");
+  const key = await crypto.subtle.importKey("jwk", JSON.parse(env.VAPID_PRIVATE_JWK), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const target = new URL(endpoint);
+  const header = base64UrlJson({ typ: "JWT", alg: "ES256" });
+  const payload = base64UrlJson({ aud: target.origin, exp: Math.floor(Date.now() / 1000) + (12 * 60 * 60), sub: "mailto:admin@parsacar.ir" });
+  const input = `${header}.${payload}`;
+  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(input));
+  return `vapid t=${input}.${base64Url(new Uint8Array(signature))}, k=${env.VAPID_PUBLIC_KEY}`;
+}
+
+async function sendEmptyPush(endpoint, env, urgency = "normal") {
+  if (!validPushEndpoint(endpoint)) return { ok: false, status: 400, terminal: true };
+  const authorization = await vapidAuthorization(endpoint, env);
+  const response = await fetch(endpoint, { method: "POST", headers: { Authorization: authorization, TTL: "300", Urgency: urgency } });
+  return { ok: response.ok, status: response.status, terminal: response.status === 404 || response.status === 410 };
+}
+
+async function pushUser(env, userId, urgency = "normal") {
+  if (!env.VAPID_PRIVATE_JWK || !env.VAPID_PUBLIC_KEY) return;
+  const subscriptions = await env.DB.prepare("SELECT id,endpoint FROM push_subscriptions WHERE user_id=? AND active=1 ORDER BY updated_at DESC LIMIT 12").bind(userId).all();
+  for (const subscription of subscriptions.results) {
+    try {
+      const result = await sendEmptyPush(String(subscription.endpoint), env, urgency);
+      if (result.ok) {
+        await env.DB.prepare("UPDATE push_subscriptions SET last_success_at=CURRENT_TIMESTAMP,failure_count=0,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(subscription.id).run();
+      } else if (result.terminal) {
+        await env.DB.prepare("UPDATE push_subscriptions SET active=0,failure_count=failure_count+1,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(subscription.id).run();
+      } else {
+        await env.DB.prepare("UPDATE push_subscriptions SET failure_count=failure_count+1,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(subscription.id).run();
+      }
+    } catch (error) {
+      console.log(JSON.stringify({ event: "event_push_error", userId, subscriptionId: subscription.id, message: String(error?.message || error) }));
+    }
+  }
+}
+
+async function createNotification(env, ctx, targetUserId, actorUserId, eventType, title, body, linkUrl, entityType, entityId, urgency = "normal") {
+  if (!KNOWN_USERS.has(targetUserId)) return null;
+  const id = crypto.randomUUID();
+  await env.DB.prepare("INSERT INTO app_notifications (id,target_user_id,actor_user_id,event_type,title,body,link_url,entity_type,entity_id) VALUES (?,?,?,?,?,?,?,?,?)")
+    .bind(id, targetUserId, actorUserId || null, eventType, cleanText(title, 200), cleanText(body, 600), cleanText(linkUrl, 300) || null, entityType || null, entityId == null ? null : String(entityId)).run();
+  const promise = pushUser(env, targetUserId, urgency);
+  if (ctx?.waitUntil) ctx.waitUntil(promise);
+  else await promise;
+  return id;
+}
+
+async function userIdForFullName(db, fullName) {
+  const normalized = normalizeText(fullName);
+  const known = Object.entries(FULL_NAMES).find(([, name]) => normalizeText(name) === normalized);
+  if (known) return known[0];
+  const row = await db.prepare("SELECT id FROM people WHERE full_name=? AND active=1 LIMIT 1").bind(fullName).first();
+  return row?.id ? String(row.id) : null;
+}
+
+function tehranParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tehran", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(date);
+  const object = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return { date: `${object.year}-${object.month}-${object.day}`, time: `${object.hour}:${object.minute}` };
+}
+
+async function dispatchScheduledPush(env, controller) {
+  if (!env.VAPID_PRIVATE_JWK || !env.VAPID_PUBLIC_KEY) return;
+  const now = tehranParts(new Date(controller?.scheduledTime || Date.now()));
+  const rules = await env.DB.prepare("SELECT * FROM notification_rules WHERE enabled=1 AND local_time=? ORDER BY rule_key").bind(now.time).all();
+  for (const rule of rules.results) {
+    const subscriptions = await env.DB.prepare("SELECT id,endpoint FROM push_subscriptions WHERE active=1 AND user_id=? ORDER BY updated_at DESC").bind(rule.target_user_id).all();
+    for (const subscription of subscriptions.results) {
+      const prior = await env.DB.prepare("SELECT id FROM push_notification_dispatches WHERE rule_key=? AND local_date=? AND subscription_id=? LIMIT 1").bind(rule.rule_key, now.date, subscription.id).first();
+      if (prior) continue;
+      try {
+        const result = await sendEmptyPush(String(subscription.endpoint), env, String(rule.urgency || "normal"));
+        if (result.ok) {
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO push_notification_dispatches (rule_key,local_date,subscription_id,http_status) VALUES (?,?,?,?)").bind(rule.rule_key, now.date, subscription.id, result.status),
+            env.DB.prepare("UPDATE push_subscriptions SET last_success_at=CURRENT_TIMESTAMP,failure_count=0,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(subscription.id),
+          ]);
+        } else if (result.terminal) {
+          await env.DB.prepare("UPDATE push_subscriptions SET active=0,failure_count=failure_count+1,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(subscription.id).run();
+        }
+      } catch (error) {
+        console.log(JSON.stringify({ event: "scheduled_push_error", rule: rule.rule_key, message: String(error?.message || error) }));
+      }
+    }
+  }
+}
+
+function csvCell(value) {
+  return `"${String(value ?? "").replace(/"/g, '""')}"`;
+}
+
+async function canAccessVehicle(env, profile, vehicleId) {
+  if (profile.canViewAllVehicles) return true;
+  if (profile.canFinance) return Boolean(await env.DB.prepare("SELECT id FROM vehicles WHERE id=?").bind(vehicleId).first());
+  const row = await env.DB.prepare(`SELECT id FROM vehicles WHERE id=? AND (
+    current_responsible=? OR EXISTS (
+      SELECT 1 FROM work_orders WHERE work_orders.vehicle_id=vehicles.id AND (contractor=? OR delivered_by=?)
+	) OR EXISTS (
+	  SELECT 1 FROM tasks WHERE tasks.vehicle_id=vehicles.id AND (assignee=? OR collaborator=?)
+    )
+  )`).bind(vehicleId, profile.fullName, profile.fullName, profile.fullName, profile.fullName, profile.fullName).first();
+  return Boolean(row);
+}
+
+async function handleTaskExtensions(request, env, profile) {
+  const url = new URL(request.url);
+  const attachmentMatch = url.pathname.match(/^\/api\/tasks\/(\d+)\/attachments$/);
+  if (!attachmentMatch || request.method !== "GET") return null;
+  if (TECHNICIANS.has(profile.id)) return jsonError("میز فنی به وظایف عمومی دسترسی ندارد", 403);
+  const taskId = Number(attachmentMatch[1]);
+  const task = await env.DB.prepare("SELECT id,assignee,collaborator FROM tasks WHERE id=?").bind(taskId).first();
+  if (!task) return jsonError("وظیفه پیدا نشد", 404);
+  if (!profile.canManageTasks && ![String(task.assignee || ""), String(task.collaborator || "")].includes(profile.fullName)) return jsonError("دسترسی به پیوست‌های این وظیفه مجاز نیست", 403);
+  const rows = await env.DB.prepare("SELECT id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE entity_type='task' AND entity_id=? ORDER BY created_at DESC").bind(String(taskId)).all();
+  return Response.json({
+    taskId,
+    attachments: rows.results.map((row) => ({ ...row, url: `/api/files/${encodeURIComponent(String(row.id))}` })),
+  }, { headers: { "cache-control": "no-store" } });
+}
+
+async function handleTechnical(request, env, ctx, profile) {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith("/api/technical/")) return null;
+  if (!TECHNICIANS.has(profile.id)) return jsonError("این بخش فقط برای کارتابل فنی تعریف شده است", 403);
+
+  if (url.pathname === "/api/technical/bootstrap" && request.method === "GET") {
+    const rows = await env.DB.prepare(`SELECT w.id,w.vehicle_id,w.contractor,w.service_type,w.description,w.delivered_by,w.due_at,w.status,w.notes,w.created_at,w.updated_at,
+      v.name AS vehicle_name,v.plate,v.current_location,
+      COALESCE(s.title,w.service_type) AS service_title,
+      (SELECT u.progress_percent FROM work_order_updates u WHERE u.work_order_id=w.id ORDER BY u.id DESC LIMIT 1) AS progress_percent,
+      (SELECT u.next_follow_up_at FROM work_order_updates u WHERE u.work_order_id=w.id ORDER BY u.id DESC LIMIT 1) AS next_follow_up_at,
+      (SELECT COUNT(*) FROM attachments a WHERE a.entity_type='work_order' AND a.entity_id=CAST(w.id AS TEXT)) AS attachment_count
+      FROM work_orders w
+      JOIN vehicles v ON v.id=w.vehicle_id
+      LEFT JOIN work_order_links l ON l.work_order_id=w.id
+      LEFT JOIN service_catalog s ON s.id=l.service_id
+      WHERE w.contractor=? OR w.delivered_by=?
+      ORDER BY CASE WHEN w.status IN ('تأیید نهایی','لغوشده') THEN 1 ELSE 0 END,w.updated_at DESC,w.id DESC LIMIT 120`).bind(profile.fullName, profile.fullName).all();
+    return Response.json({ profile, workOrders: rows.results }, { headers: { "cache-control": "no-store" } });
+  }
+
+  const detailMatch = url.pathname.match(/^\/api\/technical\/work-orders\/(\d+)$/);
+  if (detailMatch && request.method === "GET") {
+    const id = Number(detailMatch[1]);
+    const workOrder = await env.DB.prepare(`SELECT w.id,w.vehicle_id,w.contractor,w.service_type,w.description,w.delivered_by,w.due_at,w.status,w.notes,w.created_at,w.updated_at,
+      v.name AS vehicle_name,v.plate,v.current_location,
+      COALESCE(s.title,w.service_type) AS service_title,
+      (SELECT u.progress_percent FROM work_order_updates u WHERE u.work_order_id=w.id ORDER BY u.id DESC LIMIT 1) AS progress_percent
+      FROM work_orders w JOIN vehicles v ON v.id=w.vehicle_id
+      LEFT JOIN work_order_links l ON l.work_order_id=w.id
+      LEFT JOIN service_catalog s ON s.id=l.service_id
+      WHERE w.id=? AND (w.contractor=? OR w.delivered_by=?)`).bind(id, profile.fullName, profile.fullName).first();
+    if (!workOrder) return jsonError("دستورکار فنی پیدا نشد یا به شما ارجاع نشده است", 404);
+    const [updates, files] = await Promise.all([
+      env.DB.prepare("SELECT id,status,progress_percent,note,next_follow_up_at,created_by,created_at FROM work_order_updates WHERE work_order_id=? ORDER BY id DESC LIMIT 80").bind(id).all(),
+      env.DB.prepare("SELECT id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE entity_type='work_order' AND entity_id=? ORDER BY created_at DESC").bind(String(id)).all(),
+    ]);
+    return Response.json({ workOrder, updates: updates.results, files: files.results.map((row) => ({ ...row, url: `/api/files/${encodeURIComponent(String(row.id))}` })) }, { headers: { "cache-control": "no-store" } });
+  }
+
+  if (detailMatch && request.method === "PATCH") {
+    const id = Number(detailMatch[1]);
+    const before = await env.DB.prepare("SELECT * FROM work_orders WHERE id=? AND (contractor=? OR delivered_by=?)").bind(id, profile.fullName, profile.fullName).first();
+    if (!before) return jsonError("دستورکار فنی پیدا نشد یا به شما ارجاع نشده است", 404);
+    const payload = await request.json();
+    const status = cleanText(payload.status, 60);
+    const allowed = new Set(["پذیرش‌شده", "در حال انجام", "متوقف/نیازمند تصمیم", "منتظر قطعه", "آماده تحویل"]);
+    if (!allowed.has(status)) return jsonError("وضعیت دستورکار فنی نامعتبر است", 400);
+    const note = cleanText(payload.note, 1600);
+    if (!note) return jsonError("شرح پیگیری الزامی است", 400);
+    const progressValue = numberOrNull(payload.progressPercent);
+    const progress = progressValue == null ? null : Math.min(100, Math.max(0, Math.round(progressValue)));
+    const nextFollowUpAt = cleanText(payload.nextFollowUpAt, 80) || null;
+    const now = new Date().toISOString();
+    const vehicleStatus = status === "منتظر قطعه" ? "منتظر قطعه" : status === "آماده تحویل" ? "آماده تحویل از تعمیرکار" : "در دست اقدام فنی";
+    const tone = status === "متوقف/نیازمند تصمیم" ? "red" : status === "در حال انجام" ? "blue" : "amber";
+    await env.DB.batch([
+      env.DB.prepare("UPDATE work_orders SET status=?,due_at=COALESCE(?,due_at),updated_at=? WHERE id=?").bind(status, nextFollowUpAt, now, id),
+      env.DB.prepare("INSERT INTO work_order_updates (work_order_id,status,progress_percent,note,next_follow_up_at,created_by) VALUES (?,?,?,?,?,?)").bind(id, status, progress, note, nextFollowUpAt, profile.fullName),
+      env.DB.prepare("UPDATE vehicles SET status=?,status_tone=?,current_responsible=?,open_action=?,follow_up_at=?,updated_at=? WHERE id=?").bind(vehicleStatus, tone, profile.fullName, note, nextFollowUpAt || before.due_at || "بدون مهلت", now, before.vehicle_id),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?)").bind(profile.fullName, "ثبت پیشرفت از کارتابل فنی", "work_order", String(id), JSON.stringify(before), JSON.stringify({ status, progressPercent: progress, note, nextFollowUpAt })),
+    ]);
+    const urgency = ["متوقف/نیازمند تصمیم", "آماده تحویل"].includes(status) ? "high" : "normal";
+    const notificationTitle = status === "آماده تحویل" ? "دستورکار آماده تحویل" : status === "متوقف/نیازمند تصمیم" ? "دستورکار نیازمند تصمیم" : "پیشرفت دستورکار فنی";
+    await Promise.all(["pejman", "mobin"].map((target) => createNotification(env, ctx, target, profile.id, "گزارش فنی", notificationTitle, `دستورکار #${id} · ${status} · ${note}`, "/operations-v18#work-orders", "work_order", id, urgency)));
+    return Response.json({ ok: true, status, progressPercent: progress });
+  }
+
+  return jsonError("مسیر کارتابل فنی پیدا نشد", 404);
+}
+
+async function handleNotifications(request, env, profile) {
+  const url = new URL(request.url);
+  if ((url.pathname === "/api/notifications" || url.pathname === "/api/notifications/inbox") && request.method === "GET") {
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 50)));
+    const rows = await env.DB.prepare("SELECT id,event_type,title,body,link_url,entity_type,entity_id,read_at,created_at FROM app_notifications WHERE target_user_id=? ORDER BY created_at DESC LIMIT ?").bind(profile.id, limit).all();
+    const notifications = rows.results.map((row) => ({
+      id: row.id,
+      kind: row.event_type,
+      title: row.title,
+      detail: row.body,
+      linkUrl: row.link_url,
+      entityType: row.entity_type,
+      entityId: row.entity_id,
+      readAt: row.read_at,
+      createdAt: row.created_at,
+      tone: row.read_at ? "neutral" : "warning",
+    }));
+    return Response.json({ notifications, unreadCount: notifications.filter((item) => !item.readAt).length }, { headers: { "cache-control": "no-store" } });
+  }
+  const match = url.pathname.match(/^\/api\/notifications\/([^/]+)\/read$/);
+  if (match && request.method === "PATCH") {
+    await env.DB.prepare("UPDATE app_notifications SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=? AND target_user_id=?").bind(decodeURIComponent(match[1]), profile.id).run();
+    return Response.json({ ok: true });
+  }
+  return null;
+}
+
+async function handlePush(request, env, profile) {
+  const url = new URL(request.url);
+  if (url.pathname === "/api/push/public-key" && request.method === "GET") {
+    if (!env.VAPID_PUBLIC_KEY) return jsonError("کلید اعلان سرور هنوز تنظیم نشده است", 503);
+    return Response.json({ publicKey: env.VAPID_PUBLIC_KEY, user: profile.id });
+  }
+  if (url.pathname === "/api/push/status" && request.method === "GET") {
+    const [rules, subscriptions] = await Promise.all([
+      env.DB.prepare("SELECT rule_key,local_time,title,body,urgency,enabled FROM notification_rules WHERE target_user_id=? ORDER BY local_time").bind(profile.id).all(),
+      env.DB.prepare("SELECT id,device_label,active,last_success_at,failure_count,created_at,updated_at FROM push_subscriptions WHERE user_id=? ORDER BY updated_at DESC").bind(profile.id).all(),
+    ]);
+    return Response.json({ configured: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK), rules: rules.results, subscriptions: subscriptions.results });
+  }
+  if (url.pathname === "/api/push/subscribe" && request.method === "POST") {
+    const payload = await request.json();
+    const endpoint = cleanText(payload?.endpoint, 2000);
+    const p256dh = cleanText(payload?.keys?.p256dh, 500);
+    const auth = cleanText(payload?.keys?.auth, 500);
+    if (!validPushEndpoint(endpoint) || !p256dh || !auth) return jsonError("اشتراک اعلان معتبر نیست", 400);
+    const id = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO push_subscriptions (id,user_id,endpoint,p256dh,auth,device_label,active,updated_at) VALUES (?,?,?,?,?,?,1,CURRENT_TIMESTAMP) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,device_label=excluded.device_label,active=1,updated_at=CURRENT_TIMESTAMP")
+      .bind(id, profile.id, endpoint, p256dh, auth, cleanText(payload.deviceLabel, 120) || "مرورگر کاربر").run();
+    return Response.json({ ok: true }, { status: 201 });
+  }
+  if (url.pathname === "/api/push/unsubscribe" && request.method === "POST") {
+    const endpoint = cleanText((await request.json())?.endpoint, 2000);
+    if (endpoint) await env.DB.prepare("UPDATE push_subscriptions SET active=0,updated_at=CURRENT_TIMESTAMP WHERE user_id=? AND endpoint=?").bind(profile.id, endpoint).run();
+    return Response.json({ ok: true });
+  }
+  if (url.pathname === "/api/push/test" && request.method === "POST") {
+    if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_JWK) return jsonError("تنظیم VAPID سرور کامل نشده است", 503);
+    await createNotification(env, null, profile.id, profile.id, "آزمایش اعلان", "اعلان آزمایشی پارساکار", "اعلان این دستگاه با موفقیت به حساب شما متصل است.", "/notifications-v18", "user", profile.id, "high");
+    return Response.json({ ok: true, sent: 1 });
+  }
+  return null;
+}
+
+function formRowVisibleTo(profile, row) {
+  if (!row || !allowedFormTypes(profile, "view").includes(String(row.form_type))) return false;
+  if (EMPLOYEES.has(profile.id) && String(row.created_by_user_id || "") !== profile.id) return false;
+  return true;
+}
+
+function publicFormRow(row) {
+  let payload = {};
+  try { payload = JSON.parse(String(row.payload_json || "{}")); } catch { payload = {}; }
+  return {
+    id: row.id,
+    formType: row.form_type,
+    entryDate: row.entry_date,
+    vehicleId: row.vehicle_id,
+    vehicleName: row.vehicle_name,
+    plate: row.plate,
+    title: row.title,
+    payload,
+    status: row.status,
+    sourceType: row.source_type,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    attachmentCount: Number(row.attachment_count || 0),
+  };
+}
+
+async function formRecord(env, formId) {
+  return env.DB.prepare("SELECT b.*,v.name AS vehicle_name,v.plate FROM business_forms b LEFT JOIN vehicles v ON v.id=b.vehicle_id WHERE b.id=?").bind(formId).first();
+}
+
+async function handleStructuredForms(request, env, ctx, profile) {
+  const url = new URL(request.url);
+  if ((url.pathname === "/api/forms/bootstrap" || url.pathname === "/api/forms") && request.method === "GET") {
+    const viewTypes = allowedFormTypes(profile, "view");
+    if (!viewTypes.length) return jsonError("برای این حساب فرم فعالی تعریف نشده است", 403);
+    const placeholders = viewTypes.map(() => "?").join(",");
+    const ownOnly = EMPLOYEES.has(profile.id) ? " AND b.created_by_user_id=?" : "";
+    const formArgs = EMPLOYEES.has(profile.id) ? [...viewTypes, profile.id] : viewTypes;
+    const formQuery = env.DB.prepare(`SELECT b.*,v.name AS vehicle_name,v.plate,(SELECT COUNT(*) FROM attachments a WHERE a.entity_type='business_form' AND a.entity_id=b.id) AS attachment_count FROM business_forms b LEFT JOIN vehicles v ON v.id=b.vehicle_id WHERE b.form_type IN (${placeholders})${ownOnly} ORDER BY b.entry_date DESC,b.created_at DESC LIMIT 300`).bind(...formArgs);
+    const vehicleQuery = EMPLOYEES.has(profile.id)
+      ? env.DB.prepare("SELECT id,name,plate,current_location,current_responsible FROM vehicles WHERE current_responsible=? OR EXISTS (SELECT 1 FROM work_orders w WHERE w.vehicle_id=vehicles.id AND (w.contractor=? OR w.delivered_by=?)) OR EXISTS (SELECT 1 FROM tasks t WHERE t.vehicle_id=vehicles.id AND (t.assignee=? OR t.collaborator=?)) ORDER BY updated_at DESC").bind(profile.fullName, profile.fullName, profile.fullName, profile.fullName, profile.fullName)
+      : env.DB.prepare("SELECT id,name,plate,current_location,current_responsible FROM vehicles ORDER BY updated_at DESC");
+    const [forms, vehicles] = await Promise.all([formQuery.all(), vehicleQuery.all()]);
+    const createTypes = new Set(allowedFormTypes(profile, "create"));
+    const catalog = viewTypes.map((type) => ({ type, ...FORM_DEFINITIONS[type], canCreate: createTypes.has(type) }));
+    return Response.json({
+      profile: { id: profile.id, fullName: profile.fullName, role: profile.isManager ? "مدیریت" : profile.id === "zahra" ? "کنترل مالی" : profile.id === "alireza" ? "فروش و عملیات" : "کارمند مجموعه" },
+      catalog,
+      vehicles: vehicles.results,
+      forms: forms.results.filter((row) => formRowVisibleTo(profile, row)).map(publicFormRow),
+    }, { headers: { "cache-control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/forms" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const formType = cleanText(body.formType, 60);
+    if (!ALL_FORM_TYPES.includes(formType)) return jsonError("نوع فرم نامعتبر است", 400);
+    if (!allowedFormTypes(profile, "create").includes(formType)) return jsonError("اجازه ثبت این نوع فرم را ندارید", 403);
+    const entryDate = cleanText(body.entryDate, 20) || tehranParts().date;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) return jsonError("تاریخ فرم معتبر نیست", 400);
+    const vehicleId = cleanText(body.vehicleId, 60) || null;
+    if (vehicleId && !await canAccessVehicle(env, profile, vehicleId)) return jsonError("دسترسی به خودروی انتخاب‌شده مجاز نیست", 403);
+    const payload = sanitizeFormPayload(formType, body.payload);
+    const validationError = validateFormPayload(formType, payload, vehicleId);
+    if (validationError) return jsonError(validationError, 400);
+    const id = crypto.randomUUID();
+    const title = structuredFormTitle(formType, payload);
+    const sourceType = cleanText(body.sourceType, 80) === "صدای مدیر" && profile.isManager ? "صدای مدیر" : "ثبت مستقیم";
+    const payloadJson = JSON.stringify(payload);
+    const statements = [
+      env.DB.prepare("INSERT INTO business_forms (id,form_type,entry_date,vehicle_id,title,payload_json,status,source_type,created_by_user_id,created_by) VALUES (?,?,?,?,?,?,'ثبت‌شده',?,?,?)").bind(id, formType, entryDate, vehicleId, title, payloadJson, sourceType, profile.id, profile.fullName),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, `ثبت ${FORM_DEFINITIONS[formType].label}`, "business_form", id, JSON.stringify({ formType, entryDate, vehicleId, title, sourceType, payload })),
+    ];
+    if (formType === "daily_almanac") {
+      statements.push(env.DB.prepare("INSERT INTO daily_reports (reporter,vehicle_id,raw_text,structured_json,report_date,status) VALUES (?,?,?,?,?,'ثبت‌شده')").bind(profile.fullName, vehicleId, payload.workDone, payloadJson, entryDate));
+    }
+    if (formType === "manager_transaction") {
+      statements.push(env.DB.prepare("INSERT INTO finance_transactions (transaction_type,amount_rial,vehicle_id,counterparty,source_account,destination_account,occurred_at,tracking_ref,bank_status,source_type,confidence,review_status,description,created_by,updated_by) VALUES (?,?,?,?,?,?,?,?,?,'یادداشت مهندس','باز/نیازمند بررسی','نیازمند بررسی',?,?,?)")
+        .bind(payload.transactionType, payload.amountRial, vehicleId, payload.counterparty || null, payload.sourceAccount || null, payload.destinationAccount || null, `${entryDate}T12:00`, payload.trackingRef || null, "نیازمند تطبیق", payload.description || null, profile.fullName, profile.fullName));
+    }
+    await env.DB.batch(statements);
+    if (["manager_transaction", "supplier_invoice"].includes(formType) && profile.id !== "zahra") {
+      await createNotification(env, ctx, "zahra", profile.id, "فرم مالی جدید", title, `ثبت‌کننده: ${profile.fullName} · نیازمند کنترل مالی`, "/forms-v18", "business_form", id, "normal");
+    }
+    return Response.json({ form: { id, formType, entryDate, vehicleId, title, payload, status: "ثبت‌شده", sourceType, createdBy: profile.fullName } }, { status: 201 });
+  }
+
+  const attachmentMatch = url.pathname.match(/^\/api\/forms\/([^/]+)\/attachments$/);
+  if (attachmentMatch && ["GET", "POST"].includes(request.method)) {
+    const formId = decodeURIComponent(attachmentMatch[1]);
+    const form = await formRecord(env, formId);
+    if (!form || !formRowVisibleTo(profile, form)) return jsonError("فرم پیدا نشد یا دسترسی مجاز نیست", 404);
+    if (request.method === "GET") {
+      const rows = await env.DB.prepare("SELECT id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE entity_type='business_form' AND entity_id=? ORDER BY created_at DESC").bind(formId).all();
+      return Response.json({ attachments: rows.results });
+    }
+    if (!allowedFormTypes(profile, "create").includes(String(form.form_type))) return jsonError("اجازه افزودن فایل به این فرم را ندارید", 403);
+    const data = await request.formData();
+    const file = data.get("file");
+    if (!(file instanceof File) || !file.size) return jsonError("فایل انتخاب نشده است", 400);
+    const contentType = cleanText(file.type, 120).toLowerCase();
+    const allowed = contentType.startsWith("image/") || contentType.startsWith("audio/") || ["application/pdf", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"].includes(contentType);
+    if (!allowed) return jsonError("فقط عکس، صدا، PDF یا فایل اکسل مجاز است", 400);
+    if (file.size > 15 * 1024 * 1024) return jsonError("حداکثر حجم هر فایل ۱۵ مگابایت است", 400);
+    const attachmentId = crypto.randomUUID();
+    const safeName = (file.name || "form-file").replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 120) || "form-file";
+    const objectKey = `business-forms/${formId}/${attachmentId}-${safeName}`;
+    await env.BUCKET.put(objectKey, file.stream(), { httpMetadata: { contentType }, customMetadata: { uploadedBy: profile.id, formId, formType: String(form.form_type) } });
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO attachments (id,entity_type,entity_id,vehicle_id,object_key,file_name,content_type,size_bytes,uploaded_by) VALUES (?,'business_form',?,?,?,?,?,?,?)").bind(attachmentId, formId, form.vehicle_id || null, objectKey, file.name || safeName, contentType, file.size, profile.fullName),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "افزودن پیوست فرم", "business_form", formId, JSON.stringify({ attachmentId, fileName: file.name || safeName, contentType, sizeBytes: file.size })),
+    ]);
+    return Response.json({ attachment: { id: attachmentId, fileName: file.name || safeName, contentType, sizeBytes: file.size } }, { status: 201 });
+  }
+
+  if (url.pathname.startsWith("/api/form-files/") && request.method === "GET") {
+    const attachmentId = decodeURIComponent(url.pathname.slice("/api/form-files/".length));
+    const meta = await env.DB.prepare("SELECT a.object_key,a.file_name,a.content_type,a.entity_id,b.form_type,b.created_by_user_id FROM attachments a JOIN business_forms b ON b.id=a.entity_id WHERE a.id=? AND a.entity_type='business_form'").bind(attachmentId).first();
+    if (!meta || !formRowVisibleTo(profile, meta)) return jsonError("فایل پیدا نشد یا دسترسی مجاز نیست", 404);
+    const object = await env.BUCKET.get(String(meta.object_key));
+    if (!object) return new Response("فایل پیدا نشد", { status: 404 });
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    headers.set("content-type", String(meta.content_type));
+    headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(String(meta.file_name))}`);
+    headers.set("cache-control", "private, no-store");
+    headers.set("x-content-type-options", "nosniff");
+    return new Response(object.body, { headers });
+  }
+  return null;
+}
+
+async function handleFinance(request, env, ctx, profile) {
+  const url = new URL(request.url);
+  if (url.pathname === "/api/finance/transactions" && request.method === "POST") {
+    if (!profile.canFinance) return jsonError("اجازه ثبت اطلاعات مالی ندارید", 403);
+    const payload = await request.clone().json().catch(() => ({}));
+    if (!cleanText(payload.economicPurpose, 300)) return jsonError("هدف اقتصادی تراکنش الزامی است؛ ارتباط پول با خرید، خدمت، تسویه یا تعهد را مشخص کنید", 400);
+    const documentStatus = cleanText(payload.documentStatus, 80) || "بدون سند";
+    if (!["بدون سند", "سند پیوست شد", "سند نزد ثبت‌کننده", "نیازمند دریافت سند", "سند تأیید شد"].includes(documentStatus)) return jsonError("وضعیت سند نامعتبر است", 400);
+  }
+  if (url.pathname === "/api/finance/bootstrap" && request.method === "GET") {
+    if (!profile.canFinance) return jsonError("دسترسی مالی ندارید", 403);
+    const [transactions, vehicles, contacts, attachments, questions, recorders] = await Promise.all([
+      env.DB.prepare("SELECT f.*,v.name AS vehicle_name,v.plate,d.economic_purpose,d.service_category,d.settlement_period,d.payment_method,d.document_status,d.supplier_message_ref,d.sepidar_account_code,d.sepidar_party_code,d.raw_description FROM finance_transactions f LEFT JOIN vehicles v ON v.id=f.vehicle_id LEFT JOIN finance_transaction_details d ON d.transaction_id=f.id ORDER BY f.occurred_at DESC,f.id DESC LIMIT 1000").all(),
+      env.DB.prepare("SELECT id,name,plate,status,current_location FROM vehicles ORDER BY sold ASC,updated_at DESC").all(),
+      env.DB.prepare("SELECT id,display_name,entity_group,mobile FROM contact_entities WHERE active=1 ORDER BY display_name LIMIT 800").all(),
+      env.DB.prepare("SELECT id,entity_id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE entity_type='finance_transaction' ORDER BY created_at DESC LIMIT 2000").all(),
+      env.DB.prepare("SELECT q.*,t.transaction_type,t.amount_rial,t.vehicle_id,t.counterparty,t.occurred_at,t.description AS transaction_description,pa.full_name AS asker_name,pt.full_name AS assignee_name,pans.full_name AS answerer_name FROM finance_questions q JOIN finance_transactions t ON t.id=q.transaction_id LEFT JOIN people pa ON pa.id=q.asked_by LEFT JOIN people pt ON pt.id=q.assigned_to LEFT JOIN people pans ON pans.id=q.answered_by ORDER BY q.created_at DESC LIMIT 1000").all(),
+      env.DB.prepare("SELECT DISTINCT p.id,p.full_name FROM people p JOIN finance_transactions f ON f.created_by=p.full_name WHERE p.active=1 ORDER BY p.full_name").all(),
+    ]);
+    return Response.json({
+      profile: { id: profile.id, fullName: profile.fullName, role: profile.id === "zahra" ? "کنترل و گزارش مالی" : "مدیریت" },
+      transactions: transactions.results,
+      vehicles: vehicles.results,
+      contacts: contacts.results,
+      attachments: attachments.results,
+      questions: questions.results,
+      recorders: recorders.results,
+      controls: {
+        rialOnly: true,
+        bankIsAuthority: true,
+        immutableLedger: true,
+        officialSepidarTemplateInstalled: false,
+      },
+    }, { headers: { "cache-control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/finance/questions/inbox" && request.method === "GET") {
+	if (TECHNICIANS.has(profile.id)) return Response.json({ questions: [] });
+    const rows = await env.DB.prepare("SELECT q.id,q.transaction_id,q.question,q.answer,q.status,q.created_at,q.updated_at,t.transaction_type,t.vehicle_id,t.counterparty,t.occurred_at,t.description AS transaction_description,p.full_name AS asker_name FROM finance_questions q JOIN finance_transactions t ON t.id=q.transaction_id LEFT JOIN people p ON p.id=q.asked_by WHERE q.assigned_to=? ORDER BY CASE WHEN q.status='باز' THEN 0 ELSE 1 END,q.created_at DESC LIMIT 100").bind(profile.id).all();
+    return Response.json({ questions: rows.results.map((row) => profile.canFinance ? row : { ...row, amount_rial: undefined }) });
+  }
+
+  const detailsMatch = url.pathname.match(/^\/api\/finance\/transactions\/(\d+)\/details$/);
+  if (detailsMatch && request.method === "PATCH") {
+    if (!profile.canFinance) return jsonError("دسترسی ویرایش اطلاعات کنترلی مالی ندارید", 403);
+    const transactionId = Number(detailsMatch[1]);
+    const transaction = await env.DB.prepare("SELECT id FROM finance_transactions WHERE id=?").bind(transactionId).first();
+    if (!transaction) return jsonError("تراکنش پیدا نشد", 404);
+    const payload = await request.json().catch(() => ({}));
+    const economicPurpose = cleanText(payload.economicPurpose, 300);
+    const documentStatus = cleanText(payload.documentStatus, 80) || "بدون سند";
+    if (!economicPurpose) return jsonError("هدف اقتصادی تراکنش الزامی است", 400);
+    if (!["بدون سند", "سند پیوست شد", "سند نزد ثبت‌کننده", "نیازمند دریافت سند", "سند تأیید شد"].includes(documentStatus)) return jsonError("وضعیت سند نامعتبر است", 400);
+    const before = await env.DB.prepare("SELECT * FROM finance_transaction_details WHERE transaction_id=?").bind(transactionId).first();
+    const details = {
+      economicPurpose,
+      serviceCategory: cleanText(payload.serviceCategory, 120) || null,
+      settlementPeriod: cleanText(payload.settlementPeriod, 120) || null,
+      paymentMethod: cleanText(payload.paymentMethod, 80) || null,
+      documentStatus,
+      supplierMessageRef: cleanText(payload.supplierMessageRef, 300) || null,
+      sepidarAccountCode: cleanText(payload.sepidarAccountCode, 80) || null,
+      sepidarPartyCode: cleanText(payload.sepidarPartyCode, 80) || null,
+      rawDescription: cleanText(payload.rawDescription, 2000) || null,
+    };
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO finance_transaction_details (transaction_id,economic_purpose,service_category,settlement_period,payment_method,document_status,supplier_message_ref,sepidar_account_code,sepidar_party_code,raw_description) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(transaction_id) DO UPDATE SET economic_purpose=excluded.economic_purpose,service_category=excluded.service_category,settlement_period=excluded.settlement_period,payment_method=excluded.payment_method,document_status=excluded.document_status,supplier_message_ref=excluded.supplier_message_ref,sepidar_account_code=excluded.sepidar_account_code,sepidar_party_code=excluded.sepidar_party_code,raw_description=excluded.raw_description,updated_at=CURRENT_TIMESTAMP").bind(transactionId, details.economicPurpose, details.serviceCategory, details.settlementPeriod, details.paymentMethod, details.documentStatus, details.supplierMessageRef, details.sepidarAccountCode, details.sepidarPartyCode, details.rawDescription),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?)").bind(profile.fullName, "تکمیل جزئیات کنترلی تراکنش مالی", "finance_transaction", String(transactionId), before ? JSON.stringify(before) : null, JSON.stringify(details)),
+    ]);
+    return Response.json({ ok: true, transactionId, details });
+  }
+
+  if (url.pathname === "/api/finance/questions" && request.method === "POST") {
+    if (!profile.canFinance) return jsonError("ثبت پرسش مالی فقط برای نقش مالی یا مدیر مجاز است", 403);
+    const payload = await request.json();
+    const transactionId = Number(payload.transactionId);
+    const question = cleanText(payload.question, 1600);
+    if (!Number.isInteger(transactionId) || transactionId <= 0 || !question) return jsonError("تراکنش و متن پرسش الزامی است", 400);
+    const transaction = await env.DB.prepare("SELECT id,created_by,transaction_type,vehicle_id FROM finance_transactions WHERE id=?").bind(transactionId).first();
+    if (!transaction) return jsonError("تراکنش پیدا نشد", 404);
+    const assignedTo = cleanText(payload.assignedTo, 60) || await userIdForFullName(env.DB, String(transaction.created_by));
+    if (!assignedTo || !KNOWN_USERS.has(assignedTo)) return jsonError("ثبت‌کننده حساب فعال قابل ارجاع ندارد؛ مسئول پاسخ را انتخاب کنید", 409);
+	if (TECHNICIANS.has(assignedTo)) return jsonError("حساب فنی فقط برای دستورکارهای فنی است و پرسش مالی دریافت نمی‌کند", 409);
+    const active = await env.DB.prepare("SELECT p.id FROM people p JOIN auth_users a ON a.person_id=p.id AND lower(a.username)=lower(p.id) WHERE p.id=? AND p.active=1 AND a.active=1").bind(assignedTo).first();
+    if (!active) return jsonError("کاربر پاسخ‌گو فعال نیست", 409);
+    const id = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO finance_questions (id,transaction_id,asked_by,assigned_to,question) VALUES (?,?,?,?,?)").bind(id, transactionId, profile.id, assignedTo, question),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json,requires_approval) VALUES (?,?,?,?,?,0)").bind(profile.fullName, "ارجاع پرسش مالی به ثبت‌کننده", "finance_question", id, JSON.stringify({ transactionId, assignedTo, question })),
+    ]);
+    await createNotification(env, ctx, assignedTo, profile.id, "پرسش مالی", `پرسش مالی درباره تراکنش #${transactionId}`, question, "/notifications-v18#finance-questions", "finance_question", id, "high");
+    return Response.json({ question: { id, transactionId, assignedTo, status: "باز" } }, { status: 201 });
+  }
+
+  const questionMatch = url.pathname.match(/^\/api\/finance\/questions\/([^/]+)$/);
+  if (questionMatch && request.method === "PATCH") {
+	if (TECHNICIANS.has(profile.id)) return jsonError("حساب فنی به گردش مالی دسترسی ندارد", 403);
+    const id = decodeURIComponent(questionMatch[1]);
+    const before = await env.DB.prepare("SELECT * FROM finance_questions WHERE id=?").bind(id).first();
+    if (!before) return jsonError("پرسش پیدا نشد", 404);
+    if (String(before.assigned_to) !== profile.id && !profile.isManager) return jsonError("فقط پاسخ‌گوی تعیین‌شده یا مدیر می‌تواند پاسخ دهد", 403);
+    const answer = cleanText((await request.json()).answer, 2400);
+    if (!answer) return jsonError("متن پاسخ الزامی است", 400);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE finance_questions SET answer=?,status='پاسخ‌داده‌شده',answered_by=?,answered_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(answer, profile.id, id),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?)").bind(profile.fullName, "پاسخ به پرسش مالی", "finance_question", id, JSON.stringify(before), JSON.stringify({ answer, answeredBy: profile.id })),
+    ]);
+    await createNotification(env, ctx, String(before.asked_by), profile.id, "پاسخ مالی", `پاسخ تراکنش #${before.transaction_id} ثبت شد`, answer, "/finance-v18#questions", "finance_question", id, "high");
+    return Response.json({ ok: true, status: "پاسخ‌داده‌شده" });
+  }
+
+  if (url.pathname === "/api/finance/sepidar-control-export.csv" && request.method === "GET") {
+    if (!profile.canFinance) return jsonError("دسترسی خروجی مالی ندارید", 403);
+    const rows = await env.DB.prepare("SELECT f.id,f.transaction_type,f.amount_rial,f.vehicle_id,f.counterparty,f.source_account,f.destination_account,f.occurred_at,f.tracking_ref,f.bank_status,f.source_type,f.confidence,f.review_status,f.description,f.created_by,f.created_at,d.economic_purpose,d.service_category,d.settlement_period,d.payment_method,d.document_status,d.supplier_message_ref,d.sepidar_account_code,d.sepidar_party_code,d.raw_description FROM finance_transactions f LEFT JOIN finance_transaction_details d ON d.transaction_id=f.id ORDER BY f.occurred_at,f.id").all();
+    const columns = ["شناسه", "نوع گردش", "ماهیت سند سپیدار", "مبلغ ریال", "شناسه خودرو", "طرف حساب", "هدف اقتصادی", "گروه خدمت", "دوره تسویه", "روش پرداخت", "حساب مبدأ", "حساب مقصد", "تاریخ وقوع", "شماره پیگیری", "وضعیت بانک", "وضعیت سند", "نوع منبع", "مرجع پیام/تأمین‌کننده", "اطمینان", "وضعیت بررسی", "کد حساب سپیدار", "کد طرف حساب سپیدار", "شرح خام", "ثبت‌کننده", "تاریخ ثبت", "آماده انتقال سپیدار", "مانع انتقال"];
+    const records = rows.results.map((row) => {
+      const blockers = [];
+      if (row.amount_rial == null) blockers.push("مبلغ نامشخص");
+      if (row.bank_status !== "قطعی طبق بانک") blockers.push("عدم قطعیت بانک");
+      if (row.review_status !== "تأییدشده") blockers.push("کنترل‌نشده");
+      if (row.transaction_type === "انتقال داخلی") blockers.push("انتقال داخلی؛ ثبت جدا/دستی در سپیدار");
+      if (!row.economic_purpose) blockers.push("هدف اقتصادی نامشخص");
+      const sepidarNature = row.transaction_type === "دریافت" ? "دریافت" : ["پرداخت", "هزینه"].includes(row.transaction_type) ? "پرداخت" : row.transaction_type === "انتقال داخلی" ? "انتقال داخلی/کنترل جدا" : "تعهد/چک";
+      return [row.id, row.transaction_type, sepidarNature, row.amount_rial, row.vehicle_id, row.counterparty, row.economic_purpose, row.service_category, row.settlement_period, row.payment_method, row.source_account, row.destination_account, row.occurred_at, row.tracking_ref, row.bank_status, row.document_status || "بدون سند", row.source_type, row.supplier_message_ref, row.confidence, row.review_status, row.sepidar_account_code, row.sepidar_party_code, row.raw_description || row.description, row.created_by, row.created_at, blockers.length ? "خیر" : "بله", blockers.join("؛ ")];
+    });
+    const csv = `\ufeff${[columns, ...records].map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+    const batchId = crypto.randomUUID();
+    const confirmed = rows.results.filter((row) => row.bank_status === "قطعی طبق بانک" && row.review_status === "تأییدشده" && row.amount_rial != null && row.transaction_type !== "انتقال داخلی" && Boolean(row.economic_purpose));
+    const total = confirmed.reduce((sum, row) => sum + Number(row.amount_rial || 0), 0);
+    await env.DB.prepare("INSERT INTO sepidar_export_batches (id,exported_by,row_count,confirmed_row_count,control_total_rial,filter_json) VALUES (?,?,?,?,?,?)").bind(batchId, profile.id, rows.results.length, confirmed.length, total, JSON.stringify({ mode: "control-export", officialImportTemplate: false })).run();
+    return new Response(csv, { headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename=parsacar-sepidar-control-${tehranParts().date}.csv`,
+      "cache-control": "no-store",
+      "x-parsacar-export-batch": batchId,
+    } });
+  }
+  return null;
+}
+
+async function handleMedia(request, env, profile) {
+  const url = new URL(request.url);
+  if (url.pathname === "/api/attachments" && request.method === "POST") {
+    if (request.headers.get("x-parsacar-upload") !== "vehicle-media") return null;
+    const probe = request.clone();
+    const form = await probe.formData();
+    const entityType = cleanText(form.get("entityType"), 60);
+    if (!["vehicle_media", "vehicle_intake_media"].includes(entityType)) return null;
+    if (!profile.canManageTasks) return jsonError("اجازه افزودن رسانه خودرو ندارید", 403);
+    if (Number(request.headers.get("content-length") || 0) > 85 * 1024 * 1024) return jsonError("حجم درخواست بیش از حد مجاز است", 413);
+    const file = form.get("file");
+    const vehicleId = cleanText(form.get("vehicleId") || form.get("entityId"), 40);
+    if (!(file instanceof File) || !vehicleId) return jsonError("فایل و شناسه خودرو الزامی است", 400);
+    if (!await env.DB.prepare("SELECT id FROM vehicles WHERE id=?").bind(vehicleId).first()) return jsonError("خودرو پیدا نشد", 404);
+    const contentType = String(file.type || "").toLowerCase();
+    const imageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
+    const videoTypes = new Set(["video/mp4", "video/webm", "video/quicktime"]);
+    const isImage = imageTypes.has(contentType);
+    const isVideo = videoTypes.has(contentType);
+    if (!isImage && !isVideo) return jsonError("فقط عکس JPEG/PNG/WebP/HEIC یا فیلم MP4/WebM/MOV مجاز است", 400);
+    const limit = isVideo ? 80 * 1024 * 1024 : 15 * 1024 * 1024;
+    if (file.size > limit) return jsonError(isVideo ? "حداکثر حجم فیلم ۸۰ مگابایت است" : "حداکثر حجم عکس ۱۵ مگابایت است", 400);
+    const id = crypto.randomUUID();
+    const safeName = (file.name || "media").replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 120) || "media";
+    const objectKey = `vehicle-media/${vehicleId}/${id}-${safeName}`;
+    await env.BUCKET.put(objectKey, file.stream(), { httpMetadata: { contentType }, customMetadata: { uploadedBy: profile.id, vehicleId, purpose: entityType } });
+    await env.DB.prepare("INSERT INTO attachments (id,entity_type,entity_id,vehicle_id,object_key,file_name,content_type,size_bytes,uploaded_by) VALUES (?,?,?,?,?,?,?,?,?)")
+      .bind(id, entityType, vehicleId, vehicleId, objectKey, file.name || safeName, contentType, file.size, profile.fullName).run();
+    await env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "افزودن عکس/فیلم بدنه خودرو", "vehicle", vehicleId, JSON.stringify({ attachmentId: id, contentType, sizeBytes: file.size })).run();
+    return Response.json({ attachment: { id, fileName: file.name, contentType, sizeBytes: file.size, vehicleId } }, { status: 201 });
+  }
+
+  const mediaMatch = url.pathname.match(/^\/api\/vehicles\/([^/]+)\/media$/);
+  if (mediaMatch && request.method === "GET") {
+    const vehicleId = decodeURIComponent(mediaMatch[1]);
+    if (!await canAccessVehicle(env, profile, vehicleId)) return jsonError("دسترسی به رسانه این خودرو مجاز نیست", 403);
+    const rows = await env.DB.prepare("SELECT id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE vehicle_id=? AND entity_type IN ('vehicle_media','vehicle_intake_media') ORDER BY created_at DESC").bind(vehicleId).all();
+    return Response.json({ media: rows.results });
+  }
+
+  if (url.pathname.startsWith("/api/files/") && request.method === "GET") {
+    const id = decodeURIComponent(url.pathname.slice(11));
+    const meta = await env.DB.prepare("SELECT object_key,file_name,content_type,entity_type,entity_id,vehicle_id FROM attachments WHERE id=?").bind(id).first();
+    if (!meta || !["vehicle_media", "vehicle_intake_media"].includes(String(meta.entity_type))) return null;
+    if (!meta.vehicle_id || !await canAccessVehicle(env, profile, String(meta.vehicle_id))) return jsonError("دسترسی به این رسانه مجاز نیست", 403);
+    const object = await env.BUCKET.get(String(meta.object_key));
+    if (!object) return new Response("فایل پیدا نشد", { status: 404 });
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    headers.set("content-type", String(meta.content_type));
+    headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(String(meta.file_name))}`);
+    headers.set("cache-control", "private, no-store");
+    headers.set("x-content-type-options", "nosniff");
+    return new Response(object.body, { headers });
+  }
+  return null;
+}
+
+function assistantTaskDraft(message, profile) {
+  if (!profile.canManageTasks) return null;
+  const normalized = normalizeText(message);
+  if (!/(وظیفه|کار|پیگیری)/.test(normalized)) return null;
+  const assignee = Object.entries(FULL_NAMES).find(([, name]) => normalized.includes(normalizeText(name).split(" ")[0]));
+  if (!assignee) return null;
+	if (!GENERAL_TASK_USERS.has(assignee[0])) return null;
+  if (profile.id === "alireza" && !["amir", "dariush"].includes(assignee[0])) return null;
+  const dueAt = normalized.includes("فردا") ? "فردا" : normalized.includes("امروز") ? "امروز" : null;
+  return {
+    actionType: "task",
+    title: cleanText(normalized.replace(/^(لطفا|لطفاً)\s*/, ""), 200),
+    payload: { title: cleanText(normalized, 200), description: cleanText(message, 1800), assignee: assignee[1], dueAt, priority: normalized.includes("فوری") ? "فوری" : normalized.includes("مهم") ? "مهم" : "عادی" },
+    confidence: "قوی",
+  };
+}
+
+async function handleAssistant(request, env, ctx, profile) {
+  const url = new URL(request.url);
+  if (url.pathname === "/api/assistant" && request.method === "POST") {
+    if (!profile.canOperate && !EMPLOYEES.has(profile.id)) return jsonError("دستیار برای این نقش فعال نیست", 403);
+    const legacyRequest = request.clone();
+    const message = cleanText((await request.json()).message, 1200);
+    if (!message) return jsonError("سؤال یا دستور را بنویسید", 400);
+    const proposal = assistantTaskDraft(message, profile);
+    if (proposal) {
+      const id = crypto.randomUUID();
+      await env.DB.prepare("INSERT INTO action_drafts (id,created_by,source_type,action_type,title,payload_json,confidence) VALUES (?,?,'دستیار پارساکار',?,?,?,?)")
+        .bind(id, profile.id, proposal.actionType, proposal.title, JSON.stringify(proposal.payload), proposal.confidence).run();
+      return Response.json({
+        answer: `پیشنهاد «${proposal.title}» برای ${proposal.payload.assignee} آماده شد. تا وقتی دکمه تأیید را نزنید هیچ رکوردی ثبت نمی‌شود.`,
+        actions: [{ id, actionType: proposal.actionType, title: proposal.title, summary: `مسئول: ${proposal.payload.assignee}${proposal.payload.dueAt ? ` · موعد: ${proposal.payload.dueAt}` : ""}`, status: "پیش‌نویس", requiresConfirmation: true }],
+      });
+    }
+    const legacyResponse = await legacyWorker.fetch(legacyRequest, env, ctx);
+    if (!legacyResponse.ok) return legacyResponse;
+    const data = await legacyResponse.clone().json().catch(() => ({}));
+    const actions = [];
+    const normalized = normalizeText(message);
+    if (/(خرید|خودرو|ماشین|پلاک)/.test(normalized) && profile.canManageTasks) actions.push({ actionType: "navigate", title: "باز کردن ثبت خودرو", href: "/alireza-v18#intake", requiresConfirmation: false });
+    if (/(هزینه|پرداخت|دریافت|بانک|مالی)/.test(normalized) && profile.canFinance) actions.push({ actionType: "navigate", title: "باز کردن ثبت مالی", href: "/finance-v18#new", requiresConfirmation: false });
+    return Response.json({ ...data, actions });
+  }
+
+  const confirmMatch = url.pathname.match(/^\/api\/assistant\/drafts\/([^/]+)\/confirm$/);
+  if (confirmMatch && request.method === "POST") {
+    const id = decodeURIComponent(confirmMatch[1]);
+    const draft = await env.DB.prepare("SELECT * FROM action_drafts WHERE id=?").bind(id).first();
+    if (!draft) return jsonError("پیشنهاد پیدا نشد", 404);
+    if (String(draft.created_by) !== profile.id && !profile.isManager) return jsonError("تأیید این پیشنهاد برای شما مجاز نیست", 403);
+    if (!profile.canManageTasks) return jsonError("اجازه ثبت این عملیات را ندارید", 403);
+    if (String(draft.status) === "تأییدشده") return Response.json({ ok: true, status: "تأییدشده", entityType: draft.created_entity_type, entityId: draft.created_entity_id });
+    if (String(draft.status) !== "پیش‌نویس") return jsonError("این پیشنهاد دیگر قابل تأیید نیست", 409);
+    if (String(draft.action_type) !== "task") return jsonError("نوع پیشنهاد قابل اجرا نیست", 409);
+    const payload = JSON.parse(String(draft.payload_json || "{}"));
+    const title = cleanText(payload.title, 200);
+    const description = cleanText(payload.description, 2000);
+    const assignee = cleanText(payload.assignee, 120);
+    if (!title || !description || !assignee) return jsonError("اطلاعات پیشنهاد کامل نیست", 409);
+	const assigneeId = await userIdForFullName(env.DB, assignee);
+	if (!assigneeId || !GENERAL_TASK_USERS.has(assigneeId)) return jsonError("مسئول انتخاب‌شده میز وظیفه عمومی فعال ندارد", 409);
+    if (profile.id === "alireza" && ![FULL_NAMES.amir, FULL_NAMES.dariush].includes(assignee)) return jsonError("علیرضا فقط می‌تواند برای امیر یا داریوش وظیفه تعریف کند", 403);
+    const claim = await env.DB.prepare("UPDATE action_drafts SET status='در حال ثبت',updated_at=CURRENT_TIMESTAMP WHERE id=? AND (status='پیش‌نویس' OR (status='در حال ثبت' AND updated_at<datetime('now','-5 minutes') AND created_entity_id IS NULL))").bind(id).run();
+    if (Number(claim?.meta?.changes ?? claim?.changes ?? 0) !== 1) {
+      const latest = await env.DB.prepare("SELECT status,created_entity_type,created_entity_id FROM action_drafts WHERE id=?").bind(id).first();
+      if (latest?.status === "تأییدشده") return Response.json({ ok: true, status: "تأییدشده", entityType: latest.created_entity_type, entityId: latest.created_entity_id });
+      return jsonError("این پیشنهاد هم‌اکنون در حال ثبت است؛ دوباره تأیید نمی‌شود", 409);
+    }
+    try {
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO tasks (title,description,assignee,created_by,due_at,priority,tone,status) VALUES (?,?,?,?,?,?,?,'جدید')").bind(title, description, assignee, profile.fullName, cleanText(payload.dueAt, 80) || null, cleanText(payload.priority, 20) || "عادی", payload.priority === "فوری" ? "danger" : payload.priority === "مهم" ? "warning" : "neutral"),
+        env.DB.prepare("UPDATE action_drafts SET status='تأییدشده',confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP,created_entity_type='task',created_entity_id=CAST(last_insert_rowid() AS TEXT),updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='در حال ثبت'").bind(profile.id, id),
+        env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) SELECT ?,?,'task',created_entity_id,? FROM action_drafts WHERE id=? AND status='تأییدشده'").bind(profile.fullName, "تأیید پیشنهاد عملیاتی دستیار", JSON.stringify({ title, description, assignee, dueAt: payload.dueAt || null, priority: payload.priority || "عادی", draftId: id }), id),
+      ]);
+    } catch (error) {
+      await env.DB.prepare("UPDATE action_drafts SET status='پیش‌نویس',updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='در حال ثبت' AND created_entity_id IS NULL").bind(id).run().catch(() => {});
+      throw error;
+    }
+    const confirmed = await env.DB.prepare("SELECT created_entity_id FROM action_drafts WHERE id=? AND status='تأییدشده'").bind(id).first();
+    if (!confirmed?.created_entity_id) throw new Error("ASSISTANT_CONFIRMATION_NOT_FINALIZED");
+    const task = await env.DB.prepare("SELECT id,title,description,assignee,priority FROM tasks WHERE id=?").bind(confirmed.created_entity_id).first();
+    if (!task) throw new Error("ASSISTANT_TASK_NOT_FOUND_AFTER_CONFIRMATION");
+    if (assigneeId) await createNotification(env, ctx, assigneeId, profile.id, "وظیفه جدید", title, description, taskInboxFor(assigneeId), "task", task.id, payload.priority === "فوری" ? "high" : "normal");
+    return Response.json({ ok: true, status: "تأییدشده", entityType: "task", entityId: String(task.id) });
+  }
+  return null;
+}
+
+async function wrapEventCreatingRequest(request, env, ctx, profile) {
+  const url = new URL(request.url);
+  const voiceConfirm = request.method === "POST" && /^\/api\/voice-proposals\/[^/]+\/confirm$/.test(url.pathname);
+  const taskUpdate = request.method === "PATCH" && url.pathname === "/api/tasks";
+  const eventRoute = (request.method === "POST" && (["/api/tasks", "/api/vehicles", "/api/vehicle-intakes", "/api/finance/transactions", "/api/reports"].includes(url.pathname) || voiceConfirm)) || taskUpdate;
+  if (!eventRoute) return null;
+  const payloadPromise = request.clone().json().catch(() => ({}));
+  const response = await legacyWorker.fetch(request, env, ctx);
+  if (!response.ok) return response;
+  const [payload, data] = await Promise.all([payloadPromise, response.clone().json().catch(() => ({}))]);
+  if (url.pathname === "/api/tasks" && data.task) {
+    const assigneeId = await userIdForFullName(env.DB, String(data.task.assignee));
+	if (assigneeId && assigneeId !== profile.id) await createNotification(env, ctx, assigneeId, profile.id, taskUpdate ? "تغییر وضعیت وظیفه" : "وظیفه جدید", String(data.task.title), taskUpdate ? `وضعیت: ${String(data.task.status)}` : String(data.task.description || "وظیفه جدید برای شما ثبت شد."), taskInboxFor(assigneeId), "task", data.task.id, data.task.priority === "فوری" ? "high" : "normal");
+	const collaboratorId = data.task.collaborator ? await userIdForFullName(env.DB, String(data.task.collaborator)) : null;
+	if (collaboratorId && collaboratorId !== assigneeId && collaboratorId !== profile.id) await createNotification(env, ctx, collaboratorId, profile.id, taskUpdate ? "تغییر وضعیت وظیفه" : "همکاری در وظیفه جدید", String(data.task.title), taskUpdate ? `وضعیت: ${String(data.task.status)}` : `مسئول: ${String(data.task.assignee)} · ${String(data.task.description || "وظیفه جدید")}`, taskInboxFor(collaboratorId), "task", data.task.id, data.task.priority === "فوری" ? "high" : "normal");
+	if (taskUpdate && EMPLOYEES.has(profile.id) && ["متوقف", "منتظر قطعه/هزینه/تأیید", "انجام‌شده و منتظر بررسی"].includes(String(data.task.status))) {
+	  await Promise.all(["pejman", "mobin"].map((target) => createNotification(env, ctx, target, profile.id, "پیشرفت وظیفه", String(data.task.title), `${profile.fullName} · ${String(data.task.status)}`, "/manager-v18#tasks", "task", data.task.id, String(data.task.status) === "متوقف" ? "high" : "normal")));
+	}
+  }
+  if (url.pathname === "/api/vehicles" && data.vehicle && profile.id !== "mobin") {
+    await createNotification(env, ctx, "mobin", profile.id, "خودروی جدید", `${data.vehicle.name} ثبت شد`, `پلاک ${data.vehicle.plate} · شناسه ${data.vehicle.id}`, "/manager-v18#vehicles", "vehicle", data.vehicle.id, "high");
+  }
+  if (url.pathname === "/api/vehicle-intakes" && payload.createVehicle === true && data.vehicleCreated && profile.id !== "mobin") {
+    await createNotification(env, ctx, "mobin", profile.id, "خودروی جدید", `${cleanText(payload.vehicleName, 120)} وارد کارتابل شد`, `پلاک ${cleanText(payload.plate, 40)} · پرونده ورود نیازمند بررسی است.`, "/manager-v18#vehicles", "vehicle", cleanText(payload.vehicleId, 40), "high");
+  }
+  if (url.pathname === "/api/finance/transactions" && data.transaction) {
+    const transactionId = data.transaction.id;
+    const details = {
+      economicPurpose: cleanText(payload.economicPurpose, 300) || null,
+      serviceCategory: cleanText(payload.serviceCategory, 120) || null,
+      settlementPeriod: cleanText(payload.settlementPeriod, 120) || null,
+      paymentMethod: cleanText(payload.paymentMethod, 80) || null,
+      documentStatus: cleanText(payload.documentStatus, 80) || (payload.files?.length ? "دارای سند" : "بدون سند"),
+      supplierMessageRef: cleanText(payload.supplierMessageRef, 300) || null,
+      sepidarAccountCode: cleanText(payload.sepidarAccountCode, 80) || null,
+      sepidarPartyCode: cleanText(payload.sepidarPartyCode, 80) || null,
+      rawDescription: cleanText(payload.rawDescription || payload.description, 2000) || null,
+    };
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO finance_transaction_details (transaction_id,economic_purpose,service_category,settlement_period,payment_method,document_status,supplier_message_ref,sepidar_account_code,sepidar_party_code,raw_description) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(transaction_id) DO UPDATE SET economic_purpose=excluded.economic_purpose,service_category=excluded.service_category,settlement_period=excluded.settlement_period,payment_method=excluded.payment_method,document_status=excluded.document_status,supplier_message_ref=excluded.supplier_message_ref,sepidar_account_code=excluded.sepidar_account_code,sepidar_party_code=excluded.sepidar_party_code,raw_description=excluded.raw_description,updated_at=CURRENT_TIMESTAMP").bind(transactionId, details.economicPurpose, details.serviceCategory, details.settlementPeriod, details.paymentMethod, details.documentStatus, details.supplierMessageRef, details.sepidarAccountCode, details.sepidarPartyCode, details.rawDescription),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "ثبت جزئیات کنترلی تراکنش مالی", "finance_transaction", String(transactionId), JSON.stringify(details)),
+    ]);
+    if (profile.id !== "zahra") await createNotification(env, ctx, "zahra", profile.id, "ثبت مالی جدید", `تراکنش #${transactionId} توسط ${profile.fullName} ثبت شد`, `${data.transaction.transaction_type} · ${details.economicPurpose || "هدف اقتصادی نیازمند تکمیل"}`, "/finance-v18#transactions", "finance_transaction", transactionId, "normal");
+  }
+  if (url.pathname === "/api/reports" && data.report) {
+    const formId = `legacy-daily-${data.report.id}`;
+    const payloadJson = JSON.stringify({ workDone: String(data.report.raw_text || payload.rawText || ""), legacyReportId: data.report.id });
+    await env.DB.prepare("INSERT OR IGNORE INTO business_forms (id,form_type,entry_date,vehicle_id,title,payload_json,status,source_type,created_by_user_id,created_by,created_at,updated_at) VALUES (?,'daily_almanac',?,?,?,?,'ثبت‌شده','فرم گزارش قبلی',?,?,COALESCE(?,CURRENT_TIMESTAMP),CURRENT_TIMESTAMP)")
+      .bind(formId, data.report.report_date || payload.reportDate || tehranParts().date, data.report.vehicle_id || payload.vehicleId || null, FORM_DEFINITIONS.daily_almanac.label, payloadJson, profile.id, profile.fullName, data.report.created_at || null).run();
+  }
+  if (voiceConfirm && data.entityType === "task" && data.entityId) {
+    const task = await env.DB.prepare("SELECT id,title,description,assignee,priority FROM tasks WHERE id=?").bind(data.entityId).first();
+    const assigneeId = task ? await userIdForFullName(env.DB, String(task.assignee)) : null;
+    if (task && assigneeId) await createNotification(env, ctx, assigneeId, profile.id, "وظیفه جدید", String(task.title), String(task.description || "وظیفه از صدای مدیر ثبت شد."), taskInboxFor(assigneeId), "task", task.id, task.priority === "فوری" ? "high" : "normal");
+  }
+  if (voiceConfirm && data.entityType === "vehicle" && data.entityId && profile.id !== "mobin") {
+    const vehicle = await env.DB.prepare("SELECT id,name,plate FROM vehicles WHERE id=?").bind(data.entityId).first();
+    if (vehicle) await createNotification(env, ctx, "mobin", profile.id, "خودروی جدید", `${vehicle.name} از صدای مدیر ثبت شد`, `پلاک ${vehicle.plate} · شناسه ${vehicle.id}`, "/manager-v18#vehicles", "vehicle", vehicle.id, "high");
+  }
+  if (voiceConfirm && data.entityType === "daily_report" && data.entityId) {
+    const report = await env.DB.prepare("SELECT id,reporter,vehicle_id,raw_text,report_date,status,created_at,updated_at FROM daily_reports WHERE id=?").bind(data.entityId).first();
+    if (report) {
+      const formId = `legacy-daily-${report.id}`;
+      await env.DB.prepare("INSERT OR IGNORE INTO business_forms (id,form_type,entry_date,vehicle_id,title,payload_json,status,source_type,created_by_user_id,created_by,created_at,updated_at) VALUES (?,'daily_almanac',?,?,?,?,?,'صدای مدیر',?,?,?,?)")
+        .bind(formId, report.report_date, report.vehicle_id || null, FORM_DEFINITIONS.daily_almanac.label, JSON.stringify({ workDone: report.raw_text, legacyReportId: report.id }), report.status || "ثبت‌شده", profile.id, report.reporter || profile.fullName, report.created_at, report.updated_at).run();
+    }
+  }
+  return response;
+}
+
+async function handleApi(request, env, ctx) {
+  const url = new URL(request.url);
+  if (request.method === "OPTIONS") return new Response(null, { status: 204 });
+  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !sameOrigin(request)) return jsonError("درخواست نامعتبر است", 403);
+  if (url.pathname === "/api/auth/login" || url.pathname === "/api/auth/logout" || url.pathname === "/api/session") return legacyWorker.fetch(request, env, ctx);
+  const userId = await currentUserId(request, env.DB);
+  if (!userId) return jsonError("برای ادامه وارد حساب کاربری شوید", 401);
+  const profile = profileFor(userId);
+
+  if (["/api/v18/health", "/api/v19/health"].includes(url.pathname) && request.method === "GET") return Response.json({ ok: true, version: VERSION, userId });
+
+  const technicalResponse = await handleTechnical(request, env, ctx, profile);
+  if (technicalResponse) return technicalResponse;
+  if (TECHNICIANS.has(profile.id)) {
+    if (url.pathname === "/api/attachments" && request.method === "POST") {
+      if (Number(request.headers.get("content-length") || 0) > 16 * 1024 * 1024) return jsonError("حجم درخواست بیش از حد مجاز است", 413);
+      const data = await request.clone().formData().catch(() => null);
+      const workOrderId = cleanText(data?.get("entityId"), 40);
+      if (!data || String(data.get("entityType") || "") !== "work_order" || !workOrderId) return jsonError("حساب فنی فقط می‌تواند به دستورکار ارجاع‌شده پیوست اضافه کند", 403);
+      const assigned = await env.DB.prepare("SELECT id FROM work_orders WHERE id=? AND (contractor=? OR delivered_by=?)").bind(workOrderId, profile.fullName, profile.fullName).first();
+      if (!assigned) return jsonError("دستورکار فنی پیدا نشد یا به شما ارجاع نشده است", 404);
+      return legacyWorker.fetch(request, env, ctx);
+    }
+    if (url.pathname.startsWith("/api/files/") && request.method === "GET") {
+      const attachmentId = decodeURIComponent(url.pathname.slice("/api/files/".length));
+      const assigned = await env.DB.prepare(`SELECT a.id FROM attachments a
+        JOIN work_orders w ON CAST(w.id AS TEXT)=a.entity_id
+        WHERE a.id=? AND a.entity_type='work_order' AND (w.contractor=? OR w.delivered_by=?)`).bind(attachmentId, profile.fullName, profile.fullName).first();
+      if (!assigned) return jsonError("فایل فنی پیدا نشد یا دسترسی مجاز نیست", 404);
+      return legacyWorker.fetch(request, env, ctx);
+    }
+    return jsonError("حساب فنی فقط به دستورکارهای ارجاع‌شده دسترسی دارد", 403);
+  }
+  const taskExtensionResponse = await handleTaskExtensions(request, env, profile);
+  if (taskExtensionResponse) return taskExtensionResponse;
+
+  const notificationResponse = await handleNotifications(request, env, profile);
+  if (notificationResponse) return notificationResponse;
+  const pushResponse = await handlePush(request, env, profile);
+  if (pushResponse) return pushResponse;
+  const formsResponse = await handleStructuredForms(request, env, ctx, profile);
+  if (formsResponse) return formsResponse;
+  const financeResponse = await handleFinance(request, env, ctx, profile);
+  if (financeResponse) return financeResponse;
+  const mediaResponse = await handleMedia(request, env, profile);
+  if (mediaResponse) return mediaResponse;
+  const assistantResponse = await handleAssistant(request, env, ctx, profile);
+  if (assistantResponse) return assistantResponse;
+  const wrapped = await wrapEventCreatingRequest(request, env, ctx, profile);
+  if (wrapped) return wrapped;
+  return legacyWorker.fetch(request, env, ctx);
+}
+
+async function fetchHandler(request, env, ctx) {
+  const url = new URL(request.url);
+  const pathname = url.pathname;
+  if (pathname.startsWith("/api/")) return securityHeaders(await handleApi(request, env, ctx), { api: true });
+  if (!["GET", "HEAD"].includes(request.method)) return notFound();
+  if (STATIC_EXTENSIONS.test(pathname)) return assetResponse(request, env, pathname, false);
+  const userId = await currentUserId(request, env.DB);
+  if (["/", "/index.html", "/login", "/login/", "/login-v17", "/login-v17.html", "/login-v18", "/login-v18.html"].includes(pathname)) {
+    const home = homeFor(userId);
+    if (home) return redirect(request, home);
+    return assetResponse(request, env, "/login-v18.html", true);
+  }
+  for (const page of pageGroups) {
+    if (!page.paths.has(pathname)) continue;
+    if (!userId) return redirect(request, "/");
+    if (!page.allowed.has(userId)) return redirect(request, homeFor(userId) || "/");
+    return assetResponse(request, env, page.asset, true);
+  }
+  return notFound();
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    try {
+      return await fetchHandler(request, env, ctx);
+    } catch (error) {
+      console.error("Release 19 request failure", error);
+      return securityHeaders(Response.json({ error: "خطای داخلی سامانه؛ دوباره تلاش کنید" }, { status: 500 }), { api: true });
+    }
+  },
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(dispatchScheduledPush(env, controller));
+  },
+};

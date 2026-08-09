@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fe6625">
+  <title>میز کار کارکنان | پارساکار</title>
+  <link rel="stylesheet" href="/employee-v18.css">
+  <link rel="stylesheet" href="/employee-v19.css">
+<link rel="stylesheet" href="/app-v18.css"><link rel="manifest" href="/manifest-v18.webmanifest"></head>
+<body>
+  <div id="loading" class="loading"><span></span><b>در حال آماده‌سازی میز کار…</b></div>
+  <main id="app" hidden>
+    <header class="top">
+      <div class="brand"><i>پ</i><div><b>پارساکار</b><small>میز کار شخصی</small></div></div>
+      <div class="user"><a class="v18-dashboard-link" href="/employee-v18" aria-label="بازگشت به داشبورد">داشبورد</a><a href="/forms-v18">فرم‌های مجموعه</a><div><b id="userName">—</b><small id="userRole">—</small></div><button id="logout" type="button">خروج</button></div>
+    </header>
+    <section class="shell">
+      <div class="hero"><div><small>امروز چه کاری باید انجام شود؟</small><h1>میز کار من</h1></div><button id="newReport" class="primary" type="button">ثبت گزارش روزانه</button></div>
+      <section class="metrics" id="metrics"></section>
+      <section class="grid">
+        <article class="panel"><header><div><h2>وظایف من</h2><p>فقط پیشرفت وظایف مربوط به خودتان را ثبت کنید.</p></div></header><div id="tasks" class="list"></div></article>
+        <article class="panel"><header><div><h2>خودروهای مرتبط</h2><p>خودروهای تحت مسئولیت یا تحویل‌شده توسط شما</p></div></header><div id="vehicles" class="list"></div></article>
+        <article class="panel wide"><header><div><h2>دستورکارهای مرتبط</h2><p>اطلاعات مالی در این میز نمایش داده نمی‌شود.</p></div></header><div id="workOrders" class="list"></div></article>
+      </section>
+    </section>
+  </main>
+  <div id="backdrop" class="backdrop" hidden>
+    <form id="reportForm" class="modal">
+      <header><div><h2>ثبت گزارش روزانه</h2><p>گزارش با نام کاربری شما ثبت می‌شود.</p></div><button id="close" type="button" aria-label="بستن">×</button></header>
+      <label><span>خودرو مرتبط</span><select name="vehicleId" id="reportVehicle"><option value="">بدون خودرو</option></select></label>
+      <label><span>تاریخ گزارش</span><input name="reportDate" type="date" required></label>
+      <label><span>شرح گزارش *</span><textarea name="rawText" rows="5" maxlength="2000" required></textarea></label>
+      <label><span>پیوست‌های گزارش</span><input name="files" type="file" multiple accept="image/*,audio/*,application/pdf"><small>هر فایل حداکثر ۱۵ مگابایت</small></label>
+      <p id="formError" class="error" hidden></p>
+      <footer><button id="cancel" type="button">انصراف</button><button class="primary" type="submit">ثبت گزارش</button></footer>
+    </form>
+  </div>
+  <dialog id="taskFilesDialog" class="files-dialog"><div id="taskFilesContent"></div></dialog>
+  <div id="toast" class="toast" hidden></div>
+  <script type="module" src="/employee-v18.js"></script>
+<script type="module" src="/app-v18.js"></script></body>
+</html>

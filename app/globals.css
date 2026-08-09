@@ -1,0 +1,79 @@
+@font-face {
+  font-family: Vazirmatn;
+  src: url("/assets/vazirmatn-arabic-400-normal-DMZFCm7K.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Vazirmatn;
+  src: url("/assets/vazirmatn-arabic-700-normal-Dge_DOjm.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --ink: #211d1e;
+  --muted: #746d6f;
+  --surface: #ffffff;
+  --accent: #fe6625;
+  --line: #ebe4e1;
+}
+
+* { box-sizing: border-box; }
+html, body { min-height: 100%; }
+
+body {
+  margin: 0;
+  background: #f7f4f2;
+  color: var(--ink);
+  font-family: Vazirmatn, Tahoma, sans-serif;
+}
+
+.fallback-shell {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.fallback-card {
+  width: min(480px, 100%);
+  padding: 32px;
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: 28px;
+  background: var(--surface);
+  box-shadow: 0 22px 70px #3f21151a;
+}
+
+.fallback-card img {
+  width: 96px;
+  height: 96px;
+  object-fit: contain;
+  border-radius: 22px;
+}
+
+.fallback-card .eyebrow {
+  margin: 18px 0 6px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.fallback-card h1 { margin: 0; font-size: clamp(28px, 7vw, 40px); }
+.fallback-card p { color: var(--muted); line-height: 2; }
+
+.fallback-card a {
+  display: inline-flex;
+  justify-content: center;
+  min-width: 190px;
+  margin-top: 8px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
