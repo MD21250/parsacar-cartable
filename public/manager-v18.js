@@ -1,6 +1,6 @@
 const $ = (selector) => document.querySelector(selector);
 const HOME = { pejman:'/manager-v18', mobin:'/manager-v18', alireza:'/alireza-v18', zahra:'/finance-v18', amir:'/employee-v18', dariush:'/employee-v18', abolfazl:'/employee-v18', yousef:'/employee-v18', moslem:'/technical-v19' };
-const state = { profile:null, metrics:null, vehicles:[], tasks:[], notifications:[], errors:[] };
+const state = { profile:null, metrics:null, performance:[], performanceMeta:null, vehicles:[], tasks:[], notifications:[], errors:[] };
 const TASK_STATUSES = ['جدید','دیده‌شده','شروع‌شده','متوقف','منتظر شخص دیگر','منتظر قطعه/هزینه/تأیید','انجام‌شده و منتظر بررسی','تأییدشده','برگشت برای اصلاح','لغوشده'];
 const GENERAL_ASSIGNEES = ['پژمان آقمیان','مبین داس‌دار','علیرضا محمودی','امیر ذوالفقاری','داریوش سعادتی','ابوالفضل شاهرخی','یوسف ذوالفقاری'];
 
@@ -49,6 +49,28 @@ function renderMetrics() {
     ['گزارش‌های امروز', metrics.todayReports, 'ثبت‌شده در سامانه'],
   ];
   $('#metrics').innerHTML = items.map(([label,value,detail]) => `<article><small>${label}</small><strong>${value == null ? '—' : fa(value)}</strong><em>${detail}</em></article>`).join('');
+}
+
+
+function renderPerformance() {
+  const rows = state.performance || [];
+  const meta = state.performanceMeta || {};
+  $('#performance').innerHTML = rows.map((item) => {
+    const score = item.provisionalScore == null ? 'داده ناکافی' : `${fa(item.provisionalScore)} از ۱۰۰`;
+    const tone = item.provisionalScore == null ? '' : item.provisionalScore >= 75 ? 'green' : item.provisionalScore >= 50 ? 'amber' : 'red';
+    return `<article class="performance-card">
+      <header><div><b>${esc(item.fullName)}</b><small>${esc(item.role)}</small></div>${badge(score,tone)}</header>
+      <dl>
+        <div><dt>وظایف محول‌شده</dt><dd>${fa(item.assigned)}</dd></div>
+        <div><dt>تأییدشده</dt><dd>${fa(item.approved)}</dd></div>
+        <div><dt>عقب‌افتاده</dt><dd class="${item.overdue ? 'danger' : ''}">${fa(item.overdue)}</dd></div>
+        <div><dt>برگشت برای اصلاح</dt><dd>${fa(item.returned)}</dd></div>
+        <div><dt>انجام به‌موقع</dt><dd>${fa(item.onTimeRate)}٪</dd></div>
+        <div><dt>گزارش ۳۰ روز</dt><dd>${fa(item.reports30d)}</dd></div>
+      </dl>
+    </article>`;
+  }).join('') || '<div class="empty">هنوز داده‌ای برای سنجش عملکرد وجود ندارد.</div>';
+  $('#performanceNote').textContent = meta.note || 'ارزیابی فقط از رویدادهای واقعی وظایف و گزارش‌ها محاسبه می‌شود.';
 }
 
 function vehicleRow(vehicle) {
@@ -177,6 +199,7 @@ async function loadDashboard() {
     ['خودروها','/api/vehicles'],
     ['وظایف','/api/tasks'],
     ['هشدارها','/api/notifications'],
+    ['عملکرد کارکنان','/api/management/employee-performance'],
   ];
   const results = await Promise.allSettled(requests.map(([,path]) => api(path)));
   results.forEach((result,index) => {
@@ -186,8 +209,9 @@ async function loadDashboard() {
     if (index === 1) state.vehicles = result.value.vehicles || [];
     if (index === 2) state.tasks = result.value.tasks || [];
     if (index === 3) state.notifications = result.value.notifications || [];
+    if (index === 4) { state.performance = result.value.employees || []; state.performanceMeta = result.value.methodology || null; }
   });
-  renderMetrics(); renderVehicles(); renderTasks(); renderNotifications(); renderErrors();
+  renderMetrics(); renderPerformance(); renderVehicles(); renderTasks(); renderNotifications(); renderErrors();
   $('#refresh').disabled = false;
 }
 
