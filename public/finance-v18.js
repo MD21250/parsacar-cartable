@@ -123,12 +123,40 @@ function renderControls() {
   $("#sepidarChecks").innerHTML = `<div class="row"><div><b>${ready.length.toLocaleString("fa-IR")} ردیف آماده کنترل</b><small>قطعی بانک، مبلغ ریالی و تأیید بررسی</small></div>${badge("آماده", "green")}</div><div class="row"><div><b>${blocked.length.toLocaleString("fa-IR")} ردیف دارای مانع</b><small>در CSV دلیل مانع هر ردیف جدا درج می‌شود.</small></div>${badge("نیازمند تکمیل", "orange")}</div>`;
 }
 
+function renderFinanceVehicles() {
+  $("#financeVehicles").innerHTML = state.vehicles.map((vehicle) => {
+    const transactions = state.transactions.filter((row) => String(row.vehicle_id || "") === String(vehicle.id));
+    const total = transactions.reduce((sum, row) => sum + Number(row.amount_rial || 0), 0);
+    return `<article class="v20-vehicle-card"><div class="v20-vehicle-card__head"><div><b>${esc(vehicle.name)}</b><small>${esc(vehicle.plate || "بدون پلاک")} · کد ${esc(vehicle.id)}</small></div>${badge(vehicle.status, Number(vehicle.sold) ? "" : "green")}</div><div class="v20-vehicle-card__facts"><span><b>موقعیت</b><br>${esc(vehicle.current_location || "نامشخص")}</span><span><b>مسئول</b><br>${esc(vehicle.current_responsible || "ثبت نشده")}</span><span><b>گردش ثبت‌شده</b><br>${toman(total)} · ${transactions.length.toLocaleString("fa-IR")} رکورد</span></div><div class="v20-vehicle-card__actions"><button type="button" data-finance-dossier="${esc(vehicle.id)}">پرونده کامل و هزینه‌ها</button></div></article>`;
+  }).join("") || empty("خودرویی ثبت نشده است.");
+}
+
+function dossierItems(rows, renderRow, none) {
+  return rows?.length ? `<ul>${rows.map((row) => `<li>${renderRow(row)}</li>`).join("")}</ul>` : empty(none);
+}
+
+async function showFinanceVehicleDossier(vehicleId) {
+  const dialog = $("#vehicleDossierDialog");
+  $("#vehicleDossierContent").innerHTML = '<div class="loading"><span class="spinner"></span><b>در حال خواندن پرونده مالی خودرو…</b></div>';
+  dialog.showModal();
+  try {
+    const data = await api(`/api/vehicles/${encodeURIComponent(vehicleId)}/dossier`);
+    const vehicle = data.vehicle;
+    $("#vehicleDossierContent").innerHTML = `<header><div><h2>${esc(vehicle.name)} · ${esc(vehicle.plate)}</h2><p>پرونده عملیاتی و مالی خودرو · دسترسی ثبت‌شده در تاریخچه حسابرسی</p></div><button type="button" data-close-finance-dossier>×</button></header><div class="v20-dossier"><div class="v20-dossier__summary"><div><b>وضعیت و موقعیت</b><small>${esc(vehicle.status)} · ${esc(vehicle.current_location || "نامشخص")}</small></div><div><b>مسئول و اقدام بعدی</b><small>${esc(vehicle.current_responsible || "ثبت نشده")} · ${esc(data.summary.nextAction || "بدون اقدام")}</small></div><div><b>جمع دریافت</b><small>${toman(data.finance?.totals?.incomingRial)}</small></div><div><b>جمع پرداخت و هزینه</b><small>${toman(data.finance?.totals?.outgoingRial)}</small></div></div><section><h3>ورود، خروج و تحویل</h3>${dossierItems(data.movements, (row) => `${esc(row.from_location || "نامشخص")} ← ${esc(row.to_location)} · ${esc(row.handed_to || row.moved_by)} · ${when(row.created_at)}`, "گردشی ثبت نشده است.")}</section><section><h3>اسناد و بیمه</h3>${dossierItems([...(data.documents || []), ...(data.insurance || [])], (row) => `<b>${esc(row.document_type || row.policy_type)}</b> · ${esc(row.status)}${row.expires_at ? ` · انقضا ${when(row.expires_at)}` : ""}`, "مدرکی ثبت نشده است.")}</section><section><h3>تراکنش‌ها، هزینه‌ها و پرداخت‌ها</h3>${dossierItems(data.finance?.transactions, (row) => `<b>${esc(row.transaction_type)}</b> · ${toman(row.amount_rial)} · ${esc(row.counterparty || "طرف حساب نامشخص")} · ${when(row.occurred_at)} · ${esc(row.bank_status)}`, "تراکنشی برای این خودرو ثبت نشده است.")}</section><section><h3>وظایف و دستورکارها</h3>${dossierItems([...(data.tasks || []), ...(data.workOrders || [])], (row) => `<b>${esc(row.title || row.service_type)}</b> · ${esc(row.assignee || row.contractor || "مسئول نامشخص")} · ${esc(row.status)}`, "موردی ثبت نشده است.")}</section><section><h3>فایل‌های پرونده</h3>${dossierItems(data.files, (row) => `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.file_name)}</a> · ${esc(row.uploaded_by)}`, "فایلی ثبت نشده است.")}</section></div>`;
+    $("[data-close-finance-dossier]").onclick = () => dialog.close();
+  } catch (error) {
+    $("#vehicleDossierContent").innerHTML = `<header><div><h2>پرونده آماده نشد</h2><p>${esc(error.message)}</p></div><button type="button" data-close-finance-dossier>×</button></header>`;
+    $("[data-close-finance-dossier]").onclick = () => dialog.close();
+  }
+}
+
 function render() {
   renderMetrics();
   renderTransactions();
   renderFiles();
   renderQuestions();
   renderControls();
+  renderFinanceVehicles();
 }
 
 function tehranDateTimeInput() {
@@ -163,6 +191,7 @@ function openTransaction() {
   $("#amountPreview").textContent = "مبلغ نامشخص مجاز است";
   $("#form [name='occurredAt']").value = tehranDateTimeInput();
   $("#backdrop").hidden = false;
+  window.ParsacarDates?.syncAll();
 }
 
 function openQuestion(transactionId) {
@@ -310,6 +339,8 @@ document.addEventListener("change", (event) => {
   if (event.target.matches("[data-bank],[data-review]")) patchTransaction(event.target.dataset.bank || event.target.dataset.review);
 });
 $(".tabs").addEventListener("click", (event) => { const button = event.target.closest("[data-tab]"); if (button) showTab(button.dataset.tab); });
+$("#financeVehicles").addEventListener("click", (event) => { const button = event.target.closest("[data-finance-dossier]"); if (button) showFinanceVehicleDossier(button.dataset.financeDossier); });
+$("#vehicleDossierDialog").addEventListener("click", (event) => { if (event.target === $("#vehicleDossierDialog")) $("#vehicleDossierDialog").close(); });
 $("#search").addEventListener("input", renderTransactions);
 $("#questionFilter").addEventListener("change", renderQuestions);
 $("#close").onclick = $("#cancel").onclick = () => { $("#backdrop").hidden = true; };
@@ -344,6 +375,6 @@ clock();
 setInterval(clock, 1000);
 load().then(() => {
   const target = location.hash.replace("#", "");
-  if (["overview", "transactions", "review", "files", "questions", "sepidar"].includes(target)) showTab(target);
+  if (["overview", "transactions", "vehicles", "review", "files", "questions", "sepidar"].includes(target)) showTab(target);
   if (target === "new") openTransaction();
 }).catch(showLoadError);

@@ -188,3 +188,41 @@ label span{color:#344054!important;font-weight:700!important}
 .quick-grid a:first-child .v18-icon{background:rgba(255,255,255,.18)!important;color:#fff!important}
 .toast{width:max-content!important;min-width:min(280px,calc(100vw - 28px))!important;max-width:min(620px,calc(100vw - 28px))!important;text-align:center!important;white-space:normal!important;overflow-wrap:break-word!important;word-break:normal!important;line-height:1.8!important}
 @media(max-width:780px){.toast{min-width:calc(100vw - 28px)!important}}
+
+/* Release 20 mobile foundation: one viewport, no clipped RTL content, no horizontal nav. */
+html,body{width:100%;max-width:100%;overflow-x:clip}
+img,svg,video,canvas{max-width:100%}
+.shell,.appShell,.formsShell,.content,.tabPage,.panel,.card,.row,.grid,.grid2,.dashboard-grid{min-width:0}
+.mobile-nav-toggle{display:none;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--ink);width:44px;height:44px;padding:0;font-size:0;align-items:center;justify-content:center;flex:0 0 44px}
+.mobile-nav-toggle::before{content:"";width:21px;height:15px;border-block:2px solid currentColor;background:linear-gradient(currentColor,currentColor) center/100% 2px no-repeat}
+.mobile-nav-toggle[aria-expanded="true"]::before{width:19px;height:19px;border:0;background:linear-gradient(45deg,transparent 46%,currentColor 47% 53%,transparent 54%),linear-gradient(-45deg,transparent 46%,currentColor 47% 53%,transparent 54%)}
+.v20-vehicle-card{display:grid;gap:12px;border:1px solid var(--line);border-radius:16px;background:#fff;padding:15px;box-shadow:0 8px 25px rgba(23,32,44,.055)}
+.v20-vehicle-card__head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.v20-vehicle-card__head b,.v20-vehicle-card__head small{display:block}.v20-vehicle-card__head small{color:var(--muted)}
+.v20-vehicle-card__facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.v20-vehicle-card__facts span{min-width:0;padding:9px;border-radius:10px;background:#f7f9fc;color:#475467;font-size:.78rem;overflow-wrap:anywhere}
+.v20-vehicle-card__actions{display:flex;gap:8px;flex-wrap:wrap}.v20-vehicle-card__actions button,.v20-vehicle-card__actions a{flex:1;min-height:42px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:11px;background:#fff;color:var(--ink);padding:8px;text-decoration:none;font-weight:700}
+.v20-dossier{display:grid;gap:14px;padding:16px}.v20-dossier__summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.v20-dossier__summary div,.v20-dossier section{padding:12px;border:1px solid var(--line);border-radius:13px;background:#fafbfc}.v20-dossier__summary b,.v20-dossier__summary small{display:block}.v20-dossier__summary small{color:var(--muted);margin-top:4px}.v20-dossier section h3{margin:0 0 8px;font-size:1rem}.v20-dossier ul{margin:0;padding-inline-start:20px}.v20-dossier li{margin:6px 0;color:#475467}
+.jalali-input-wrap{display:grid;grid-template-columns:1fr;gap:4px}.jalali-input-wrap .jalali-input{direction:ltr;text-align:center;font-variant-numeric:tabular-nums}.jalali-hint{font-size:.72rem;color:var(--muted);direction:rtl;text-align:right}
+.manager-dialog{width:min(820px,calc(100% - 24px));max-height:92dvh;border:0;border-radius:19px;padding:0;background:#fff;color:var(--ink);box-shadow:0 24px 70px #0005}.manager-dialog::backdrop{background:#241f2099;backdrop-filter:blur(3px)}.manager-dialog>div>header,.manager-dialog form>header{display:flex;justify-content:space-between;gap:12px;padding:16px;border-bottom:1px solid var(--line);background:#fff}.manager-dialog h2{margin:0;font-size:1.2rem}.manager-dialog header p{margin:4px 0 0;color:var(--muted)}.manager-dialog header button{width:38px;height:38px;flex:0 0 38px;border:0;border-radius:10px;background:#f2efed;font-size:1.25rem}.employee-hero-actions{display:flex;flex-wrap:wrap;gap:8px}.intake-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.intake-checks label{display:flex!important;align-items:center;gap:6px;padding:9px;border:1px solid var(--line);border-radius:10px}.intake-checks input{width:auto!important}
+
+@media(max-width:780px){
+  .top,.topbar,.formsTop{position:sticky!important;top:0!important;z-index:60!important}
+  .topin,.topbar,.formsTop,header.top,body>.shell>header{width:100%!important;display:grid!important;grid-template-columns:minmax(0,1fr) 44px!important;align-items:center!important;padding:9px 10px!important;gap:8px!important}
+  .topin>.brand,.topbar>.brand,.formsTop>.brand{min-width:0}.brand>div:last-child,.brandBlock>div:last-child{min-width:0}.brand b,.brand strong,.brand small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mobile-nav-toggle{display:inline-flex!important;grid-column:2;grid-row:1;justify-self:end}
+  .topin>.user,.topbar>.user,.topbar>.toplinks,.topbar>.top-actions,.formsTop>.user,header.top>.user,body>.shell>header>.user{grid-column:1/-1;grid-row:2;display:none!important;width:100%!important;max-width:none!important;overflow:visible!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px!important;padding-top:8px;border-top:1px solid var(--line)}
+  .topin>.user.mobile-nav-open,.topbar>.user.mobile-nav-open,.topbar>.toplinks.mobile-nav-open,.topbar>.top-actions.mobile-nav-open,.formsTop>.user.mobile-nav-open,header.top>.user.mobile-nav-open,body>.shell>header>.user.mobile-nav-open{display:grid!important}
+  .topin>.user>a,.topin>.user>button,.topbar>.user>a,.topbar>.user>button,.topbar>.toplinks>a,.topbar>.top-actions>a,.topbar>.top-actions>button,.formsTop>.user>a,.formsTop>.user>button,body>.shell>header>.user>a,body>.shell>header>.user>button{width:100%!important;min-width:0!important;max-width:none!important;white-space:normal!important;text-align:center!important;font-size:.82rem!important;padding:8px!important}
+  .topin>.user>div,.topbar>.user>div,.formsTop>.user>div,header.top>.user>div,body>.shell>header>.user>div{display:grid!important;grid-column:1/-1;padding:7px 10px;border-radius:10px;background:#f6f8fb;text-align:right}
+  .sidebar{position:static!important;height:auto!important;width:100%!important;padding:10px!important}.sidebar header{padding:0 2px 10px!important}.sidebar nav{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:7px!important;overflow:visible!important}.sidebar nav a{min-width:0!important;white-space:normal!important;text-align:right!important;padding:10px!important}.sidebar footer{display:none!important}
+  .tabs{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;overflow:visible!important;width:100%!important;max-width:100%!important;margin-inline:0!important}.tabs button{min-width:0!important;white-space:normal!important;padding:9px 6px!important;line-height:1.55!important}
+  .quick-grid{display:grid!important;grid-template-columns:1fr 1fr!important;overflow:visible!important}.quick-grid a{min-width:0!important}
+  .modal,.manager-dialog,dialog{max-width:calc(100vw - 12px)!important;width:calc(100vw - 12px)!important;max-height:calc(100dvh - 12px)!important;margin:auto!important;border-radius:18px!important;overflow:auto!important}
+  .backdrop{padding:6px!important;align-items:end!important}.backdrop>.modal{margin:0!important;max-height:calc(100dvh - 12px)!important}
+  .modal header,.manager-dialog header{position:sticky;top:0;z-index:4;background:#fff}.modal footer,.manager-dialog form>footer{position:sticky!important;bottom:0!important;z-index:4!important;background:#fff!important;padding-bottom:calc(12px + env(safe-area-inset-bottom))!important}
+  .fields,.dialog-fields{padding:13px!important;padding-bottom:18px!important;overflow:visible!important}.fields label,.dialog-fields label{min-width:0!important}.fields input,.fields select,.fields textarea,.dialog-fields input,.dialog-fields select,.dialog-fields textarea{max-width:100%!important}
+  .employee-hero-actions{display:grid;width:100%;grid-template-columns:1fr}.employee-hero-actions button{width:100%!important}.intake-checks{grid-template-columns:1fr 1fr}
+  .v20-vehicle-card__facts{grid-template-columns:1fr 1fr}.v20-dossier__summary{grid-template-columns:1fr}
+}
+@media(max-width:390px){.v20-vehicle-card__facts,.quick-grid{grid-template-columns:1fr!important}}

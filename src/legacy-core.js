@@ -118,7 +118,8 @@ var accessProfiles = {
 		canViewFinancial: false,
 		canManageTasks: false,
 		canViewAllTasks: false,
-		canViewAllVehicles: false
+		canViewAllVehicles: false,
+		canRegisterVehicle: true
 	},
 	dariush: {
 		id: "dariush",
@@ -733,7 +734,7 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 	if (url.pathname === "/api/vehicles" && request.method === "POST") {
 		const profile = await currentProfile(request, env.DB);
 		if (!profile) return unauthorized();
-		if (!profile.canManageTasks) return forbidden("اجازه ایجاد پرونده خودرو ندارید");
+		if (!profile.canManageTasks && !profile.canRegisterVehicle) return forbidden("اجازه ایجاد پرونده خودرو ندارید");
 		const payload = await request.json();
 		const id = cleanText(payload.id, 40);
 		const name = cleanText(payload.name, 120);
@@ -1447,7 +1448,7 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 		const entityType = String(formData.get("entityType") || "");
 		const entityId = String(formData.get("entityId") || "");
 		let vehicleId = String(formData.get("vehicleId") || "") || null;
-		const allowedEntityTypes = new Set(["task","report","work_order","vehicle_document","insurance_policy","finance_transaction"]);
+		const allowedEntityTypes = new Set(["task","report","work_order","vehicle_document","insurance_policy","finance_transaction","vehicle_intake_media"]);
 		if (!(file instanceof File) || !entityId) return Response.json({ error: "فایل و شناسه رکورد الزامی است" }, { status: 400 });
 		if (!allowedEntityTypes.has(entityType)) return Response.json({ error: "نوع مقصد فایل مجاز نیست" }, { status: 400 });
 		if (entityType === "task") {
@@ -1471,6 +1472,13 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 			if (vehicleId && String(vehicleId) !== String(linked.vehicle_id)) return Response.json({ error: "خودروی فایل با دستورکار تطابق ندارد" }, { status: 409 });
 			vehicleId = String(linked.vehicle_id);
 		}
+		if (entityType === "vehicle_intake_media") {
+			if (!profile.canManageTasks && !profile.canRegisterVehicle) return forbidden("اجازه افزودن تصویر ورود خودرو ندارید");
+			const linked = await env.DB.prepare("SELECT id,current_responsible FROM vehicles WHERE id=?").bind(entityId).first();
+			if (!linked) return Response.json({ error: "خودروی مقصد پیدا نشد" }, { status: 404 });
+			if (!profile.canViewAllVehicles && String(linked.current_responsible || "") !== profile.fullName) return forbidden("فقط تصاویر خودروی ثبت‌شده توسط خودتان قابل افزودن است");
+			vehicleId = String(linked.id);
+		}
 		if (["vehicle_document","insurance_policy"].includes(entityType)) {
 			if (!profile.canManageTasks && !profile.canManageDocuments) return forbidden("اجازه بارگذاری این مدرک را ندارید");
 			const table = entityType === "vehicle_document" ? "vehicle_documents" : "insurance_policies";
@@ -1492,7 +1500,7 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 		const isAudio = safeAudioTypes.has(String(file.type).toLowerCase());
 		const isPdf = String(file.type).toLowerCase() === "application/pdf";
 		if (!(isImage || isAudio || isPdf)) return Response.json({ error: "فقط عکس‌های امن (JPEG/PNG/WebP/HEIC/GIF)، صوت استاندارد یا PDF مجاز است" }, { status: 400 });
-		if ((entityType === "vehicle_document" || entityType === "insurance_policy" || entityType === "finance_transaction") && isAudio) return Response.json({ error: "برای این نوع سند فقط عکس یا PDF مجاز است" }, { status: 400 });
+		if ((entityType === "vehicle_document" || entityType === "insurance_policy" || entityType === "finance_transaction" || entityType === "vehicle_intake_media") && isAudio) return Response.json({ error: "برای این نوع سند فقط عکس یا PDF مجاز است" }, { status: 400 });
 		const id = crypto.randomUUID();
 		const safeName = file.name.replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 120) || "file";
 		const objectKey = `${entityType}/${entityId}/${id}-${safeName}`;
@@ -1552,7 +1560,7 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 	if (url.pathname === "/api/vehicle-intakes" && request.method === "POST") {
 		const profile = await currentProfile(request, env.DB);
 		if (!profile) return unauthorized();
-		if (!profile.canManageTasks) return Response.json({ error: "اجازه ثبت ورود خودرو ندارید" }, { status: 403 });
+		if (!profile.canManageTasks && !profile.canRegisterVehicle) return Response.json({ error: "اجازه ثبت ورود خودرو ندارید" }, { status: 403 });
 		const payload = await request.json();
 		const createVehicle = payload.createVehicle === true;
 		const vehicleId = cleanText(payload.vehicleId, 40);
@@ -1588,14 +1596,17 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 		const readinessStatus = needsControlFollowUp ? "نیازمند پیگیری" : complete ? "کامل" : "ناقص";
 		const purchasePrice = profile.canViewFinancial ? numberOrNull(payload.purchasePriceRial) : null;
 		const deposit = profile.canViewFinancial ? numberOrNull(payload.depositRial) : null;
+		const currentLocation = cleanText(payload.currentLocation, 120) || "داخل مجموعه";
 		const now = (/* @__PURE__ */ new Date()).toISOString();
 		const statements = [];
-		if (createVehicle) statements.push(env.DB.prepare("INSERT INTO vehicles (id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,created_at,updated_at) VALUES (?,?,?,?,?,'ورود و کنترل','در حال پذیرش','amber','داخل مجموعه',?,'تکمیل کنترل‌های ورود','امروز',?,?)").bind(vehicleId, vehicleName, plate, numberOrNull(payload.modelYear), cleanText(payload.color, 40) || null, profile.fullName, now, now));
+		if (createVehicle) statements.push(env.DB.prepare("INSERT INTO vehicles (id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,created_at,updated_at) VALUES (?,?,?,?,?,'ورود و کنترل','در حال پذیرش','amber',?,?,'تکمیل کنترل‌های ورود','امروز',?,?)").bind(vehicleId, vehicleName, plate, numberOrNull(payload.modelYear), cleanText(payload.color, 40) || null, currentLocation, profile.fullName, now, now));
 		const intakeStatementIndex = statements.length;
-		statements.push(env.DB.prepare("INSERT INTO vehicle_intakes (vehicle_id,seller_name,purchase_date,purchase_price_rial,deposit_rial,green_card_seen,fines_checked,fines_status,legal_complaint_checked,legal_complaint_result,criminal_complaint_checked,criminal_complaint_result,insurance_checked,insurance_expires_at,lien_status,registration_document,vehicle_card,insurance_document,jack,wheel_wrench,jack_rod,spare_tire,notes,readiness_status,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *").bind(vehicleId, sellerName, purchaseDate, purchasePrice, deposit, Number(Boolean(payload.greenCardSeen)), Number(Boolean(payload.finesChecked)), finesStatus, Number(Boolean(payload.legalComplaintChecked)), legalComplaintResult, Number(Boolean(payload.criminalComplaintChecked)), criminalComplaintResult, Number(Boolean(payload.insuranceChecked)), payload.insuranceExpiresAt || null, lienStatus, Number(Boolean(payload.registrationDocument)), Number(Boolean(payload.vehicleCard)), Number(Boolean(payload.insuranceDocument)), Number(Boolean(payload.jack)), Number(Boolean(payload.wheelWrench)), Number(Boolean(payload.jackRod)), Number(Boolean(payload.spareTire)), payload.notes || null, readinessStatus, profile.fullName), env.DB.prepare("UPDATE vehicles SET lifecycle_stage='ورود و کنترل',status=?,status_tone=?,current_location='داخل مجموعه',current_responsible=?,open_action=?,insurance_expires_at=?,updated_at=? WHERE id=?").bind(needsControlFollowUp ? "نیازمند پیگیری کنترل حقوقی" : complete ? "ورود تأییدشده" : "پرونده ورود ناقص", blockingIssue ? "red" : needsControlFollowUp ? "amber" : complete ? "green" : "amber", profile.fullName, blockingIssue ? "رفع مانع کنترل حقوقی قبل از ادامه فرایند" : needsControlFollowUp ? "تکمیل/تعیین نتیجه کنترل‌های حقوقی" : complete ? "آماده ارجاع کارشناسی" : "تکمیل نواقص ورود", payload.insuranceExpiresAt || null, now, vehicleId), env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json,requires_approval) VALUES (?,?,?,?,?,?)").bind(profile.fullName, createVehicle ? "ایجاد پرونده و ثبت خرید و ورود خودرو" : "ثبت خرید و ورود خودرو", "vehicle", vehicleId, JSON.stringify({
+		statements.push(env.DB.prepare("INSERT INTO vehicle_intakes (vehicle_id,seller_name,purchase_date,purchase_price_rial,deposit_rial,green_card_seen,fines_checked,fines_status,legal_complaint_checked,legal_complaint_result,criminal_complaint_checked,criminal_complaint_result,insurance_checked,insurance_expires_at,lien_status,registration_document,vehicle_card,insurance_document,jack,wheel_wrench,jack_rod,spare_tire,notes,readiness_status,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *").bind(vehicleId, sellerName, purchaseDate, purchasePrice, deposit, Number(Boolean(payload.greenCardSeen)), Number(Boolean(payload.finesChecked)), finesStatus, Number(Boolean(payload.legalComplaintChecked)), legalComplaintResult, Number(Boolean(payload.criminalComplaintChecked)), criminalComplaintResult, Number(Boolean(payload.insuranceChecked)), payload.insuranceExpiresAt || null, lienStatus, Number(Boolean(payload.registrationDocument)), Number(Boolean(payload.vehicleCard)), Number(Boolean(payload.insuranceDocument)), Number(Boolean(payload.jack)), Number(Boolean(payload.wheelWrench)), Number(Boolean(payload.jackRod)), Number(Boolean(payload.spareTire)), payload.notes || null, readinessStatus, profile.fullName), env.DB.prepare("UPDATE vehicles SET lifecycle_stage='ورود و کنترل',status=?,status_tone=?,current_location=?,current_responsible=?,open_action=?,insurance_expires_at=?,updated_at=? WHERE id=?").bind(needsControlFollowUp ? "نیازمند پیگیری کنترل حقوقی" : complete ? "ورود تأییدشده" : "پرونده ورود ناقص", blockingIssue ? "red" : needsControlFollowUp ? "amber" : complete ? "green" : "amber", currentLocation, profile.fullName, blockingIssue ? "رفع مانع کنترل حقوقی قبل از ادامه فرایند" : needsControlFollowUp ? "تکمیل/تعیین نتیجه کنترل‌های حقوقی" : complete ? "آماده ارجاع کارشناسی" : "تکمیل نواقص ورود", payload.insuranceExpiresAt || null, now, vehicleId), env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json,requires_approval) VALUES (?,?,?,?,?,?)").bind(profile.fullName, createVehicle ? "ایجاد پرونده و ثبت خرید و ورود خودرو" : "ثبت خرید و ورود خودرو", "vehicle", vehicleId, JSON.stringify({
 			sellerName,
 			purchaseDate,
-			readinessStatus
+			readinessStatus,
+			currentLocation,
+			notes: cleanText(payload.notes, 1600) || null
 		}), Number(!complete)));
 		if (!complete) statements.push(env.DB.prepare("INSERT INTO tasks (title,vehicle_id,assignee,created_by,due_at,priority,tone) VALUES (?,?,?,?,?,?,?)").bind(needsControlFollowUp ? `پیگیری/تکمیل کنترل ورود ${vehicleId}` : `تکمیل نواقص پرونده ورود ${vehicleId}`, vehicleId, profile.fullName, profile.fullName, "فردا ساعت ۱۰", blockingIssue ? "فوری" : "مهم", blockingIssue ? "danger" : "warning"));
 		const result = (await env.DB.batch(statements))[intakeStatementIndex]?.results?.[0] || null;

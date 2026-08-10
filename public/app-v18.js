@@ -117,6 +117,135 @@ function installSkipLink() {
   document.body.prepend(link);
 }
 
+function installMobileNavigation() {
+  const hosts = document.querySelectorAll(".topin,.topbar,.formsTop,header.top,body>.shell>header");
+  for (const host of hosts) {
+    if (host.querySelector(":scope > .mobile-nav-toggle")) continue;
+    const menu = host.querySelector(":scope > .user,:scope > .toplinks,:scope > .top-actions");
+    if (!menu) continue;
+    if (!menu.id) menu.id = `mobile-menu-${crypto.randomUUID()}`;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "mobile-nav-toggle";
+    button.setAttribute("aria-label", "باز کردن منوی کارتابل");
+    button.setAttribute("aria-controls", menu.id);
+    button.setAttribute("aria-expanded", "false");
+    button.addEventListener("click", () => {
+      const open = !menu.classList.contains("mobile-nav-open");
+      menu.classList.toggle("mobile-nav-open", open);
+      button.setAttribute("aria-expanded", String(open));
+      button.setAttribute("aria-label", open ? "بستن منوی کارتابل" : "باز کردن منوی کارتابل");
+    });
+    menu.addEventListener("click", (event) => {
+      if (event.target.closest("a,button") && window.matchMedia("(max-width: 780px)").matches) {
+        menu.classList.remove("mobile-nav-open");
+        button.setAttribute("aria-expanded", "false");
+      }
+    });
+    host.append(button);
+  }
+}
+
+const latinDigits = (value) => String(value ?? "")
+  .replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)))
+  .replace(/[٠-٩]/g, (digit) => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)));
+
+const persianDateParts = new Intl.DateTimeFormat("en-CA-u-ca-persian-nu-latn", {
+  year: "numeric", month: "2-digit", day: "2-digit", timeZone: "UTC",
+});
+
+function jalaliParts(date) {
+  const parts = Object.fromEntries(persianDateParts.formatToParts(date).map((part) => [part.type, part.value]));
+  return { year:Number(parts.year), month:Number(parts.month), day:Number(parts.day) };
+}
+
+function pad2(value) { return String(value).padStart(2, "0"); }
+
+function gregorianToJalali(value, withTime = false) {
+  const match = String(value || "").match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
+  if (!match) return "";
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = jalaliParts(date);
+  const result = `${parts.year}/${pad2(parts.month)}/${pad2(parts.day)}`;
+  return withTime ? `${result} ${match[4] || "00"}:${match[5] || "00"}` : result;
+}
+
+function jalaliToGregorian(value, withTime = false) {
+  const normalized = latinDigits(value).trim().replace(/[-.]/g, "/").replace(/\s+/g, " ");
+  const pattern = withTime
+    ? /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?$/
+    : /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/;
+  const match = normalized.match(pattern);
+  if (!match) return "";
+  const [year, month, day] = match.slice(1, 4).map(Number);
+  const hour = Number(match[4] || 0), minute = Number(match[5] || 0);
+  if (year < 1200 || year > 1700 || month < 1 || month > 12 || day < 1 || day > (month <= 6 ? 31 : month <= 11 ? 30 : 30) || hour > 23 || minute > 59) return "";
+  let newYear = null;
+  for (let date = 18; date <= 23; date += 1) {
+    const candidate = new Date(Date.UTC(year + 621, 2, date));
+    const parts = jalaliParts(candidate);
+    if (parts.year === year && parts.month === 1 && parts.day === 1) { newYear = candidate; break; }
+  }
+  if (!newYear) return "";
+  const offset = month <= 6 ? (month - 1) * 31 + day - 1 : 186 + (month - 7) * 30 + day - 1;
+  const date = new Date(newYear.getTime() + offset * 86400000);
+  const verified = jalaliParts(date);
+  if (verified.year !== year || verified.month !== month || verified.day !== day) return "";
+  const iso = `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+  return withTime ? `${iso}T${pad2(hour)}:${pad2(minute)}` : iso;
+}
+
+function transformDateInput(input) {
+  if (!(input instanceof HTMLInputElement) || input.dataset.jalaliEnhanced === "true") return;
+  const originalType = input.getAttribute("type");
+  if (!['date', 'datetime-local'].includes(originalType)) return;
+  const withTime = originalType === "datetime-local";
+  const visible = document.createElement("input");
+  visible.type = "text";
+  visible.className = `${input.className || ""} jalali-input`.trim();
+  visible.placeholder = withTime ? "۱۴۰۵/۰۵/۱۹ ۱۰:۳۰" : "۱۴۰۵/۰۵/۱۹";
+  visible.inputMode = "numeric";
+  visible.autocomplete = "off";
+  visible.required = input.required;
+  visible.setAttribute("aria-label", `${input.getAttribute("aria-label") || "تاریخ"} به تقویم شمسی`);
+  visible.value = gregorianToJalali(input.value, withTime);
+  input.required = false;
+  input.type = "hidden";
+  input.dataset.jalaliEnhanced = "true";
+  const wrapper = document.createElement("span");
+  wrapper.className = "jalali-input-wrap";
+  input.before(wrapper);
+  wrapper.append(input, visible);
+  const hint = document.createElement("small");
+  hint.className = "jalali-hint";
+  hint.textContent = withTime ? "تاریخ شمسی و ساعت؛ نمونه ۱۴۰۵/۰۵/۱۹ ۱۰:۳۰" : "تاریخ شمسی؛ نمونه ۱۴۰۵/۰۵/۱۹";
+  wrapper.append(hint);
+  const sync = () => {
+    if (!visible.matches(":focus") && input.value) visible.value = gregorianToJalali(input.value, withTime);
+  };
+  const commit = () => {
+    const converted = jalaliToGregorian(visible.value, withTime);
+    input.value = converted;
+    visible.setCustomValidity(visible.value.trim() && !converted ? "تاریخ شمسی معتبر وارد کنید؛ مانند ۱۴۰۵/۰۵/۱۹" : "");
+    if (converted) input.dispatchEvent(new Event("change", { bubbles:true }));
+  };
+  visible.addEventListener("input", commit);
+  visible.addEventListener("blur", commit);
+  visible.addEventListener("focus", sync);
+  input._syncJalali = sync;
+}
+
+function installJalaliInputs(root = document) {
+  for (const input of root.querySelectorAll?.('input[type="date"],input[type="datetime-local"]') || []) transformDateInput(input);
+}
+
+window.ParsacarDates = {
+  gregorianToJalali,
+  jalaliToGregorian,
+  syncAll() { document.querySelectorAll('input[data-jalali-enhanced="true"]').forEach((input) => input._syncJalali?.()); },
+};
+
 const icons = {
   car:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v-4l2-5h12l2 5v4M5 15h14M7 18h.01M17 18h.01M7 11h10"/></svg>',
   task:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9l2 2 4-4M8 15h8"/></svg>',
@@ -166,6 +295,8 @@ function bootEnhancements() {
   addNotificationLink();
   installDashboardLink();
   installSkipLink();
+  installMobileNavigation();
+  installJalaliInputs();
   registerWorker();
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
@@ -184,6 +315,8 @@ function bootEnhancements() {
         installLogo(node);
         normalizePersianText(node);
         decorateIcons(node);
+        installMobileNavigation();
+        installJalaliInputs(node);
       }
       }
     }

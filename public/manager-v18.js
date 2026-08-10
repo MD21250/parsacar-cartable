@@ -53,7 +53,7 @@ function renderMetrics() {
 
 function vehicleRow(vehicle) {
   const tone = vehicle.statusTone === 'red' ? 'red' : vehicle.statusTone === 'green' ? 'green' : 'amber';
-  return `<article class="row"><div><b>${esc(vehicle.name)} · ${esc(vehicle.id)}</b><small>${esc(vehicle.plate || 'بدون پلاک')} · ${esc(vehicle.currentLocation || 'محل نامشخص')} · مسئول: ${esc(vehicle.currentResponsible || 'ثبت نشده')}</small></div><div>${badge(vehicle.status,tone)} ${badge(vehicle.openAction || 'بدون اقدام')}</div></article>`;
+  return `<article class="v20-vehicle-card"><div class="v20-vehicle-card__head"><div><b>${esc(vehicle.name)}</b><small>${esc(vehicle.plate || 'بدون پلاک')} · کد ${esc(vehicle.id)}</small></div>${badge(vehicle.status,tone)}</div><div class="v20-vehicle-card__facts"><span><b>موقعیت</b><br>${esc(vehicle.currentLocation || 'نامشخص')}</span><span><b>مسئول</b><br>${esc(vehicle.currentResponsible || 'ثبت نشده')}</span><span><b>اقدام بعدی</b><br>${esc(vehicle.openAction || 'بدون اقدام')}</span></div><div class="v20-vehicle-card__actions"><button type="button" data-vehicle-dossier="${esc(vehicle.id)}">مشاهده پرونده کامل</button></div></article>`;
 }
 
 function renderVehicles() {
@@ -107,6 +107,25 @@ async function showTaskFiles(taskId) {
     $('#taskFilesContent').innerHTML = `<header><div><h2>پیوست‌های وظیفه #${fa(taskId)}</h2><p>${fa(data.attachments.length)} فایل مجاز</p></div><button type="button" data-close-files>×</button></header><div class="file-links">${data.attachments.map((file) => `<a href="${esc(file.url)}" target="_blank" rel="noopener"><b>${esc(file.file_name)}</b><small>${fa(Math.ceil(Number(file.size_bytes || 0) / 1024))} کیلوبایت · ${esc(file.uploaded_by)}</small></a>`).join('') || '<div class="empty">پیوستی ثبت نشده است.</div>'}</div>`;
     dialog.showModal(); $('[data-close-files]').onclick = () => dialog.close();
   } catch (error) { toast(error.message); }
+}
+
+function dossierList(rows, renderRow, emptyText) {
+  return rows?.length ? `<ul>${rows.map((row) => `<li>${renderRow(row)}</li>`).join('')}</ul>` : `<p class="empty">${emptyText}</p>`;
+}
+
+async function showVehicleDossier(vehicleId) {
+  const dialog = $('#vehicleDossierDialog');
+  $('#vehicleDossierContent').innerHTML = '<div class="boot"><span></span><b>در حال خواندن پرونده خودرو…</b></div>';
+  dialog.showModal();
+  try {
+    const data = await api(`/api/vehicles/${encodeURIComponent(vehicleId)}/dossier`);
+    const vehicle = data.vehicle;
+    $('#vehicleDossierContent').innerHTML = `<header><div><h2>${esc(vehicle.name)} · ${esc(vehicle.plate)}</h2><p>پرونده یکپارچه خودرو · کد ${esc(vehicle.id)}</p></div><button type="button" data-close-dossier aria-label="بستن">×</button></header><div class="v20-dossier"><div class="v20-dossier__summary"><div><b>وضعیت و مرحله</b><small>${esc(vehicle.status)} · ${esc(vehicle.lifecycle_stage || 'نامشخص')}</small></div><div><b>موقعیت و مسئول</b><small>${esc(vehicle.current_location || 'نامشخص')} · ${esc(vehicle.current_responsible || 'ثبت نشده')}</small></div><div><b>اقدام بعدی</b><small>${esc(data.summary.nextAction || 'بدون اقدام باز')}</small></div><div><b>پیگیری</b><small>${esc(when(vehicle.follow_up_at))}</small></div></div><section><h3>وظایف خودرو</h3>${dossierList(data.tasks, (row) => `<b>${esc(row.title)}</b> · ${esc(row.assignee)} · ${esc(row.status)} · ${esc(when(row.due_at))}`, 'وظیفه‌ای ثبت نشده است.')}</section><section><h3>دستورکارها و تعمیرات</h3>${dossierList(data.workOrders, (row) => `<b>${esc(row.service_type)}</b> · ${esc(row.contractor)} · ${esc(row.status)}`, 'دستورکاری ثبت نشده است.')}</section><section><h3>ورود، خروج و تحویل</h3>${dossierList(data.movements, (row) => `${esc(row.from_location || 'نامشخص')} ← ${esc(row.to_location)} · ${esc(row.handed_to || row.moved_by)} · ${esc(when(row.created_at))}`, 'گردش مکانی ثبت نشده است.')}</section><section><h3>مدارک و بیمه</h3>${dossierList([...(data.documents || []), ...(data.insurance || [])], (row) => `<b>${esc(row.document_type || row.policy_type)}</b> · ${esc(row.status)}${row.expires_at ? ` · انقضا ${esc(when(row.expires_at))}` : ''}`, 'مدرک یا بیمه‌ای ثبت نشده است.')}</section><section><h3>فایل‌ها و تصاویر</h3>${dossierList(data.files, (row) => `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.file_name)}</a> · ${esc(row.uploaded_by)}`, 'فایلی ثبت نشده است.')}</section>${data.finance ? `<section><h3>خلاصه مالی خودرو</h3><p>دریافت: ${fa(data.finance.totals.incomingRial)} ریال · پرداخت/هزینه: ${fa(data.finance.totals.outgoingRial)} ریال · خالص: ${fa(data.finance.totals.netRial)} ریال</p>${dossierList(data.finance.transactions, (row) => `<b>${esc(row.transaction_type)}</b> · ${fa(row.amount_rial)} ریال · ${esc(row.counterparty || 'طرف حساب نامشخص')} · ${esc(when(row.occurred_at))}`, 'تراکنش مالی ثبت نشده است.')}</section>` : ''}</div>`;
+    $('[data-close-dossier]').onclick = () => dialog.close();
+  } catch (error) {
+    $('#vehicleDossierContent').innerHTML = `<header><div><h2>پرونده آماده نشد</h2><p>${esc(error.message)}</p></div><button type="button" data-close-dossier>×</button></header>`;
+    $('[data-close-dossier]').onclick = () => dialog.close();
+  }
 }
 
 function renderNotifications() {
@@ -209,6 +228,8 @@ $('#tasks').addEventListener('change', async (event) => {
   catch (error) { toast(error.message); await loadDashboard(); }
 });
 $('#tasks').addEventListener('click', (event) => { const button = event.target.closest('[data-task-files]'); if (button) showTaskFiles(Number(button.dataset.taskFiles)); });
+$('#vehicles').addEventListener('click', (event) => { const button = event.target.closest('[data-vehicle-dossier]'); if (button) showVehicleDossier(button.dataset.vehicleDossier); });
+$('#vehicleDossierDialog').addEventListener('click', (event) => { if (event.target === $('#vehicleDossierDialog')) $('#vehicleDossierDialog').close(); });
 $('#logout').addEventListener('click', async () => { try { await api('/api/auth/logout',{method:'POST',body:'{}'}); } finally { location.replace('/'); } });
 $('#assistantForm').addEventListener('submit', async (event) => {
   event.preventDefault();
