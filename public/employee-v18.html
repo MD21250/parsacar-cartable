@@ -16,7 +16,7 @@
       <div class="user"><a class="v18-dashboard-link" href="/employee-v18" aria-label="بازگشت به داشبورد">داشبورد</a><a href="/forms-v18">فرم‌های مجموعه</a><div><b id="userName">—</b><small id="userRole">—</small></div><button id="logout" type="button">خروج</button></div>
     </header>
     <section class="shell">
-      <div class="hero"><div><small>امروز چه کاری باید انجام شود؟</small><h1>میز کار من</h1></div><button id="newReport" class="primary" type="button">ثبت گزارش روزانه</button></div>
+      <div class="hero"><div><small>امروز چه کاری باید انجام شود؟</small><h1>میز کار من</h1></div><div class="employee-hero-actions"><button id="newVehicleIntake" class="primary" type="button" hidden>ثبت خودرو و ورود</button><button id="newReport" class="primary" type="button">ثبت گزارش روزانه</button></div></div>
       <section class="metrics" id="metrics"></section>
       <section class="grid">
         <article class="panel"><header><div><h2>وظایف من</h2><p>فقط پیشرفت وظایف مربوط به خودتان را ثبت کنید.</p></div></header><div id="tasks" class="list"></div></article>
@@ -37,6 +37,28 @@
     </form>
   </div>
   <dialog id="taskFilesDialog" class="files-dialog"><div id="taskFilesContent"></div></dialog>
+  <div id="intakeBackdrop" class="backdrop" hidden>
+    <form id="intakeForm" class="modal">
+      <header><div><h2>ثبت خودرو و ورود اولیه</h2><p>این فرم فقط برای امیر فعال است و هیچ مبلغ مالی دریافت نمی‌کند.</p></div><button id="intakeClose" type="button" aria-label="بستن">×</button></header>
+      <div class="fields">
+        <label><span>شناسه داخلی *</span><input name="vehicleId" required maxlength="40" placeholder="مثلاً ۳۹۶"></label>
+        <label><span>نام خودرو *</span><input name="vehicleName" required maxlength="120" placeholder="نیسان پیکاپ / KMC T9"></label>
+        <label><span>پلاک *</span><input name="plate" required maxlength="40"></label>
+        <label><span>مدل</span><input name="modelYear" inputmode="numeric"></label>
+        <label><span>رنگ</span><input name="color" maxlength="40"></label>
+        <label><span>فروشنده / تحویل‌دهنده *</span><input name="sellerName" required maxlength="120"></label>
+        <label><span>تاریخ ورود / خرید *</span><input name="purchaseDate" type="date" required></label>
+        <label><span>محل ورود *</span><input name="currentLocation" required value="داخل مجموعه"></label>
+        <label><span>کیلومتر کارکرد</span><input name="odometer" inputmode="numeric" placeholder="مثلاً ۱۲۰۰۰۰"></label>
+        <label><span>پایان بیمه شخص ثالث</span><input name="insuranceExpiresAt" type="date"></label>
+        <label class="wide"><span>مدارک و تجهیزات همراه</span><div class="intake-checks"><label><input type="checkbox" name="greenCardSeen"> برگ سبز</label><label><input type="checkbox" name="registrationDocument"> سند مالکیت</label><label><input type="checkbox" name="vehicleCard"> کارت خودرو</label><label><input type="checkbox" name="insuranceDocument"> بیمه‌نامه</label><label><input type="checkbox" name="jack"> جک</label><label><input type="checkbox" name="wheelWrench"> آچار چرخ</label><label><input type="checkbox" name="jackRod"> میله جک</label><label><input type="checkbox" name="spareTire"> زاپاس</label></div></label>
+        <label class="wide"><span>وضعیت بدنه، نواقص و لوازم</span><textarea name="bodyCondition" rows="4" placeholder="خط‌وخش، ضربه، اقلام مفقود یا نکته تحویل"></textarea></label>
+        <label class="wide"><span>عکس‌های زمان ورود</span><input name="files" type="file" multiple accept="image/jpeg,image/png,image/webp,image/heic,image/heif"><small>هر عکس حداکثر ۱۵ مگابایت و مستقیماً در پرونده خودرو نگهداری می‌شود.</small></label>
+      </div>
+      <p id="intakeError" class="error" hidden></p>
+      <footer><button id="intakeCancel" type="button">انصراف</button><button class="primary" type="submit">ثبت نهایی ورود</button></footer>
+    </form>
+  </div>
   <div id="toast" class="toast" hidden></div>
   <script type="module" src="/employee-v18.js"></script>
 <script type="module" src="/app-v18.js"></script></body>

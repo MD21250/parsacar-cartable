@@ -109,6 +109,7 @@ function profileFor(userId) {
     canFinance: FINANCE.has(userId),
     canManageTasks: OPERATIONS.has(userId),
     canViewAllVehicles: OPERATIONS.has(userId),
+    canRegisterVehicle: OPERATIONS.has(userId) || userId === "amir",
   };
 }
 
@@ -348,8 +349,6 @@ function csvCell(value) {
 }
 
 async function canAccessVehicle(env, profile, vehicleId) {
-  // Always verify the vehicle exists before applying any role-based access rule.
-  // This prevents an operational or management form from referencing an orphan ID.
   if (profile.canViewAllVehicles || profile.canFinance) {
     return Boolean(await env.DB.prepare("SELECT id FROM vehicles WHERE id=?").bind(vehicleId).first());
   }
@@ -361,6 +360,69 @@ async function canAccessVehicle(env, profile, vehicleId) {
     )
   )`).bind(vehicleId, profile.fullName, profile.fullName, profile.fullName, profile.fullName, profile.fullName).first();
   return Boolean(row);
+}
+
+function sanitizeVehicleIntake(row, canFinance) {
+  if (!row) return null;
+  if (canFinance) return row;
+  const { purchase_price_rial: _purchasePrice, deposit_rial: _deposit, ...safe } = row;
+  return safe;
+}
+
+async function handleVehicleDossier(request, env, profile) {
+  const url = new URL(request.url);
+  const match = url.pathname.match(/^\/api\/vehicles\/([^/]+)\/dossier$/);
+  if (!match || request.method !== "GET") return null;
+  const vehicleId = decodeURIComponent(match[1]);
+  if (!await canAccessVehicle(env, profile, vehicleId)) return jsonError("پرونده خودرو پیدا نشد یا دسترسی مجاز نیست", 404);
+  const [vehicle, tasks, workOrders, movements, documents, insurance, intake, files, finance] = await Promise.all([
+    env.DB.prepare("SELECT id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at,sold,created_at,updated_at FROM vehicles WHERE id=?").bind(vehicleId).first(),
+    env.DB.prepare("SELECT id,title,description,assignee,collaborator,due_at,priority,status,created_at,updated_at FROM tasks WHERE vehicle_id=? ORDER BY CASE WHEN status NOT IN ('تأییدشده','لغوشده') THEN 0 ELSE 1 END,updated_at DESC LIMIT 100").bind(vehicleId).all(),
+    env.DB.prepare("SELECT id,contractor,service_type,description,assigned_by,delivered_by,due_at,status,quality_status,notes,created_at,updated_at FROM work_orders WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 100").bind(vehicleId).all(),
+    env.DB.prepare("SELECT id,from_location,to_location,purpose,handed_to,moved_by,expected_return_at,returned_at,created_at FROM vehicle_movements WHERE vehicle_id=? ORDER BY created_at DESC LIMIT 100").bind(vehicleId).all(),
+    env.DB.prepare("SELECT id,document_type,status,document_number,issued_at,expires_at,notes,confidence,review_status,created_by,created_at,updated_at FROM vehicle_documents WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 100").bind(vehicleId).all(),
+    env.DB.prepare("SELECT id,policy_type,insurer,policy_number,starts_at,expires_at,status,notes,created_by,created_at,updated_at FROM insurance_policies WHERE vehicle_id=? ORDER BY expires_at DESC,id DESC LIMIT 50").bind(vehicleId).all(),
+    env.DB.prepare("SELECT * FROM vehicle_intakes WHERE vehicle_id=? ORDER BY created_at DESC LIMIT 1").bind(vehicleId).first(),
+    env.DB.prepare(profile.canFinance
+      ? "SELECT id,entity_type,entity_id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE vehicle_id=? ORDER BY created_at DESC LIMIT 150"
+      : "SELECT id,entity_type,entity_id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE vehicle_id=? AND entity_type NOT IN ('finance_transaction','vehicle_expense','financial_entry') ORDER BY created_at DESC LIMIT 150").bind(vehicleId).all(),
+    profile.canFinance
+      ? env.DB.prepare("SELECT id,transaction_type,amount_rial,counterparty,occurred_at,tracking_ref,bank_status,review_status,description,created_by,created_at FROM finance_transactions WHERE vehicle_id=? ORDER BY occurred_at DESC,id DESC LIMIT 150").bind(vehicleId).all()
+      : Promise.resolve({ results: [] }),
+  ]);
+  if (!vehicle) return jsonError("پرونده خودرو پیدا نشد", 404);
+  const openTasks = tasks.results.filter((row) => !["تأییدشده", "لغوشده"].includes(String(row.status)));
+  const openWorkOrders = workOrders.results.filter((row) => !["تکمیل‌شده", "لغوشده", "تأیید نهایی"].includes(String(row.status)));
+  const missingDocuments = documents.results.filter((row) => !["موجود", "تأییدشده"].includes(String(row.status)));
+  const financialTotals = profile.canFinance ? finance.results.reduce((totals, row) => {
+    const amount = Number(row.amount_rial || 0);
+    const incoming = /دریافت|فروش|درآمد/.test(String(row.transaction_type || ""));
+    totals[incoming ? "incomingRial" : "outgoingRial"] += amount;
+    totals.netRial += incoming ? amount : -amount;
+    return totals;
+  }, { incomingRial:0, outgoingRial:0, netRial:0 }) : null;
+  if (profile.canFinance) {
+    await env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)")
+      .bind(profile.fullName, "مشاهده پرونده مالی خودرو", "vehicle", vehicleId, JSON.stringify({ route:url.pathname })).run();
+  }
+  return Response.json({
+    vehicle,
+    summary: {
+      openTaskCount: openTasks.length,
+      openWorkOrderCount: openWorkOrders.length,
+      missingDocumentCount: missingDocuments.length,
+      latestMovement: movements.results[0] || null,
+      nextAction: vehicle.open_action || openTasks[0]?.title || openWorkOrders[0]?.description || null,
+    },
+    tasks: tasks.results,
+    workOrders: workOrders.results,
+    movements: movements.results,
+    documents: documents.results,
+    insurance: insurance.results,
+    intake: sanitizeVehicleIntake(intake, profile.canFinance),
+    files: files.results.map((row) => ({ ...row, url:`/api/files/${encodeURIComponent(String(row.id))}` })),
+    finance: profile.canFinance ? { totals:financialTotals, transactions:finance.results } : null,
+  }, { headers: { "cache-control":"private, no-store" } });
 }
 
 async function handleTaskExtensions(request, env, profile) {
@@ -660,7 +722,7 @@ async function handleFinance(request, env, ctx, profile) {
     if (!profile.canFinance) return jsonError("دسترسی مالی ندارید", 403);
     const [transactions, vehicles, contacts, attachments, questions, recorders] = await Promise.all([
       env.DB.prepare("SELECT f.*,v.name AS vehicle_name,v.plate,d.economic_purpose,d.service_category,d.settlement_period,d.payment_method,d.document_status,d.supplier_message_ref,d.sepidar_account_code,d.sepidar_party_code,d.raw_description FROM finance_transactions f LEFT JOIN vehicles v ON v.id=f.vehicle_id LEFT JOIN finance_transaction_details d ON d.transaction_id=f.id ORDER BY f.occurred_at DESC,f.id DESC LIMIT 1000").all(),
-      env.DB.prepare("SELECT id,name,plate,status,current_location FROM vehicles ORDER BY sold ASC,updated_at DESC").all(),
+      env.DB.prepare("SELECT id,name,plate,model_year,color,lifecycle_stage,status,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at,sold,updated_at FROM vehicles ORDER BY sold ASC,updated_at DESC").all(),
       env.DB.prepare("SELECT id,display_name,entity_group,mobile FROM contact_entities WHERE active=1 ORDER BY display_name LIMIT 800").all(),
       env.DB.prepare("SELECT id,entity_id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE entity_type='finance_transaction' ORDER BY created_at DESC LIMIT 2000").all(),
       env.DB.prepare("SELECT q.*,t.transaction_type,t.amount_rial,t.vehicle_id,t.counterparty,t.occurred_at,t.description AS transaction_description,pa.full_name AS asker_name,pt.full_name AS assignee_name,pans.full_name AS answerer_name FROM finance_questions q JOIN finance_transactions t ON t.id=q.transaction_id LEFT JOIN people pa ON pa.id=q.asked_by LEFT JOIN people pt ON pt.id=q.assigned_to LEFT JOIN people pans ON pans.id=q.answered_by ORDER BY q.created_at DESC LIMIT 1000").all(),
@@ -795,12 +857,14 @@ async function handleMedia(request, env, profile) {
     const form = await probe.formData();
     const entityType = cleanText(form.get("entityType"), 60);
     if (!["vehicle_media", "vehicle_intake_media"].includes(entityType)) return null;
-    if (!profile.canManageTasks) return jsonError("اجازه افزودن رسانه خودرو ندارید", 403);
+    if (!profile.canManageTasks && !(profile.canRegisterVehicle && entityType === "vehicle_intake_media")) return jsonError("اجازه افزودن رسانه خودرو ندارید", 403);
     if (Number(request.headers.get("content-length") || 0) > 85 * 1024 * 1024) return jsonError("حجم درخواست بیش از حد مجاز است", 413);
     const file = form.get("file");
     const vehicleId = cleanText(form.get("vehicleId") || form.get("entityId"), 40);
     if (!(file instanceof File) || !vehicleId) return jsonError("فایل و شناسه خودرو الزامی است", 400);
-    if (!await env.DB.prepare("SELECT id FROM vehicles WHERE id=?").bind(vehicleId).first()) return jsonError("خودرو پیدا نشد", 404);
+    const vehicle = await env.DB.prepare("SELECT id,current_responsible FROM vehicles WHERE id=?").bind(vehicleId).first();
+    if (!vehicle) return jsonError("خودرو پیدا نشد", 404);
+    if (!profile.canManageTasks && String(vehicle.current_responsible || "") !== profile.fullName) return jsonError("فقط تصاویر خودروی ثبت‌شده توسط خودتان قابل افزودن است", 403);
     const contentType = String(file.type || "").toLowerCase();
     const imageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
     const videoTypes = new Set(["video/mp4", "video/webm", "video/quicktime"]);
@@ -1036,6 +1100,8 @@ async function handleApi(request, env, ctx) {
     }
     return jsonError("حساب فنی فقط به دستورکارهای ارجاع‌شده دسترسی دارد", 403);
   }
+  const vehicleDossierResponse = await handleVehicleDossier(request, env, profile);
+  if (vehicleDossierResponse) return vehicleDossierResponse;
   const taskExtensionResponse = await handleTaskExtensions(request, env, profile);
   if (taskExtensionResponse) return taskExtensionResponse;
 

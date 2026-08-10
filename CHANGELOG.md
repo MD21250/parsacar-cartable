@@ -6,6 +6,11 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Responsive per-vehicle dossier cards with identity, status, location, responsible person, next action, tasks, movements, documents, insurance, intake data, attachments, and role-gated finance details.
+- A narrowly scoped vehicle registration and initial-entry workflow for Amir, including condition, location, odometer, equipment, documents, and photos without financial access.
+- A finance vehicle dossier for Zahra and finance managers with vehicle operations, movements, documents, invoices, payments, balances, deals, and recorded costs.
+- A shared Jalali date-input layer that keeps ISO values for APIs while presenting and accepting Persian calendar dates throughout the interface.
+- Automated mobile, dossier, role-access, and upload-ownership regression coverage.
 - Manual GitHub Actions Production deployment workflow protected by the `production` environment, mandatory confirmation, repeat validation, Wrangler dry-run, and smoke test.
 - Production deployment guide that keeps D1 migrations separate from Worker deployment and requires backup/preflight before schema changes.
 - Repository-level Codex and contributor rules in `AGENTS.md`.
@@ -15,7 +20,14 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Changed
 
+- Mobile navigation, tabs, dialogs, dashboards, task forms, finance pages, and action grids now reflow without horizontal page scrolling or clipped controls.
+- Vehicle and task lists now emphasize independent records and the signed-in employee's own responsibilities while retaining manager-wide oversight.
 - Repository ignore rules now exclude Cloudflare deployment tools, D1 backups, Codex logs, and other generated runtime state.
+
+### Security
+
+- Vehicle dossier finance data is returned only to finance-authorized roles and sensitive dossier access is audit-logged.
+- Amir's media upload permission is limited to intake photos for vehicles currently assigned to him.
 
 ## [19.1.1] - 2026-08-09
 

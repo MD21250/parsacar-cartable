@@ -18,7 +18,7 @@ for (const invariant of [
   /WHERE id=\? AND target_user_id=\?/,
   /String\(before\.assigned_to\) !== profile\.id && !profile\.isManager/,
   /if \(!profile\.canFinance\) return jsonError\("دسترسی مالی ندارید", 403\)/,
-  /if \(!profile\.canManageTasks\) return jsonError\("اجازه افزودن رسانه خودرو ندارید", 403\)/,
+  /!profile\.canManageTasks && !\(profile\.canRegisterVehicle && entityType === "vehicle_intake_media"\)/,
   /\["vehicle_media", "vehicle_intake_media"\]/,
   /video\/quicktime/,
   /&& !sameOrigin\(request\)\) return jsonError\("درخواست نامعتبر است", 403\)/,

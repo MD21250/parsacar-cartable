@@ -46,6 +46,7 @@
       <nav class="tabs" aria-label="بخش‌های مالی">
         <button class="active" data-tab="overview">نمای کلی</button>
         <button data-tab="transactions">دفتر تراکنش‌ها</button>
+        <button data-tab="vehicles">پرونده مالی خودروها</button>
         <button data-tab="review">تطبیق بانکی</button>
         <button data-tab="files">اسناد مالی</button>
         <button data-tab="questions">پرسش از ثبت‌کننده</button>
@@ -64,6 +65,10 @@
           <div class="head"><div><h2>دفتر تراکنش‌ها</h2><p>هر ردیف منبع، اطمینان، ثبت‌کننده و سابقه کنترل دارد.</p></div><div class="head-actions"><input id="search" placeholder="جستجو در طرف حساب، خودرو، حساب یا پیگیری"><button data-open="transaction">＋ ثبت</button></div></div>
           <div id="txList" class="list"></div>
         </article>
+      </section>
+
+      <section id="pane-vehicles" class="pane">
+        <article class="panel"><div class="head"><div><h2>پرونده خودروها</h2><p>موقعیت، مسئول، ورود و خروج، اسناد و جمع گردش مالی هر خودرو</p></div></div><div id="financeVehicles" class="cards"></div></article>
       </section>
 
       <section id="pane-review" class="pane">
@@ -150,6 +155,8 @@
       <footer><button type="button" id="detailsCancel">انصراف</button><button class="save">ذخیره جزئیات و اسناد</button></footer>
     </form>
   </div>
+
+  <dialog id="vehicleDossierDialog" class="manager-dialog files-dialog"><div id="vehicleDossierContent"></div></dialog>
 
   <div id="toast" class="toast" hidden></div>
   <script type="module" src="/finance-v18.js"></script>
