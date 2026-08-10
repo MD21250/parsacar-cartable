@@ -6,6 +6,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- An owner-approved, one-time Release 0020 operation that validates `main`, stores and verifies a complete D1 backup in the private Parsacar R2 bucket, applies only the additive finance-inquiry migration, verifies schema and foreign keys, then deploys and smoke-tests the Worker.
 - An isolated financial inquiry case system for Zahra and finance managers: questions can be recorded without an existing vehicle or transaction, optionally carry manual clues and protected evidence, be addressed to Pejman and/or Mobin, continue as an audited conversation, and generate notifications without creating accounting records.
 - A comprehensive tabbed vehicle case view with lifecycle stages, intake, documents, movements, work, role-gated finance, files, and audit history.
 - A dedicated orange Parsacar browser/PWA icon replacing the generic blue application mark.
