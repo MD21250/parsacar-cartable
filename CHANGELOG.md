@@ -6,6 +6,9 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- An isolated financial inquiry case system for Zahra and finance managers: questions can be recorded without an existing vehicle or transaction, optionally carry manual clues and protected evidence, be addressed to Pejman and/or Mobin, continue as an audited conversation, and generate notifications without creating accounting records.
+- A comprehensive tabbed vehicle case view with lifecycle stages, intake, documents, movements, work, role-gated finance, files, and audit history.
+- A dedicated orange Parsacar browser/PWA icon replacing the generic blue application mark.
 - Responsive per-vehicle dossier cards with identity, status, location, responsible person, next action, tasks, movements, documents, insurance, intake data, attachments, and role-gated finance details.
 - A narrowly scoped vehicle registration and initial-entry workflow for Amir, including condition, location, odometer, equipment, documents, and photos without financial access.
 - A finance vehicle dossier for Zahra and finance managers with vehicle operations, movements, documents, invoices, payments, balances, deals, and recorded costs.
@@ -20,12 +23,15 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Changed
 
+- Dashboard typography is larger and the visual system now uses a warm workspace background, stronger surface boundaries, denser information hierarchy, and controlled orange accents inspired by the preferred earlier design.
+- Vehicle dossier navigation uses a wrapped mobile grid rather than horizontal scrolling.
 - Mobile navigation, tabs, dialogs, dashboards, task forms, finance pages, and action grids now reflow without horizontal page scrolling or clipped controls.
 - Vehicle and task lists now emphasize independent records and the signed-in employee's own responsibilities while retaining manager-wide oversight.
 - Repository ignore rules now exclude Cloudflare deployment tools, D1 backups, Codex logs, and other generated runtime state.
 
 ### Security
 
+- Financial inquiry records, threads, and R2 evidence are access-controlled independently from the accounting ledger; opening them never creates or edits a vehicle or financial transaction.
 - Vehicle dossier finance data is returned only to finance-authorized roles and sensitive dossier access is audit-logged.
 - Amir's media upload permission is limited to intake photos for vehicles currently assigned to him.
 
