@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (file) => readFile(path.join(root, file), "utf8");
-const [migration, worker, financeHtml, financeJs, managerJs, appCss, appJs, favicon] = await Promise.all([
+const [migration, worker, financeHtml, financeJs, managerHtml, managerJs, managerCss, appCss, appJs, favicon] = await Promise.all([
   read("drizzle/0020_finance_inquiries.sql"), read("src/worker-v18.js"),
-  read("public/finance-v18.html"), read("public/finance-v18.js"), read("public/manager-v18.js"),
+  read("public/finance-v18.html"), read("public/finance-v18.js"), read("public/manager-v18.html"), read("public/manager-v18.js"), read("public/manager-v18.css"),
   read("public/app-v18.css"), read("public/app-v18.js"), read("public/favicon.svg"),
 ]);
 
@@ -21,6 +21,12 @@ assert.match(worker, /\/api\/finance\/inquiries/, "independent inquiry create an
 assert.match(worker, /finance-inquiries\/\$\{inquiryId\}/, "inquiry evidence is isolated in R2");
 assert.match(worker, /financeInquiryAccessRow/, "every thread and file read checks access");
 assert.match(worker, /ابهام مالی جدید/, "submitting a question generates a notification");
+assert.match(worker, /\/api\/management\/employee-performance/, "manager-only performance API exists");
+assert.match(worker, /if \(!profile\.isManager\).*403/s, "performance API enforces manager access");
+assert.match(worker, /minimumAssignedTasks:\s*3/, "performance scores require a minimum evidence sample");
+assert.match(managerHtml, /سنجش عملکرد کارکنان/, "manager dashboard exposes performance evidence");
+assert.match(managerJs, /renderPerformance/, "manager dashboard renders employee indicators");
+assert.match(managerCss, /\.performance-grid/, "performance cards have responsive styling");
 assert.match(worker, /entity_type='vehicle'/, "vehicle dossier history is restricted to vehicle audit events");
 
 const structuredFormsHandler = worker.slice(

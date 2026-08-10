@@ -443,6 +443,71 @@ async function handleTaskExtensions(request, env, profile) {
   }, { headers: { "cache-control": "no-store" } });
 }
 
+
+function performancePercent(numerator, denominator) {
+  if (!denominator) return 0;
+  return Math.round((Number(numerator || 0) / Number(denominator)) * 100);
+}
+
+async function handleEmployeePerformance(request, env, profile) {
+  const url = new URL(request.url);
+  if (url.pathname !== "/api/management/employee-performance" || request.method !== "GET") return null;
+  if (!profile.isManager) return jsonError("گزارش عملکرد فقط برای مدیران مجموعه مجاز است", 403);
+
+  const [taskRows, reportRows] = await Promise.all([
+    env.DB.prepare(`SELECT assignee AS full_name,
+      COUNT(*) AS assigned_count,
+      SUM(CASE WHEN status='تأییدشده' THEN 1 ELSE 0 END) AS approved_count,
+      SUM(CASE WHEN status='انجام‌شده و منتظر بررسی' THEN 1 ELSE 0 END) AS awaiting_review_count,
+      SUM(CASE WHEN status='برگشت برای اصلاح' THEN 1 ELSE 0 END) AS returned_count,
+      SUM(CASE WHEN status NOT IN ('تأییدشده','لغوشده') AND due_at IS NOT NULL AND datetime(due_at)<CURRENT_TIMESTAMP THEN 1 ELSE 0 END) AS overdue_count,
+      SUM(CASE WHEN status='تأییدشده' AND (due_at IS NULL OR datetime(updated_at)<=datetime(due_at)) THEN 1 ELSE 0 END) AS on_time_count,
+      SUM(CASE WHEN status IN ('تأییدشده','برگشت برای اصلاح') THEN 1 ELSE 0 END) AS reviewed_count
+      FROM tasks
+      WHERE assignee IS NOT NULL AND TRIM(assignee)<>''
+      GROUP BY assignee`).all(),
+    env.DB.prepare(`SELECT created_by AS full_name,COUNT(*) AS reports_30d
+      FROM business_forms
+      WHERE form_type='daily_almanac' AND datetime(created_at)>=datetime('now','-30 days')
+      GROUP BY created_by`).all(),
+  ]);
+
+  const taskByName = new Map(taskRows.results.map((row) => [String(row.full_name), row]));
+  const reportsByName = new Map(reportRows.results.map((row) => [String(row.full_name), Number(row.reports_30d || 0)]));
+  const staffIds = ["alireza", "amir", "dariush", "abolfazl", "yousef", "moslem"];
+  const employees = staffIds.map((id) => {
+    const row = taskByName.get(FULL_NAMES[id]) || {};
+    const assigned = Number(row.assigned_count || 0);
+    const approved = Number(row.approved_count || 0);
+    const reviewed = Number(row.reviewed_count || 0);
+    const returned = Number(row.returned_count || 0);
+    const reports30d = reportsByName.get(FULL_NAMES[id]) || 0;
+    const completionRate = performancePercent(approved, assigned);
+    const onTimeRate = performancePercent(row.on_time_count, approved);
+    const qualityRate = reviewed ? performancePercent(Math.max(0, reviewed - returned), reviewed) : 0;
+    const reportingRate = Math.min(100, Math.round((reports30d / 20) * 100));
+    const sufficientData = assigned >= 3;
+    const provisionalScore = sufficientData
+      ? Math.round(completionRate * 0.35 + onTimeRate * 0.30 + qualityRate * 0.20 + reportingRate * 0.15)
+      : null;
+    return {
+      id, fullName: FULL_NAMES[id], role: ROLES[id], assigned, approved,
+      awaitingReview: Number(row.awaiting_review_count || 0),
+      overdue: Number(row.overdue_count || 0), returned, reports30d,
+      completionRate, onTimeRate, qualityRate, reportingRate, provisionalScore, sufficientData,
+    };
+  });
+
+  return Response.json({
+    period: { rollingDays: 30, expectedReports: 20 },
+    methodology: {
+      completion: 35, onTime: 30, quality: 20, reporting: 15, minimumAssignedTasks: 3,
+      note: "این امتیاز اولیه است و برای رتبه‌بندی یا تصمیم حقوقی کافی نیست؛ سختی وظیفه و تأیید مدیر باید جداگانه بررسی شود.",
+    },
+    employees,
+  }, { headers: { "cache-control": "private, no-store" } });
+}
+
 async function handleTechnical(request, env, ctx, profile) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/technical/")) return null;
@@ -1266,6 +1331,8 @@ async function handleApi(request, env, ctx) {
     }
     return jsonError("حساب فنی فقط به دستورکارهای ارجاع‌شده دسترسی دارد", 403);
   }
+  const performanceResponse = await handleEmployeePerformance(request, env, profile);
+  if (performanceResponse) return performanceResponse;
   const vehicleDossierResponse = await handleVehicleDossier(request, env, profile);
   if (vehicleDossierResponse) return vehicleDossierResponse;
   const taskExtensionResponse = await handleTaskExtensions(request, env, profile);
