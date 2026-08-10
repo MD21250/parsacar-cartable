@@ -624,7 +624,6 @@ async function handleStructuredForms(request, env, ctx, profile) {
     const [forms, vehicles] = await Promise.all([formQuery.all(), vehicleQuery.all()]);
     const createTypes = new Set(allowedFormTypes(profile, "create"));
     const catalog = viewTypes.map((type) => ({ type, ...FORM_DEFINITIONS[type], canCreate: createTypes.has(type) }));
-    const visibleInquiryIds = new Set(inquiries.results.map((row) => String(row.id)));
     return Response.json({
       profile: { id: profile.id, fullName: profile.fullName, role: profile.isManager ? "مدیریت" : profile.id === "zahra" ? "کنترل مالی" : profile.id === "alireza" ? "فروش و عملیات" : "کارمند مجموعه" },
       catalog,
