@@ -4,6 +4,10 @@ All material changes to Parsacar Cartable are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed the forms center bootstrap crash caused by an out-of-scope finance-inquiry reference.
+
 ### Added
 
 - An owner-approved, one-time Release 0020 operation that validates `main`, stores and verifies a complete D1 backup in the private Parsacar R2 bucket, applies only the additive finance-inquiry migration, verifies schema and foreign keys, then deploys and smoke-tests the Worker.
