@@ -23,6 +23,13 @@ assert.match(worker, /financeInquiryAccessRow/, "every thread and file read chec
 assert.match(worker, /ابهام مالی جدید/, "submitting a question generates a notification");
 assert.match(worker, /entity_type='vehicle'/, "vehicle dossier history is restricted to vehicle audit events");
 
+const structuredFormsHandler = worker.slice(
+  worker.indexOf("async function handleStructuredForms"),
+  worker.indexOf("async function financeInquiryAccessRow"),
+);
+assert.ok(structuredFormsHandler.length > 0, "structured forms handler is present");
+assert.doesNotMatch(structuredFormsHandler, /\binquiries\.results\b/, "forms bootstrap cannot reference finance inquiry query state");
+
 assert.match(financeHtml, /فضای امن برای اطلاعات ناقص/, "finance UI explains data isolation");
 assert.match(financeHtml, /ثبت پرسش مستقل/, "Zahra can ask without an existing ledger row");
 assert.match(financeJs, /renderInquiries/, "independent questions render as their own cases");
