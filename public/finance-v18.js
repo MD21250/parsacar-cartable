@@ -1,4 +1,4 @@
-const state = { profile:null, transactions:[], vehicles:[], contacts:[], attachments:[], questions:[], recorders:[], filter:"" };
+const state = { profile:null, transactions:[], vehicles:[], contacts:[], attachments:[], questions:[], recorders:[], inquiries:[], inquiryRecipients:[], inquiryMessages:[], inquiryAttachments:[], inquiryRespondents:[], filter:"" };
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[character]));
@@ -104,9 +104,40 @@ function renderFiles() {
 }
 
 function renderQuestions() {
+  $("#questionList").innerHTML = state.questions.map((question) => `<article class="row question-row"><div><div class="row-title"><b>تراکنش #${Number(question.transaction_id).toLocaleString("fa-IR")} · ${esc(question.transaction_type)}</b>${badge(question.status, question.status === "باز" ? "orange" : "green")}</div><small>از ${esc(question.asker_name || question.asked_by)} به ${esc(question.assignee_name || question.assigned_to)} · ${when(question.created_at)}</small><p><b>پرسش:</b> ${esc(question.question)}</p>${question.answer ? `<div class="answer"><b>پاسخ ${esc(question.answerer_name || "")}: </b>${esc(question.answer)}</div>` : `<div class="awaiting">در انتظار پاسخ و اعلان ثبت‌کننده</div>`}</div></article>`).join("") || empty("پرسش متصل به تراکنشی ثبت نشده است.");
+}
+
+function inquiryTone(status) {
+  if (status === "مختومه") return "green";
+  if (status === "نیازمند مدرک" || status === "در انتظار پاسخ") return "orange";
+  if (status === "پیش‌نویس") return "";
+  return "blue";
+}
+
+function renderInquiries() {
   const filter = $("#questionFilter").value;
-  const questions = state.questions.filter((question) => !filter || question.status === filter);
-  $("#questionList").innerHTML = questions.map((question) => `<article class="row question-row"><div><div class="row-title"><b>تراکنش #${Number(question.transaction_id).toLocaleString("fa-IR")} · ${esc(question.transaction_type)}</b>${badge(question.status, question.status === "باز" ? "orange" : "green")}</div><small>از ${esc(question.asker_name || question.asked_by)} به ${esc(question.assignee_name || question.assigned_to)} · ${when(question.created_at)}</small><p><b>پرسش:</b> ${esc(question.question)}</p>${question.answer ? `<div class="answer"><b>پاسخ ${esc(question.answerer_name || "")}: </b>${esc(question.answer)}</div>` : `<div class="awaiting">در انتظار پاسخ و اعلان ثبت‌کننده</div>`}</div></article>`).join("") || empty("پرسشی مطابق فیلتر وجود ندارد.");
+  const rows = state.inquiries.filter((row) => !filter || row.status === filter);
+  $("#inquiryList").innerHTML = rows.map((inquiry) => {
+    const recipients = state.inquiryRecipients.filter((row) => String(row.inquiry_id) === String(inquiry.id));
+    const messages = state.inquiryMessages.filter((row) => String(row.inquiry_id) === String(inquiry.id));
+    const files = state.inquiryAttachments.filter((row) => String(row.inquiry_id) === String(inquiry.id));
+    const context = [
+      inquiry.vehicle_name ? `${inquiry.vehicle_name} · ${inquiry.plate || inquiry.vehicle_id}` : inquiry.vehicle_hint,
+      inquiry.transaction_id ? `تراکنش #${Number(inquiry.transaction_id).toLocaleString("fa-IR")}` : inquiry.transaction_hint,
+      inquiry.counterparty,
+      inquiry.amount_rial == null ? "" : toman(inquiry.amount_rial),
+      inquiry.occurred_on ? `تاریخ احتمالی ${window.ParsacarDates?.format?.(inquiry.occurred_on) || inquiry.occurred_on}` : "",
+    ].filter(Boolean);
+    return `<article class="inquiry-card ${inquiry.status === "مختومه" ? "is-closed" : ""}">
+      <header><div><div class="badges">${badge(inquiry.category)} ${badge(inquiry.priority, inquiry.priority === "فوری" ? "red" : inquiry.priority === "مهم" ? "orange" : "")} ${badge(inquiry.status, inquiryTone(inquiry.status))}</div><h3>${esc(inquiry.subject)}</h3><small>ثبت‌کننده: ${esc(inquiry.asker_name || inquiry.asked_by)} · آخرین تغییر ${when(inquiry.updated_at)}</small></div><b class="inquiry-number">#${esc(String(inquiry.id).slice(0, 8))}</b></header>
+      ${context.length ? `<div class="inquiry-context">${context.map((item) => `<span>${esc(item)}</span>`).join("")}</div>` : `<div class="inquiry-context is-empty">این پرسش عمداً بدون اتصال به رکورد حسابداری یا خودرو ثبت شده است.</div>`}
+      <div class="inquiry-recipients-line"><b>پاسخ‌گو:</b> ${recipients.map((row) => esc(row.full_name)).join("، ") || "در پیش‌نویس تعیین نشده"}</div>
+      <div class="inquiry-thread">${messages.map((message) => `<div class="inquiry-message ${String(message.author_id) === String(inquiry.asked_by) ? "from-asker" : "from-manager"}"><div><b>${esc(message.author_name)}</b><time>${when(message.created_at)}</time></div><p>${esc(message.body)}</p></div>`).join("") || empty("هنوز توضیحی برای این پیش‌نویس نوشته نشده است.")}</div>
+      ${files.length ? `<div class="inquiry-files"><b>مدارک پیوست:</b>${files.map((file) => `<a target="_blank" rel="noopener" href="/api/finance/inquiry-files/${encodeURIComponent(file.id)}">📎 ${esc(file.file_name)}</a>`).join("")}</div>` : ""}
+      ${inquiry.status !== "پیش‌نویس" && inquiry.status !== "مختومه" ? `<form class="inquiry-reply" data-inquiry-reply="${esc(inquiry.id)}"><label><span>پاسخ یا توضیح تکمیلی</span><textarea name="body" maxlength="4000" placeholder="پاسخ، توضیح یا درخواست مدرک را بنویسید"></textarea></label><label class="reply-file"><span>پیوست</span><input type="file" name="files" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx"></label><button type="submit">ارسال در همین پرونده</button></form>` : ""}
+      <footer>${inquiry.status !== "مختومه" && inquiry.status !== "پیش‌نویس" ? `<button type="button" data-inquiry-status="نیازمند مدرک" data-inquiry-id="${esc(inquiry.id)}">نیازمند مدرک</button><button type="button" data-inquiry-status="مختومه" data-inquiry-id="${esc(inquiry.id)}">مختومه‌کردن</button>` : inquiry.status === "مختومه" ? `<button type="button" data-inquiry-status="در انتظار پاسخ" data-inquiry-id="${esc(inquiry.id)}">بازگشایی پرونده</button>` : ""}</footer>
+    </article>`;
+  }).join("") || empty("پرسش مستقلی مطابق این وضعیت ثبت نشده است.");
 }
 
 function renderControls() {
@@ -142,7 +173,12 @@ async function showFinanceVehicleDossier(vehicleId) {
   try {
     const data = await api(`/api/vehicles/${encodeURIComponent(vehicleId)}/dossier`);
     const vehicle = data.vehicle;
-    $("#vehicleDossierContent").innerHTML = `<header><div><h2>${esc(vehicle.name)} · ${esc(vehicle.plate)}</h2><p>پرونده عملیاتی و مالی خودرو · دسترسی ثبت‌شده در تاریخچه حسابرسی</p></div><button type="button" data-close-finance-dossier>×</button></header><div class="v20-dossier"><div class="v20-dossier__summary"><div><b>وضعیت و موقعیت</b><small>${esc(vehicle.status)} · ${esc(vehicle.current_location || "نامشخص")}</small></div><div><b>مسئول و اقدام بعدی</b><small>${esc(vehicle.current_responsible || "ثبت نشده")} · ${esc(data.summary.nextAction || "بدون اقدام")}</small></div><div><b>جمع دریافت</b><small>${toman(data.finance?.totals?.incomingRial)}</small></div><div><b>جمع پرداخت و هزینه</b><small>${toman(data.finance?.totals?.outgoingRial)}</small></div></div><section><h3>ورود، خروج و تحویل</h3>${dossierItems(data.movements, (row) => `${esc(row.from_location || "نامشخص")} ← ${esc(row.to_location)} · ${esc(row.handed_to || row.moved_by)} · ${when(row.created_at)}`, "گردشی ثبت نشده است.")}</section><section><h3>اسناد و بیمه</h3>${dossierItems([...(data.documents || []), ...(data.insurance || [])], (row) => `<b>${esc(row.document_type || row.policy_type)}</b> · ${esc(row.status)}${row.expires_at ? ` · انقضا ${when(row.expires_at)}` : ""}`, "مدرکی ثبت نشده است.")}</section><section><h3>تراکنش‌ها، هزینه‌ها و پرداخت‌ها</h3>${dossierItems(data.finance?.transactions, (row) => `<b>${esc(row.transaction_type)}</b> · ${toman(row.amount_rial)} · ${esc(row.counterparty || "طرف حساب نامشخص")} · ${when(row.occurred_at)} · ${esc(row.bank_status)}`, "تراکنشی برای این خودرو ثبت نشده است.")}</section><section><h3>وظایف و دستورکارها</h3>${dossierItems([...(data.tasks || []), ...(data.workOrders || [])], (row) => `<b>${esc(row.title || row.service_type)}</b> · ${esc(row.assignee || row.contractor || "مسئول نامشخص")} · ${esc(row.status)}`, "موردی ثبت نشده است.")}</section><section><h3>فایل‌های پرونده</h3>${dossierItems(data.files, (row) => `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.file_name)}</a> · ${esc(row.uploaded_by)}`, "فایلی ثبت نشده است.")}</section></div>`;
+    const stage = String(vehicle.lifecycle_stage || vehicle.status || "");
+    const stages = ["خرید","پذیرش","آماده‌سازی","فروش","تحویل"];
+    const activeStage = Math.max(0, stages.findIndex((item) => stage.includes(item)));
+    const intake = data.intake || {};
+    $("#vehicleDossierContent").innerHTML = `<header><div><h2>${esc(vehicle.name)} · ${esc(vehicle.plate || "بدون پلاک")}</h2><p>پرونده کامل عملیاتی و مالی · مشاهده مالی در حسابرسی ثبت می‌شود</p></div><button type="button" data-close-finance-dossier>×</button></header><div class="v20-dossier dossier-tabs-root"><div class="dossier-status-card"><div><b>${esc(vehicle.status)}</b><small>${esc(vehicle.current_location || "نامشخص")} · مسئول: ${esc(vehicle.current_responsible || "ثبت نشده")}</small></div>${badge(data.summary.nextAction || "بدون اقدام","orange")}</div><div class="dossier-progress">${stages.map((item,index)=>`<span class="${index<=activeStage?"done":""} ${index===activeStage?"current":""}"><i></i>${item}</span>`).join("")}</div><div class="v20-dossier__summary"><div><b>جمع دریافت</b><small>${toman(data.finance?.totals?.incomingRial)}</small></div><div><b>جمع پرداخت و هزینه</b><small>${toman(data.finance?.totals?.outgoingRial)}</small></div><div><b>وظایف باز</b><small>${Number(data.summary.openTaskCount).toLocaleString("fa-IR")} مورد</small></div><div><b>مدارک ناقص</b><small>${Number(data.summary.missingDocumentCount).toLocaleString("fa-IR")} مورد</small></div></div><nav class="dossier-tabbar">${[["overview","نمای کلی"],["intake","خرید و پذیرش"],["documents","استعلام و مدارک"],["movements","جابه‌جایی"],["work","دستورکارها"],["finance","قطعات و هزینه"],["files","فایل‌ها"],["history","تاریخچه"]].map(([id,label],index)=>`<button type="button" class="${index===0?"active":""}" data-dossier-tab="${id}">${label}</button>`).join("")}</nav><div class="dossier-panes"><section data-dossier-pane="overview"><h3>نمای کلی خودرو</h3><div class="dossier-facts"><span><b>مرحله</b>${esc(vehicle.lifecycle_stage || "نامشخص")}</span><span><b>اقدام بعدی</b>${esc(data.summary.nextAction || "بدون اقدام")}</span><span><b>مدل و رنگ</b>${esc(vehicle.model_year || "نامشخص")} · ${esc(vehicle.color || "نامشخص")}</span><span><b>آخرین گردش</b>${data.summary.latestMovement ? `${esc(data.summary.latestMovement.to_location)} · ${when(data.summary.latestMovement.created_at)}` : "ثبت نشده"}</span></div></section><section hidden data-dossier-pane="intake"><h3>خرید و پذیرش اولیه</h3>${data.intake ? `<div class="dossier-facts"><span><b>فروشنده</b>${esc(intake.seller_name || "ثبت نشده")}</span><span><b>تاریخ</b>${when(intake.purchase_date)}</span><span><b>بیمه</b>${when(intake.insurance_expires_at)}</span><span><b>یادداشت</b>${esc(intake.notes || "بدون توضیح")}</span></div>` : empty("فرم پذیرش اولیه‌ای ثبت نشده است.")}</section><section hidden data-dossier-pane="documents"><h3>اسناد، استعلام و بیمه</h3>${dossierItems([...(data.documents || []), ...(data.insurance || [])], (row) => `<b>${esc(row.document_type || row.policy_type)}</b> · ${esc(row.status)}${row.expires_at ? ` · انقضا ${when(row.expires_at)}` : ""}`, "مدرکی ثبت نشده است.")}</section><section hidden data-dossier-pane="movements"><h3>ورود، خروج و تحویل</h3>${dossierItems(data.movements, (row) => `${esc(row.from_location || "نامشخص")} ← ${esc(row.to_location)} · ${esc(row.handed_to || row.moved_by)} · ${when(row.created_at)}`, "گردشی ثبت نشده است.")}</section><section hidden data-dossier-pane="work"><h3>وظایف و دستورکارها</h3>${dossierItems([...(data.tasks || []), ...(data.workOrders || [])], (row) => `<b>${esc(row.title || row.service_type)}</b> · ${esc(row.assignee || row.contractor || "مسئول نامشخص")} · ${esc(row.status)}`, "موردی ثبت نشده است.")}</section><section hidden data-dossier-pane="finance"><h3>تراکنش‌ها، هزینه‌ها و پرداخت‌ها</h3><div class="dossier-money"><span>دریافت <b>${toman(data.finance?.totals?.incomingRial)}</b></span><span>پرداخت و هزینه <b>${toman(data.finance?.totals?.outgoingRial)}</b></span><span>خالص <b>${toman(data.finance?.totals?.netRial)}</b></span></div>${dossierItems(data.finance?.transactions, (row) => `<b>${esc(row.transaction_type)}</b> · ${toman(row.amount_rial)} · ${esc(row.counterparty || "طرف حساب نامشخص")} · ${when(row.occurred_at)} · ${esc(row.bank_status)}`, "تراکنشی برای این خودرو ثبت نشده است.")}</section><section hidden data-dossier-pane="files"><h3>فایل‌های پرونده</h3>${dossierItems(data.files, (row) => `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.file_name)}</a> · ${esc(row.uploaded_by)}`, "فایلی ثبت نشده است.")}</section><section hidden data-dossier-pane="history"><h3>تاریخچه حسابرسی</h3>${dossierItems(data.history, (row) => `<b>${esc(row.action)}</b> · ${esc(row.actor)} · ${when(row.created_at)}`, "رویدادی ثبت نشده است.")}</section></div></div>`;
+    window.ParsacarDossier?.activate($("#vehicleDossierContent .dossier-tabs-root"));
     $("[data-close-finance-dossier]").onclick = () => dialog.close();
   } catch (error) {
     $("#vehicleDossierContent").innerHTML = `<header><div><h2>پرونده آماده نشد</h2><p>${esc(error.message)}</p></div><button type="button" data-close-finance-dossier>×</button></header>`;
@@ -154,6 +190,7 @@ function render() {
   renderMetrics();
   renderTransactions();
   renderFiles();
+  renderInquiries();
   renderQuestions();
   renderControls();
   renderFinanceVehicles();
@@ -173,6 +210,9 @@ async function load() {
   $("#vehicleSelect").innerHTML = '<option value="">بدون خودرو / نامشخص</option>' + data.vehicles.map((vehicle) => `<option value="${esc(vehicle.id)}">${esc(vehicle.name)} · ${esc(vehicle.plate || vehicle.id)}</option>`).join("");
   $("#contacts").innerHTML = data.contacts.map((contact) => `<option value="${esc(contact.display_name)}">`).join("");
   $("#questionAssignee").innerHTML = '<option value="">ثبت‌کننده تراکنش (خودکار)</option>' + data.recorders.map((person) => `<option value="${esc(person.id)}">${esc(person.full_name)}</option>`).join("");
+  $("#inquiryRecipients").innerHTML = data.inquiryRespondents.map((person) => `<label><input type="checkbox" name="recipients" value="${esc(person.id)}" checked><span>${esc(person.fullName)}</span></label>`).join("");
+  $("#inquiryVehicle").innerHTML = '<option value="">بدون اتصال به خودرو</option>' + data.vehicles.map((vehicle) => `<option value="${esc(vehicle.id)}">${esc(vehicle.name)} · ${esc(vehicle.plate || vehicle.id)}</option>`).join("");
+  $("#inquiryTransaction").innerHTML = '<option value="">بدون اتصال به تراکنش</option>' + data.transactions.map((transaction) => `<option value="${transaction.id}">#${Number(transaction.id).toLocaleString("fa-IR")} · ${esc(transaction.transaction_type)} · ${toman(transaction.amount_rial)}</option>`).join("");
   render();
   $("#loading").hidden = true;
   $("#app").hidden = false;
@@ -202,6 +242,14 @@ function openQuestion(transactionId) {
   $("#questionContext").textContent = `تراکنش #${transaction.id} · ${transaction.transaction_type} · ثبت‌کننده: ${transaction.created_by}`;
   $("#questionError").hidden = true;
   $("#questionBackdrop").hidden = false;
+}
+
+function openInquiry() {
+  $("#inquiryForm").reset();
+  $("#inquiryError").hidden = true;
+  $("#inquiryRecipients").querySelectorAll('input[type="checkbox"]').forEach((input) => { input.checked = true; });
+  $("#inquiryBackdrop").hidden = false;
+  window.ParsacarDates?.syncAll();
 }
 
 function setField(form, name, value) {
@@ -305,6 +353,56 @@ $("#questionForm").addEventListener("submit", async (event) => {
   } finally { $("#questionForm button.save").disabled = false; }
 });
 
+$("#inquiryForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const payload = new FormData(form);
+  payload.delete("intent");
+  payload.set("status", event.submitter?.value === "draft" ? "پیش‌نویس" : "ارسال‌شده");
+  const rawAmount = latin(payload.get("amountToman"));
+  if (rawAmount && !/^\d+(?:\.\d+)?$/.test(rawAmount)) {
+    $("#inquiryError").textContent = "مبلغ احتمالی معتبر نیست";
+    $("#inquiryError").hidden = false;
+    return;
+  }
+  payload.set("amountToman", rawAmount);
+  const buttons = [...form.querySelectorAll('button[type="submit"]')];
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    await api("/api/finance/inquiries", { method:"POST", body:payload }, 90000);
+    $("#inquiryBackdrop").hidden = true;
+    toast(event.submitter?.value === "draft" ? "پیش‌نویس پرسش ذخیره شد." : "پرسش ثبت شد و برای پاسخ‌گو اعلان فرستاده شد.");
+    await load();
+    showTab("questions");
+  } catch (error) {
+    $("#inquiryError").textContent = error.message;
+    $("#inquiryError").hidden = false;
+  } finally { buttons.forEach((button) => { button.disabled = false; }); }
+});
+
+async function replyToInquiry(form) {
+  const inquiryId = form.dataset.inquiryReply;
+  const payload = new FormData(form);
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    await api(`/api/finance/inquiries/${encodeURIComponent(inquiryId)}/messages`, { method:"POST", body:payload }, 90000);
+    toast("پیام و مدارک در همان پرونده ثبت شد.");
+    await load();
+    showTab("questions");
+  } catch (error) { toast(error.message, true); }
+  finally { button.disabled = false; }
+}
+
+async function setInquiryStatus(inquiryId, status) {
+  try {
+    await api(`/api/finance/inquiries/${encodeURIComponent(inquiryId)}`, { method:"PATCH", body:JSON.stringify({ status }) });
+    toast(`وضعیت پرونده به «${status}» تغییر کرد.`);
+    await load();
+    showTab("questions");
+  } catch (error) { toast(error.message, true); }
+}
+
 async function patchTransaction(id) {
   const bankStatus = $(`[data-bank="${id}"]`)?.value;
   const reviewStatus = $(`[data-review="${id}"]`)?.value;
@@ -334,6 +432,14 @@ document.addEventListener("click", (event) => {
   if (ask) openQuestion(ask.dataset.ask);
   const details = event.target.closest("[data-details]");
   if (details) openDetails(details.dataset.details);
+  const status = event.target.closest("[data-inquiry-status]");
+  if (status) setInquiryStatus(status.dataset.inquiryId, status.dataset.inquiryStatus);
+});
+document.addEventListener("submit", (event) => {
+  const reply = event.target.closest("[data-inquiry-reply]");
+  if (!reply) return;
+  event.preventDefault();
+  replyToInquiry(reply);
 });
 document.addEventListener("change", (event) => {
   if (event.target.matches("[data-bank],[data-review]")) patchTransaction(event.target.dataset.bank || event.target.dataset.review);
@@ -342,13 +448,16 @@ $(".tabs").addEventListener("click", (event) => { const button = event.target.cl
 $("#financeVehicles").addEventListener("click", (event) => { const button = event.target.closest("[data-finance-dossier]"); if (button) showFinanceVehicleDossier(button.dataset.financeDossier); });
 $("#vehicleDossierDialog").addEventListener("click", (event) => { if (event.target === $("#vehicleDossierDialog")) $("#vehicleDossierDialog").close(); });
 $("#search").addEventListener("input", renderTransactions);
-$("#questionFilter").addEventListener("change", renderQuestions);
+$("#questionFilter").addEventListener("change", renderInquiries);
+$("#newInquiry").onclick = openInquiry;
 $("#close").onclick = $("#cancel").onclick = () => { $("#backdrop").hidden = true; };
 $("#questionClose").onclick = $("#questionCancel").onclick = () => { $("#questionBackdrop").hidden = true; };
 $("#detailsClose").onclick = $("#detailsCancel").onclick = () => { $("#detailsBackdrop").hidden = true; };
+$("#inquiryClose").onclick = $("#inquiryCancel").onclick = () => { $("#inquiryBackdrop").hidden = true; };
 $("#backdrop").onclick = (event) => { if (event.target === $("#backdrop")) $("#backdrop").hidden = true; };
 $("#questionBackdrop").onclick = (event) => { if (event.target === $("#questionBackdrop")) $("#questionBackdrop").hidden = true; };
 $("#detailsBackdrop").onclick = (event) => { if (event.target === $("#detailsBackdrop")) $("#detailsBackdrop").hidden = true; };
+$("#inquiryBackdrop").onclick = (event) => { if (event.target === $("#inquiryBackdrop")) $("#inquiryBackdrop").hidden = true; };
 $("#form [name='amount']").oninput = $("#form [name='amountUnit']").onchange = () => {
   const raw = latin($("#form [name='amount']").value);
   if (!raw || Number.isNaN(Number(raw))) { $("#amountPreview").textContent = "مبلغ نامشخص مجاز است"; return; }

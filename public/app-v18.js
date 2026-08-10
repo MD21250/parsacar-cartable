@@ -243,7 +243,26 @@ function installJalaliInputs(root = document) {
 window.ParsacarDates = {
   gregorianToJalali,
   jalaliToGregorian,
+  format(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? String(value) : new Intl.DateTimeFormat("fa-IR-u-ca-persian", { year:"numeric", month:"2-digit", day:"2-digit", timeZone:"Asia/Tehran" }).format(date);
+  },
   syncAll() { document.querySelectorAll('input[data-jalali-enhanced="true"]').forEach((input) => input._syncJalali?.()); },
+};
+
+window.ParsacarDossier = {
+  activate(root) {
+    if (!root || root.dataset.dossierReady) return;
+    root.dataset.dossierReady = "true";
+    root.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-dossier-tab]");
+      if (!button) return;
+      const name = button.dataset.dossierTab;
+      root.querySelectorAll("[data-dossier-tab]").forEach((item) => item.classList.toggle("active", item === button));
+      root.querySelectorAll("[data-dossier-pane]").forEach((pane) => { pane.hidden = pane.dataset.dossierPane !== name; });
+    });
+  },
 };
 
 const icons = {

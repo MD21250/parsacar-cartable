@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#f45a1f">
   <meta name="description" content="دفتر کنترل مالی، اسناد و خروجی سپیدار پارساکار">
   <title>مرکز مالی | پارساکار</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/workspace-v18.css">
   <link rel="stylesheet" href="/app-v18.css">
   <link rel="manifest" href="/manifest-v18.webmanifest">
@@ -37,7 +38,7 @@
         <button id="newTransaction" class="primary" data-open="transaction"><span>＋</span><b>ثبت تراکنش</b></button>
         <button data-show-tab="review"><span>⌕</span><b>صف تطبیق بانک</b></button>
         <button data-show-tab="files"><span>▱</span><b>اسناد مالی</b></button>
-        <button data-show-tab="questions"><span>؟</span><b>پرسش و پاسخ</b></button>
+        <button data-show-tab="questions"><span>؟</span><b>پرسش‌ها و ابهامات</b></button>
         <button id="sepidarExport"><span>⇩</span><b>خروجی کنترل سپیدار</b></button>
       </section>
 
@@ -49,7 +50,7 @@
         <button data-tab="vehicles">پرونده مالی خودروها</button>
         <button data-tab="review">تطبیق بانکی</button>
         <button data-tab="files">اسناد مالی</button>
-        <button data-tab="questions">پرسش از ثبت‌کننده</button>
+        <button data-tab="questions">پرسش‌ها و ابهامات</button>
         <button data-tab="sepidar">کنترل سپیدار</button>
       </nav>
 
@@ -80,7 +81,12 @@
       </section>
 
       <section id="pane-questions" class="pane">
-        <article class="panel"><div class="head"><div><h2>پرسش از ثبت‌کننده</h2><p>زهرا می‌تواند ابهام هر تراکنش را به شخصی که آن را ثبت کرده یا یک پاسخ‌گوی مشخص ارجاع دهد.</p></div><select id="questionFilter"><option value="">همه پرسش‌ها</option><option value="باز">باز</option><option value="پاسخ‌داده‌شده">پاسخ‌داده‌شده</option></select></div><div id="questionList" class="list"></div></article>
+        <article class="panel inquiry-hub">
+          <div class="head"><div><h2>پرسش‌ها و ابهامات مالی</h2><p>موضوعات قدیمی یا نامعلوم را حتی بدون خودرو و تراکنش ثبت کنید؛ این پرونده‌ها وارد دفتر حسابداری نمی‌شوند.</p></div><div class="head-actions"><select id="questionFilter"><option value="">همه وضعیت‌ها</option><option value="پیش‌نویس">پیش‌نویس</option><option value="ارسال‌شده">ارسال‌شده</option><option value="در انتظار پاسخ">در انتظار پاسخ</option><option value="نیازمند مدرک">نیازمند مدرک</option><option value="پاسخ‌داده‌شده">پاسخ‌داده‌شده</option><option value="مختومه">مختومه</option></select><button id="newInquiry" class="primary" type="button">＋ ثبت پرسش مستقل</button></div></div>
+          <div class="inquiry-guard"><b>فضای امن برای اطلاعات ناقص</b><span>ثبت سؤال در این بخش هیچ خودرو، تراکنش یا سند حسابداری ایجاد یا ویرایش نمی‌کند.</span></div>
+          <div id="inquiryList" class="inquiry-list"></div>
+        </article>
+        <article class="panel legacy-questions"><div class="head"><div><h2>پرسش‌های متصل به تراکنش</h2><p>پرسش‌های قدیمی که مستقیماً از یک ردیف دفتر تراکنش ایجاد شده‌اند.</p></div></div><div id="questionList" class="list"></div></article>
       </section>
 
       <section id="pane-sepidar" class="pane">
@@ -132,6 +138,29 @@
       <label><span>پرسش دقیق *</span><textarea name="question" required placeholder="مثلاً این پرداخت مربوط به کدام خدمت و کدام دوره تسویه است؟"></textarea></label>
       <div id="questionError" class="formError" hidden></div>
       <footer><button type="button" id="questionCancel">انصراف</button><button class="save">ارسال پرسش و اعلان</button></footer>
+    </form>
+  </div>
+
+  <div id="inquiryBackdrop" class="backdrop" hidden>
+    <form id="inquiryForm" class="modal inquiry-modal">
+      <header><div><h2>ثبت پرسش یا ابهام مالی</h2><p>اگر اطلاعات کامل نیست، فقط چیزهایی را که مطمئن هستید بنویسید.</p></div><button type="button" class="close" id="inquiryClose">×</button></header>
+      <div class="fields">
+        <label class="wide"><span>عنوان کوتاه و مشخص *</span><input name="subject" required maxlength="220" placeholder="مثلاً وضعیت پرداخت تعمیر خودروی قدیمی نامشخص است"></label>
+        <label><span>نوع موضوع</span><select name="category"><option>خودرو</option><option>تراکنش</option><option>سند و مدرک</option><option>فاکتور و هزینه</option><option>بانک و تطبیق</option><option>اطلاعات قدیمی</option><option>سایر</option></select></label>
+        <label><span>اولویت</span><select name="priority"><option>عادی</option><option>مهم</option><option>فوری</option></select></label>
+        <fieldset class="wide inquiry-recipients"><legend>پاسخ‌گو *</legend><div id="inquiryRecipients"></div><small>می‌توانید پرسش را هم‌زمان برای هر دو مدیر ارسال کنید.</small></fieldset>
+        <label><span>خودروی موجود (اختیاری)</span><select name="vehicleId" id="inquiryVehicle"><option value="">بدون اتصال به خودرو</option></select></label>
+        <label><span>مشخصات دستی خودرو</span><input name="vehicleHint" placeholder="پلاک، مدل، رنگ یا هر نشانه‌ای که می‌دانید"></label>
+        <label><span>تراکنش موجود (اختیاری)</span><select name="transactionId" id="inquiryTransaction"><option value="">بدون اتصال به تراکنش</option></select></label>
+        <label><span>نشانه تراکنش یا سند</span><input name="transactionHint" placeholder="شماره پیگیری، شرح دفتر، بانک یا شماره سند"></label>
+        <label><span>طرف حساب احتمالی</span><input name="counterparty" list="contacts" placeholder="اگر مشخص است"></label>
+        <label><span>مبلغ احتمالی به تومان</span><input name="amountToman" inputmode="decimal" placeholder="اگر معلوم نیست خالی بگذارید"></label>
+        <label><span>تاریخ احتمالی</span><input name="occurredOn" type="date"></label>
+        <label class="wide"><span>شرح پرسش *</span><textarea name="body" maxlength="4000" placeholder="چه چیزی نامعلوم است، چه اطلاعاتی دارید و دقیقاً چه پاسخی لازم دارید؟"></textarea></label>
+        <label class="wide uploadField"><span>مدرک یا سند</span><input name="files" type="file" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx"><small>عکس، PDF، Word یا Excel؛ حداکثر ۱۵ مگابایت برای هر فایل.</small></label>
+      </div>
+      <div id="inquiryError" class="formError" hidden></div>
+      <footer><button type="button" id="inquiryCancel">انصراف</button><button type="submit" name="intent" value="draft">ذخیره پیش‌نویس</button><button type="submit" name="intent" value="send" class="save">ارسال پرسش و اعلان</button></footer>
     </form>
   </div>
 

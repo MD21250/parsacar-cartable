@@ -375,7 +375,7 @@ async function handleVehicleDossier(request, env, profile) {
   if (!match || request.method !== "GET") return null;
   const vehicleId = decodeURIComponent(match[1]);
   if (!await canAccessVehicle(env, profile, vehicleId)) return jsonError("پرونده خودرو پیدا نشد یا دسترسی مجاز نیست", 404);
-  const [vehicle, tasks, workOrders, movements, documents, insurance, intake, files, finance] = await Promise.all([
+  const [vehicle, tasks, workOrders, movements, documents, insurance, intake, files, finance, history] = await Promise.all([
     env.DB.prepare("SELECT id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at,sold,created_at,updated_at FROM vehicles WHERE id=?").bind(vehicleId).first(),
     env.DB.prepare("SELECT id,title,description,assignee,collaborator,due_at,priority,status,created_at,updated_at FROM tasks WHERE vehicle_id=? ORDER BY CASE WHEN status NOT IN ('تأییدشده','لغوشده') THEN 0 ELSE 1 END,updated_at DESC LIMIT 100").bind(vehicleId).all(),
     env.DB.prepare("SELECT id,contractor,service_type,description,assigned_by,delivered_by,due_at,status,quality_status,notes,created_at,updated_at FROM work_orders WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 100").bind(vehicleId).all(),
@@ -389,6 +389,7 @@ async function handleVehicleDossier(request, env, profile) {
     profile.canFinance
       ? env.DB.prepare("SELECT id,transaction_type,amount_rial,counterparty,occurred_at,tracking_ref,bank_status,review_status,description,created_by,created_at FROM finance_transactions WHERE vehicle_id=? ORDER BY occurred_at DESC,id DESC LIMIT 150").bind(vehicleId).all()
       : Promise.resolve({ results: [] }),
+    env.DB.prepare("SELECT actor,action,created_at FROM audit_logs WHERE entity_type='vehicle' AND entity_id=? ORDER BY created_at DESC LIMIT 100").bind(vehicleId).all(),
   ]);
   if (!vehicle) return jsonError("پرونده خودرو پیدا نشد", 404);
   const openTasks = tasks.results.filter((row) => !["تأییدشده", "لغوشده"].includes(String(row.status)));
@@ -422,6 +423,7 @@ async function handleVehicleDossier(request, env, profile) {
     intake: sanitizeVehicleIntake(intake, profile.canFinance),
     files: files.results.map((row) => ({ ...row, url:`/api/files/${encodeURIComponent(String(row.id))}` })),
     finance: profile.canFinance ? { totals:financialTotals, transactions:finance.results } : null,
+    history: history.results,
   }, { headers: { "cache-control":"private, no-store" } });
 }
 
@@ -622,6 +624,7 @@ async function handleStructuredForms(request, env, ctx, profile) {
     const [forms, vehicles] = await Promise.all([formQuery.all(), vehicleQuery.all()]);
     const createTypes = new Set(allowedFormTypes(profile, "create"));
     const catalog = viewTypes.map((type) => ({ type, ...FORM_DEFINITIONS[type], canCreate: createTypes.has(type) }));
+    const visibleInquiryIds = new Set(inquiries.results.map((row) => String(row.id)));
     return Response.json({
       profile: { id: profile.id, fullName: profile.fullName, role: profile.isManager ? "مدیریت" : profile.id === "zahra" ? "کنترل مالی" : profile.id === "alireza" ? "فروش و عملیات" : "کارمند مجموعه" },
       catalog,
@@ -709,6 +712,55 @@ async function handleStructuredForms(request, env, ctx, profile) {
   return null;
 }
 
+const FINANCE_INQUIRY_RECIPIENTS = new Set(["pejman", "mobin"]);
+const FINANCE_INQUIRY_STATUSES = new Set(["پیش‌نویس", "ارسال‌شده", "در انتظار پاسخ", "نیازمند مدرک", "پاسخ‌داده‌شده", "مختومه"]);
+const FINANCE_INQUIRY_PRIORITIES = new Set(["عادی", "مهم", "فوری"]);
+const FINANCE_INQUIRY_FILE_TYPES = new Set([
+  "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "application/pdf",
+  "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+]);
+
+async function financeInquiryAccessRow(env, profile, inquiryId) {
+  if (!profile.canFinance) return null;
+  return env.DB.prepare(`SELECT i.* FROM finance_inquiries i WHERE i.id=? AND (
+    ?=1 OR i.asked_by=? OR EXISTS (
+      SELECT 1 FROM finance_inquiry_recipients r WHERE r.inquiry_id=i.id AND r.user_id=?
+    )
+  )`).bind(inquiryId, profile.isManager ? 1 : 0, profile.id, profile.id).first();
+}
+
+function validateFinanceInquiryFiles(files) {
+  if (files.length > 8) return "حداکثر ۸ فایل در هر ارسال مجاز است";
+  let total = 0;
+  for (const file of files) {
+    if (!(file instanceof File) || !file.size) continue;
+    const contentType = String(file.type || "").toLowerCase();
+    if (!FINANCE_INQUIRY_FILE_TYPES.has(contentType)) return "فقط عکس، PDF، Word یا Excel مجاز است";
+    if (file.size > 15 * 1024 * 1024) return "حداکثر حجم هر فایل ۱۵ مگابایت است";
+    total += file.size;
+  }
+  return total > 45 * 1024 * 1024 ? "حجم مجموع فایل‌ها نباید بیشتر از ۴۵ مگابایت باشد" : null;
+}
+
+async function saveFinanceInquiryFiles(env, profile, inquiryId, files) {
+  const saved = [];
+  for (const file of files) {
+    if (!(file instanceof File) || !file.size) continue;
+    const id = crypto.randomUUID();
+    const safeName = (file.name || "document").replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 120) || "document";
+    const objectKey = `finance-inquiries/${inquiryId}/${id}-${safeName}`;
+    await env.BUCKET.put(objectKey, file.stream(), {
+      httpMetadata: { contentType:String(file.type) },
+      customMetadata: { uploadedBy:profile.id, inquiryId },
+    });
+    await env.DB.prepare("INSERT INTO attachments (id,entity_type,entity_id,vehicle_id,object_key,file_name,content_type,size_bytes,uploaded_by) VALUES (?,'finance_inquiry',?,NULL,?,?,?,?,?)")
+      .bind(id, inquiryId, objectKey, file.name || safeName, String(file.type), file.size, profile.fullName).run();
+    saved.push({ id, fileName:file.name || safeName, contentType:String(file.type), sizeBytes:file.size });
+  }
+  return saved;
+}
+
 async function handleFinance(request, env, ctx, profile) {
   const url = new URL(request.url);
   if (url.pathname === "/api/finance/transactions" && request.method === "POST") {
@@ -720,14 +772,22 @@ async function handleFinance(request, env, ctx, profile) {
   }
   if (url.pathname === "/api/finance/bootstrap" && request.method === "GET") {
     if (!profile.canFinance) return jsonError("دسترسی مالی ندارید", 403);
-    const [transactions, vehicles, contacts, attachments, questions, recorders] = await Promise.all([
+    const inquiryScope = profile.isManager
+      ? env.DB.prepare("SELECT i.*,p.full_name AS asker_name,v.name AS vehicle_name,v.plate FROM finance_inquiries i LEFT JOIN people p ON p.id=i.asked_by LEFT JOIN vehicles v ON v.id=i.vehicle_id ORDER BY CASE WHEN i.status='پیش‌نویس' THEN 1 WHEN i.status='مختومه' THEN 2 ELSE 0 END,i.updated_at DESC LIMIT 500").all()
+      : env.DB.prepare("SELECT DISTINCT i.*,p.full_name AS asker_name,v.name AS vehicle_name,v.plate FROM finance_inquiries i LEFT JOIN people p ON p.id=i.asked_by LEFT JOIN vehicles v ON v.id=i.vehicle_id LEFT JOIN finance_inquiry_recipients r ON r.inquiry_id=i.id WHERE i.asked_by=? OR r.user_id=? ORDER BY CASE WHEN i.status='پیش‌نویس' THEN 1 WHEN i.status='مختومه' THEN 2 ELSE 0 END,i.updated_at DESC LIMIT 500").bind(profile.id, profile.id).all();
+    const [transactions, vehicles, contacts, attachments, questions, recorders, inquiries, inquiryRecipients, inquiryMessages, inquiryAttachments] = await Promise.all([
       env.DB.prepare("SELECT f.*,v.name AS vehicle_name,v.plate,d.economic_purpose,d.service_category,d.settlement_period,d.payment_method,d.document_status,d.supplier_message_ref,d.sepidar_account_code,d.sepidar_party_code,d.raw_description FROM finance_transactions f LEFT JOIN vehicles v ON v.id=f.vehicle_id LEFT JOIN finance_transaction_details d ON d.transaction_id=f.id ORDER BY f.occurred_at DESC,f.id DESC LIMIT 1000").all(),
       env.DB.prepare("SELECT id,name,plate,model_year,color,lifecycle_stage,status,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at,sold,updated_at FROM vehicles ORDER BY sold ASC,updated_at DESC").all(),
       env.DB.prepare("SELECT id,display_name,entity_group,mobile FROM contact_entities WHERE active=1 ORDER BY display_name LIMIT 800").all(),
       env.DB.prepare("SELECT id,entity_id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE entity_type='finance_transaction' ORDER BY created_at DESC LIMIT 2000").all(),
       env.DB.prepare("SELECT q.*,t.transaction_type,t.amount_rial,t.vehicle_id,t.counterparty,t.occurred_at,t.description AS transaction_description,pa.full_name AS asker_name,pt.full_name AS assignee_name,pans.full_name AS answerer_name FROM finance_questions q JOIN finance_transactions t ON t.id=q.transaction_id LEFT JOIN people pa ON pa.id=q.asked_by LEFT JOIN people pt ON pt.id=q.assigned_to LEFT JOIN people pans ON pans.id=q.answered_by ORDER BY q.created_at DESC LIMIT 1000").all(),
       env.DB.prepare("SELECT DISTINCT p.id,p.full_name FROM people p JOIN finance_transactions f ON f.created_by=p.full_name WHERE p.active=1 ORDER BY p.full_name").all(),
+      inquiryScope,
+      env.DB.prepare("SELECT r.inquiry_id,r.user_id,p.full_name FROM finance_inquiry_recipients r JOIN people p ON p.id=r.user_id ORDER BY r.created_at").all(),
+      env.DB.prepare("SELECT m.id,m.inquiry_id,m.author_id,m.body,m.created_at,p.full_name AS author_name FROM finance_inquiry_messages m JOIN people p ON p.id=m.author_id ORDER BY m.created_at").all(),
+      env.DB.prepare("SELECT id,entity_id AS inquiry_id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE entity_type='finance_inquiry' ORDER BY created_at").all(),
     ]);
+    const visibleInquiryIds = new Set(inquiries.results.map((row) => String(row.id)));
     return Response.json({
       profile: { id: profile.id, fullName: profile.fullName, role: profile.id === "zahra" ? "کنترل و گزارش مالی" : "مدیریت" },
       transactions: transactions.results,
@@ -736,6 +796,11 @@ async function handleFinance(request, env, ctx, profile) {
       attachments: attachments.results,
       questions: questions.results,
       recorders: recorders.results,
+      inquiries: inquiries.results,
+      inquiryRecipients: inquiryRecipients.results.filter((row) => visibleInquiryIds.has(String(row.inquiry_id))),
+      inquiryMessages: inquiryMessages.results.filter((row) => visibleInquiryIds.has(String(row.inquiry_id))),
+      inquiryAttachments: inquiryAttachments.results.filter((row) => visibleInquiryIds.has(String(row.inquiry_id))),
+      inquiryRespondents: [...FINANCE_INQUIRY_RECIPIENTS].map((id) => ({ id, fullName:FULL_NAMES[id] })),
       controls: {
         rialOnly: true,
         bankIsAuthority: true,
@@ -779,6 +844,108 @@ async function handleFinance(request, env, ctx, profile) {
       env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?)").bind(profile.fullName, "تکمیل جزئیات کنترلی تراکنش مالی", "finance_transaction", String(transactionId), before ? JSON.stringify(before) : null, JSON.stringify(details)),
     ]);
     return Response.json({ ok: true, transactionId, details });
+  }
+
+  if (url.pathname === "/api/finance/inquiries" && request.method === "POST") {
+    if (!profile.canFinance) return jsonError("ثبت ابهام مالی فقط برای نقش مالی یا مدیر مجاز است", 403);
+    if (Number(request.headers.get("content-length") || 0) > 50 * 1024 * 1024) return jsonError("حجم درخواست بیش از حد مجاز است", 413);
+    const form = await request.formData();
+    const subject = cleanText(form.get("subject"), 220);
+    const body = cleanText(form.get("body"), 4000);
+    const category = cleanText(form.get("category"), 80) || "سایر";
+    const priority = cleanText(form.get("priority"), 30) || "عادی";
+    const requestedStatus = cleanText(form.get("status"), 30) === "پیش‌نویس" ? "پیش‌نویس" : "ارسال‌شده";
+    const recipientIds = [...new Set(form.getAll("recipients").map((value) => cleanText(value, 60)).filter((id) => FINANCE_INQUIRY_RECIPIENTS.has(id)))];
+    const vehicleId = cleanText(form.get("vehicleId"), 40) || null;
+    const transactionRaw = cleanText(form.get("transactionId"), 30);
+    const transactionId = transactionRaw ? Number(transactionRaw) : null;
+    const files = form.getAll("files").filter((file) => file instanceof File && file.size);
+    const fileError = validateFinanceInquiryFiles(files);
+    if (!subject) return jsonError("عنوان پرسش الزامی است", 400);
+    if (requestedStatus !== "پیش‌نویس" && !body) return jsonError("برای ارسال، شرح پرسش الزامی است", 400);
+    if (requestedStatus !== "پیش‌نویس" && !recipientIds.length) return jsonError("حداقل یک پاسخ‌گو انتخاب کنید", 400);
+    if (!FINANCE_INQUIRY_PRIORITIES.has(priority)) return jsonError("اولویت نامعتبر است", 400);
+    if (transactionRaw && (!Number.isInteger(transactionId) || transactionId <= 0)) return jsonError("شناسه تراکنش نامعتبر است", 400);
+    if (fileError) return jsonError(fileError, 400);
+    if (vehicleId && !await env.DB.prepare("SELECT id FROM vehicles WHERE id=?").bind(vehicleId).first()) return jsonError("خودروی انتخاب‌شده پیدا نشد", 404);
+    if (transactionId && !await env.DB.prepare("SELECT id FROM finance_transactions WHERE id=?").bind(transactionId).first()) return jsonError("تراکنش انتخاب‌شده پیدا نشد", 404);
+    const id = crypto.randomUUID();
+    const messageId = body ? crypto.randomUUID() : null;
+    const amountToman = numberOrNull(form.get("amountToman"));
+    const statements = [
+      env.DB.prepare("INSERT INTO finance_inquiries (id,asked_by,subject,category,vehicle_id,vehicle_hint,transaction_id,transaction_hint,counterparty,amount_rial,occurred_on,status,priority) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(id, profile.id, subject, category, vehicleId, cleanText(form.get("vehicleHint"), 300) || null, transactionId, cleanText(form.get("transactionHint"), 600) || null, cleanText(form.get("counterparty"), 240) || null, amountToman == null ? null : Math.round(amountToman * 10), cleanText(form.get("occurredOn"), 30) || null, requestedStatus, priority),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)")
+        .bind(profile.fullName, requestedStatus === "پیش‌نویس" ? "ذخیره پیش‌نویس ابهام مالی" : "ثبت و ارجاع ابهام مالی", "finance_inquiry", id, JSON.stringify({ subject, category, vehicleId, transactionId, recipients:recipientIds, status:requestedStatus, fileCount:files.length })),
+    ];
+    if (messageId) statements.push(env.DB.prepare("INSERT INTO finance_inquiry_messages (id,inquiry_id,author_id,body) VALUES (?,?,?,?)").bind(messageId, id, profile.id, body));
+    for (const recipientId of recipientIds) statements.push(env.DB.prepare("INSERT INTO finance_inquiry_recipients (inquiry_id,user_id) VALUES (?,?)").bind(id, recipientId));
+    await env.DB.batch(statements);
+    const savedFiles = await saveFinanceInquiryFiles(env, profile, id, files);
+    if (requestedStatus !== "پیش‌نویس") {
+      for (const recipientId of recipientIds) {
+        await createNotification(env, ctx, recipientId, profile.id, "ابهام مالی جدید", subject, body || "مدرک تازه برای بررسی ثبت شد", "/finance-v18#questions", "finance_inquiry", id, priority === "فوری" ? "high" : "normal");
+      }
+    }
+    return Response.json({ inquiry:{ id, status:requestedStatus, subject }, attachments:savedFiles }, { status:201 });
+  }
+
+  const inquiryMessageMatch = url.pathname.match(/^\/api\/finance\/inquiries\/([^/]+)\/messages$/);
+  if (inquiryMessageMatch && request.method === "POST") {
+    const inquiryId = decodeURIComponent(inquiryMessageMatch[1]);
+    const inquiry = await financeInquiryAccessRow(env, profile, inquiryId);
+    if (!inquiry) return jsonError("پرونده پرسش پیدا نشد یا دسترسی مجاز نیست", 404);
+    if (Number(request.headers.get("content-length") || 0) > 50 * 1024 * 1024) return jsonError("حجم درخواست بیش از حد مجاز است", 413);
+    const form = await request.formData();
+    const files = form.getAll("files").filter((file) => file instanceof File && file.size);
+    const fileError = validateFinanceInquiryFiles(files);
+    if (fileError) return jsonError(fileError, 400);
+    const body = cleanText(form.get("body"), 4000) || (files.length ? "مدرک جدید برای این پرسش بارگذاری شد." : "");
+    if (!body) return jsonError("متن پاسخ یا حداقل یک مدرک الزامی است", 400);
+    const messageId = crypto.randomUUID();
+    const nextStatus = profile.id === String(inquiry.asked_by) ? "در انتظار پاسخ" : "پاسخ‌داده‌شده";
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO finance_inquiry_messages (id,inquiry_id,author_id,body) VALUES (?,?,?,?)").bind(messageId, inquiryId, profile.id, body),
+      env.DB.prepare("UPDATE finance_inquiries SET status=?,closed_at=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(nextStatus, inquiryId),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "افزودن پیام به ابهام مالی", "finance_inquiry", inquiryId, JSON.stringify({ messageId, status:nextStatus, fileCount:files.length })),
+    ]);
+    const savedFiles = await saveFinanceInquiryFiles(env, profile, inquiryId, files);
+    const recipientRows = await env.DB.prepare("SELECT user_id FROM finance_inquiry_recipients WHERE inquiry_id=?").bind(inquiryId).all();
+    const targets = profile.id === String(inquiry.asked_by) ? recipientRows.results.map((row) => String(row.user_id)) : [String(inquiry.asked_by)];
+    for (const target of [...new Set(targets)].filter((id) => id && id !== profile.id)) {
+      await createNotification(env, ctx, target, profile.id, "پاسخ در پرونده ابهام مالی", String(inquiry.subject), body, "/finance-v18#questions", "finance_inquiry", inquiryId, "high");
+    }
+    return Response.json({ message:{ id:messageId, body, status:nextStatus }, attachments:savedFiles }, { status:201 });
+  }
+
+  const inquiryMatch = url.pathname.match(/^\/api\/finance\/inquiries\/([^/]+)$/);
+  if (inquiryMatch && request.method === "PATCH") {
+    const inquiryId = decodeURIComponent(inquiryMatch[1]);
+    const inquiry = await financeInquiryAccessRow(env, profile, inquiryId);
+    if (!inquiry) return jsonError("پرونده پرسش پیدا نشد یا دسترسی مجاز نیست", 404);
+    const payload = await request.json().catch(() => ({}));
+    const status = cleanText(payload.status, 40);
+    if (!FINANCE_INQUIRY_STATUSES.has(status) || status === "پیش‌نویس") return jsonError("وضعیت درخواستی نامعتبر است", 400);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE finance_inquiries SET status=?,closed_at=CASE WHEN ?='مختومه' THEN CURRENT_TIMESTAMP ELSE NULL END,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(status, status, inquiryId),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?)").bind(profile.fullName, "تغییر وضعیت ابهام مالی", "finance_inquiry", inquiryId, JSON.stringify({ status:inquiry.status }), JSON.stringify({ status })),
+    ]);
+    return Response.json({ ok:true, status });
+  }
+
+  if (url.pathname.startsWith("/api/finance/inquiry-files/") && request.method === "GET") {
+    const attachmentId = decodeURIComponent(url.pathname.slice("/api/finance/inquiry-files/".length));
+    const meta = await env.DB.prepare("SELECT a.object_key,a.file_name,a.content_type,a.entity_id FROM attachments a WHERE a.id=? AND a.entity_type='finance_inquiry'").bind(attachmentId).first();
+    if (!meta || !await financeInquiryAccessRow(env, profile, String(meta.entity_id))) return jsonError("فایل پیدا نشد یا دسترسی مجاز نیست", 404);
+    const object = await env.BUCKET.get(String(meta.object_key));
+    if (!object) return new Response("فایل پیدا نشد", { status:404 });
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    headers.set("content-type", String(meta.content_type));
+    headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(String(meta.file_name))}`);
+    headers.set("cache-control", "private, no-store");
+    headers.set("x-content-type-options", "nosniff");
+    return new Response(object.body, { headers });
   }
 
   if (url.pathname === "/api/finance/questions" && request.method === "POST") {
