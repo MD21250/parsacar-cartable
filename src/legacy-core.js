@@ -1378,11 +1378,13 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 		if (!canUseOperations(profile) && !EMPLOYEE_IDS.has(profile.id)) return forbidden("دستیار عملیاتی برای این نقش فعال نیست");
 		const message = cleanText((await request.json()).message, 1200);
 		if (!message) return Response.json({ error: "سؤال را بنویسید" }, { status: 400 });
-		const [vehicleRows, taskRows, workOrderRows, inventoryRows, historyRows] = await Promise.all([
+		const [vehicleRows, taskRows, workOrderRows, inventoryRows, financeRows, profitRows, historyRows] = await Promise.all([
 			profile.canViewAllVehicles ? env.DB.prepare("SELECT id,name,plate,status,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at FROM vehicles WHERE sold=0 ORDER BY updated_at DESC LIMIT 25").all() : env.DB.prepare("SELECT id,name,plate,status,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at FROM vehicles WHERE current_responsible=? AND sold=0 ORDER BY updated_at DESC LIMIT 15").bind(profile.fullName).all(),
 			profile.canViewAllTasks ? env.DB.prepare("SELECT id,title,vehicle_id,assignee,collaborator,due_at,priority,status FROM tasks WHERE status NOT IN ('تأییدشده','لغوشده') ORDER BY id DESC LIMIT 25").all() : env.DB.prepare("SELECT id,title,vehicle_id,assignee,collaborator,due_at,priority,status FROM tasks WHERE status NOT IN ('تأییدشده','لغوشده') AND (assignee=? OR collaborator=?) ORDER BY id DESC LIMIT 25").bind(profile.fullName,profile.fullName).all(),
 			profile.canViewAllVehicles ? env.DB.prepare("SELECT id,vehicle_id,contractor,service_type,description,due_at,status FROM work_orders WHERE status NOT IN ('تکمیل‌شده','لغوشده') ORDER BY created_at DESC LIMIT 20").all() : env.DB.prepare("SELECT id,vehicle_id,contractor,service_type,description,due_at,status FROM work_orders WHERE contractor=? OR delivered_by=? ORDER BY created_at DESC LIMIT 15").bind(profile.fullName, profile.fullName).all(),
 			canUseOperations(profile) ? env.DB.prepare("SELECT id,name,unit,quantity,minimum_quantity FROM inventory_items WHERE quantity<=minimum_quantity ORDER BY quantity LIMIT 12").all() : Promise.resolve({ results: [] }),
+			profile.canViewFinancial ? env.DB.prepare("SELECT id,transaction_type,amount_rial,vehicle_id,counterparty,source_account,destination_account,occurred_at,tracking_ref,bank_status,review_status FROM finance_transactions WHERE bank_status='قطعی طبق بانک' AND review_status='تأییدشده' ORDER BY occurred_at DESC,id DESC LIMIT 40").all() : Promise.resolve({ results: [] }),
+			profile.canViewFinancial ? env.DB.prepare("SELECT vehicle_id,vehicle_name,plate,purchase_price_rial,sale_base_rial,direct_cost_rial,provisional_profit_rial FROM vehicle_profit_summary_v19 ORDER BY vehicle_id LIMIT 40").all() : Promise.resolve({ results: [] }),
 			env.DB.prepare("SELECT role,content FROM ai_messages WHERE person_id=? ORDER BY id DESC LIMIT 8").bind(profile.id).all()
 		]);
 		const context = {
@@ -1395,9 +1397,11 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 			vehicles: vehicleRows.results,
 			tasks: taskRows.results,
 			workOrders: workOrderRows.results,
-			lowStock: inventoryRows.results
+			lowStock: inventoryRows.results,
+			confirmedBankTransactions: financeRows.results,
+			provisionalVehicleProfit: profitRows.results
 		};
-		const system = `شما دستیار داخلی پارساکار هستید. فقط به فارسی، کوتاه، اجرایی و دقیق پاسخ دهید. پاسخ فقط بر اساس زمینه JSON باشد؛ اگر داده کافی نیست صریح بگویید ثبت نشده است و هیچ مبلغ، وضعیت یا تاریخ را حدس نزنید. سطح دسترسی کاربر ${profile.accessLevel} است. ${profile.canViewFinancial ? "نمایش اطلاعات مالی مجاز است، ولی در این زمینه مالی ارائه نشده مگر صریحاً وجود داشته باشد." : "افشای هر مبلغ خرید، فروش، هزینه یا اطلاعات مالی ممنوع است."} هیچ تغییری در سامانه انجام ندهید؛ فقط راهنمایی کنید و برای ثبت نهایی از کاربر بخواهید فرم مربوط را باز کند. زمینه: ${JSON.stringify(context)}`;
+		const system = `شما دستیار داخلی پارساکار هستید. فقط به فارسی، کوتاه، اجرایی و دقیق پاسخ دهید. پاسخ فقط بر اساس زمینه JSON باشد؛ اگر داده کافی نیست صریح بگویید ثبت نشده است و هیچ مبلغ، وضعیت یا تاریخ را حدس نزنید. در هر پاسخ نام بخش منبع را ذکر کنید؛ مانند پرونده خودرو، وظایف، دستورکار، موجودی، تراکنش قطعی بانک یا سود موقت. سود خودرو موقت است و فقط از قیمت خرید، مبنای فروش و هزینه مستقیم ثبت‌شده محاسبه شده؛ آن را با مانده بانک یکی ندانید. سطح دسترسی کاربر ${profile.accessLevel} است. ${profile.canViewFinancial ? "نمایش مالی فقط از confirmedBankTransactions و provisionalVehicleProfit مجاز است؛ ردیف نامطمئن را قطعی معرفی نکنید." : "افشای هر مبلغ خرید، فروش، هزینه یا اطلاعات مالی ممنوع است."} هیچ تغییری در سامانه انجام ندهید؛ فقط راهنمایی کنید و برای ثبت نهایی از کاربر بخواهید فرم مربوط را باز کند. زمینه: ${JSON.stringify(context)}`;
 		const previous = historyRows.results.reverse().map((row) => ({
 			role: String(row.role),
 			content: String(row.content)
@@ -1431,10 +1435,12 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 		await env.DB.batch([env.DB.prepare("INSERT INTO ai_messages (person_id,role,content) VALUES (?,'user',?)").bind(profile.id, message), env.DB.prepare("INSERT INTO ai_messages (person_id,role,content) VALUES (?,'assistant',?)").bind(profile.id, answer)]);
 		return Response.json({
 			answer,
-			sources: {
+				sources: {
 				vehicles: vehicleRows.results.length,
 				tasks: taskRows.results.length,
-				workOrders: workOrderRows.results.length
+				workOrders: workOrderRows.results.length,
+				confirmedBankTransactions: financeRows.results.length,
+				provisionalVehicleProfit: profitRows.results.length
 			},
 			generatedAt: context.generatedAt
 		});
@@ -1576,7 +1582,14 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 		const finesStatus = cleanText(payload.finesStatus, 60) || "نامشخص";
 		const legalComplaintResult = cleanText(payload.legalComplaintResult, 60) || "نامشخص";
 		const criminalComplaintResult = cleanText(payload.criminalComplaintResult, 60) || "نامشخص";
-		const lienStatus = cleanText(payload.lienStatus, 60) || "نامشخص";
+			const lienStatus = cleanText(payload.lienStatus, 60) || "نامشخص";
+			const chassisNumber = cleanText(payload.chassisNumber, 80) || null;
+			const engineNumber = cleanText(payload.engineNumber, 80) || null;
+			const ownershipType = cleanText(payload.ownershipType, 80) || "نامشخص";
+			const entryDate = cleanText(payload.entryDate, 20) || purchaseDate;
+			const titleDocumentStatus = cleanText(payload.titleDocumentStatus, 80) || "نامشخص";
+			const powerOfAttorneyStatus = cleanText(payload.powerOfAttorneyStatus, 80) || "نامشخص";
+			const inspectionStatus = cleanText(payload.inspectionStatus, 80) || "نامشخص";
 		const controlsChecked = Boolean(payload.finesChecked) && Boolean(payload.legalComplaintChecked) && Boolean(payload.criminalComplaintChecked);
 		const controlsClear = controlsChecked && finesStatus === "بدون بدهی" && legalComplaintResult === "فاقد شکایت" && criminalComplaintResult === "فاقد شکایت" && lienStatus === "در رهن نیست";
 		const blockingIssue = ["دارای بدهی","بدهی دارد","مشکل دارد"].includes(finesStatus) || ["دارای شکایت","شکایت دارد","مشکل دارد"].includes(legalComplaintResult) || ["دارای شکایت","شکایت دارد","مشکل دارد"].includes(criminalComplaintResult) || ["در رهن است","نیازمند فک رهن"].includes(lienStatus);
@@ -1592,18 +1605,25 @@ var worker_entry_default = { async fetch(request, env, ctx) {
 			"wheelWrench",
 			"jackRod",
 			"spareTire"
-		].every((key) => Boolean(payload[key])) && controlsClear && Boolean(payload.insuranceExpiresAt);
+			].every((key) => Boolean(payload[key])) && controlsClear && Boolean(payload.insuranceExpiresAt) && Boolean(chassisNumber) && Boolean(engineNumber) && ownershipType !== "نامشخص" && titleDocumentStatus !== "نامشخص" && powerOfAttorneyStatus !== "نامشخص" && inspectionStatus !== "نامشخص";
 		const readinessStatus = needsControlFollowUp ? "نیازمند پیگیری" : complete ? "کامل" : "ناقص";
 		const purchasePrice = profile.canViewFinancial ? numberOrNull(payload.purchasePriceRial) : null;
 		const deposit = profile.canViewFinancial ? numberOrNull(payload.depositRial) : null;
 		const currentLocation = cleanText(payload.currentLocation, 120) || "داخل مجموعه";
 		const now = (/* @__PURE__ */ new Date()).toISOString();
 		const statements = [];
-		if (createVehicle) statements.push(env.DB.prepare("INSERT INTO vehicles (id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,created_at,updated_at) VALUES (?,?,?,?,?,'ورود و کنترل','در حال پذیرش','amber',?,?,'تکمیل کنترل‌های ورود','امروز',?,?)").bind(vehicleId, vehicleName, plate, numberOrNull(payload.modelYear), cleanText(payload.color, 40) || null, currentLocation, profile.fullName, now, now));
-		const intakeStatementIndex = statements.length;
-		statements.push(env.DB.prepare("INSERT INTO vehicle_intakes (vehicle_id,seller_name,purchase_date,purchase_price_rial,deposit_rial,green_card_seen,fines_checked,fines_status,legal_complaint_checked,legal_complaint_result,criminal_complaint_checked,criminal_complaint_result,insurance_checked,insurance_expires_at,lien_status,registration_document,vehicle_card,insurance_document,jack,wheel_wrench,jack_rod,spare_tire,notes,readiness_status,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *").bind(vehicleId, sellerName, purchaseDate, purchasePrice, deposit, Number(Boolean(payload.greenCardSeen)), Number(Boolean(payload.finesChecked)), finesStatus, Number(Boolean(payload.legalComplaintChecked)), legalComplaintResult, Number(Boolean(payload.criminalComplaintChecked)), criminalComplaintResult, Number(Boolean(payload.insuranceChecked)), payload.insuranceExpiresAt || null, lienStatus, Number(Boolean(payload.registrationDocument)), Number(Boolean(payload.vehicleCard)), Number(Boolean(payload.insuranceDocument)), Number(Boolean(payload.jack)), Number(Boolean(payload.wheelWrench)), Number(Boolean(payload.jackRod)), Number(Boolean(payload.spareTire)), payload.notes || null, readinessStatus, profile.fullName), env.DB.prepare("UPDATE vehicles SET lifecycle_stage='ورود و کنترل',status=?,status_tone=?,current_location=?,current_responsible=?,open_action=?,insurance_expires_at=?,updated_at=? WHERE id=?").bind(needsControlFollowUp ? "نیازمند پیگیری کنترل حقوقی" : complete ? "ورود تأییدشده" : "پرونده ورود ناقص", blockingIssue ? "red" : needsControlFollowUp ? "amber" : complete ? "green" : "amber", currentLocation, profile.fullName, blockingIssue ? "رفع مانع کنترل حقوقی قبل از ادامه فرایند" : needsControlFollowUp ? "تکمیل/تعیین نتیجه کنترل‌های حقوقی" : complete ? "آماده ارجاع کارشناسی" : "تکمیل نواقص ورود", payload.insuranceExpiresAt || null, now, vehicleId), env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json,requires_approval) VALUES (?,?,?,?,?,?)").bind(profile.fullName, createVehicle ? "ایجاد پرونده و ثبت خرید و ورود خودرو" : "ثبت خرید و ورود خودرو", "vehicle", vehicleId, JSON.stringify({
-			sellerName,
-			purchaseDate,
+			if (createVehicle) statements.push(env.DB.prepare("INSERT INTO vehicles (id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,created_at,updated_at) VALUES (?,?,?,?,?,'ورود و کنترل','در حال پذیرش','amber',?,?,'تکمیل کنترل‌های ورود','امروز',?,?)").bind(vehicleId, vehicleName, plate, numberOrNull(payload.modelYear), cleanText(payload.color, 40) || null, currentLocation, profile.fullName, now, now));
+			const intakeStatementIndex = statements.length;
+			statements.push(env.DB.prepare("INSERT INTO vehicle_intakes (vehicle_id,seller_name,purchase_date,purchase_price_rial,deposit_rial,green_card_seen,fines_checked,fines_status,legal_complaint_checked,legal_complaint_result,criminal_complaint_checked,criminal_complaint_result,insurance_checked,insurance_expires_at,lien_status,registration_document,vehicle_card,insurance_document,jack,wheel_wrench,jack_rod,spare_tire,notes,readiness_status,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *").bind(vehicleId, sellerName, purchaseDate, purchasePrice, deposit, Number(Boolean(payload.greenCardSeen)), Number(Boolean(payload.finesChecked)), finesStatus, Number(Boolean(payload.legalComplaintChecked)), legalComplaintResult, Number(Boolean(payload.criminalComplaintChecked)), criminalComplaintResult, Number(Boolean(payload.insuranceChecked)), payload.insuranceExpiresAt || null, lienStatus, Number(Boolean(payload.registrationDocument)), Number(Boolean(payload.vehicleCard)), Number(Boolean(payload.insuranceDocument)), Number(Boolean(payload.jack)), Number(Boolean(payload.wheelWrench)), Number(Boolean(payload.jackRod)), Number(Boolean(payload.spareTire)), payload.notes || null, readinessStatus, profile.fullName), env.DB.prepare("INSERT INTO vehicle_identity_details (vehicle_id,chassis_number,engine_number,ownership_type,entry_date,title_document_status,power_of_attorney_status,inspection_status,created_by) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(vehicle_id) DO UPDATE SET chassis_number=COALESCE(excluded.chassis_number,vehicle_identity_details.chassis_number),engine_number=COALESCE(excluded.engine_number,vehicle_identity_details.engine_number),ownership_type=excluded.ownership_type,entry_date=COALESCE(excluded.entry_date,vehicle_identity_details.entry_date),title_document_status=excluded.title_document_status,power_of_attorney_status=excluded.power_of_attorney_status,inspection_status=excluded.inspection_status,updated_at=CURRENT_TIMESTAMP").bind(vehicleId, chassisNumber, engineNumber, ownershipType, entryDate, titleDocumentStatus, powerOfAttorneyStatus, inspectionStatus, profile.fullName), env.DB.prepare("UPDATE vehicles SET lifecycle_stage='ورود و کنترل',status=?,status_tone=?,current_location=?,current_responsible=?,open_action=?,insurance_expires_at=?,updated_at=? WHERE id=?").bind(needsControlFollowUp ? "نیازمند پیگیری کنترل حقوقی" : complete ? "ورود تأییدشده" : "پرونده ورود ناقص", blockingIssue ? "red" : needsControlFollowUp ? "amber" : complete ? "green" : "amber", currentLocation, profile.fullName, blockingIssue ? "رفع مانع کنترل حقوقی قبل از ادامه فرایند" : needsControlFollowUp ? "تکمیل/تعیین نتیجه کنترل‌های حقوقی" : complete ? "آماده ارجاع کارشناسی" : "تکمیل نواقص ورود", payload.insuranceExpiresAt || null, now, vehicleId), env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json,requires_approval) VALUES (?,?,?,?,?,?)").bind(profile.fullName, createVehicle ? "ایجاد پرونده و ثبت خرید و ورود خودرو" : "ثبت خرید و ورود خودرو", "vehicle", vehicleId, JSON.stringify({
+				sellerName,
+				purchaseDate,
+				entryDate,
+				chassisNumber,
+				engineNumber,
+				ownershipType,
+				titleDocumentStatus,
+				powerOfAttorneyStatus,
+				inspectionStatus,
 			readinessStatus,
 			currentLocation,
 			notes: cleanText(payload.notes, 1600) || null
