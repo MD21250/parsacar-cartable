@@ -6,6 +6,23 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Fixed
 
+- Made structured parts forms update the live balance atomically, reject negative stock, and preserve before/delta/after audit evidence.
+- Made vehicle entry, exit, contractor handover, customer delivery, and return forms update the current vehicle location, responsible person, follow-up state, and movement history together.
+- Prevented a spoken, handwritten, or manual financial note from being marked as bank-confirmed without bank-statement provenance and sufficient evidence; exact bank rows now receive duplicate fingerprints.
+- Required vehicle contracts to connect to an explicit stable vehicle record so purchase, sale, direct cost, and provisional profit cannot become orphan records.
+- Added guarded partial/full allocation from a confirmed bank row to supplier invoices and vehicle purchase/sale records, with over-allocation prevention and non-destructive cancellation.
+- Added multi-line supplier invoices with subtotal, VAT, discount, allocation scope, and server-side total verification.
+- Restored a working flat ESLint configuration and upgraded production dependencies so the runtime dependency audit reports zero known vulnerabilities.
+
+### Added
+
+- Structured yearbook context for working/closed days, event kind, performer, outside party and role, handover parties, invoice reference, cost/payment state, and return state.
+- Operational-integrity migration 0025 with vehicle identity, immutable inventory balance evidence, movement context, supplier-invoice amount/reconciliation controls, financial reconciliation links, bank fingerprints, and a provisional vehicle-profit view that excludes cash movements from profit.
+- Voice-to-form draft classification for all six Parsacar forms. A multi-event Persian transcript becomes a confirmation queue and never writes a form until the user reviews and submits each draft.
+- Regression scenarios for negative stock, vehicle-state synchronization, false bank confirmation, and six-way Persian voice classification.
+
+### Fixed
+
 - Synchronized the Worker release header with the package version so health checks, diagnostics, and deployed assets report one release.
 - Added explicit accessible names to finance and forms list filters found during the live production audit.
 

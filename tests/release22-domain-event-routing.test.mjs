@@ -41,6 +41,7 @@ function envFor(personId) {
         bind(...args) { this.args = args; return this; },
         async first() {
           if (this.sql.includes("FROM auth_sessions")) return { person_id: personId };
+          if (this.sql.includes("FROM vehicles WHERE id")) return { id:"VEH-TEST", current_location:"داخل مجموعه" };
           return null;
         },
         async run() { return { success: true, meta: { changes: 1 } }; },
@@ -70,7 +71,7 @@ const cases = [
   ["pejman", { formType: "parts_movement", payload: { itemName: "فیلتر آزمایشی", movementType: "ورود انبار", quantity: 2, unit: "عدد" } }, "INSERT INTO inventory_movements"],
   ["pejman", { formType: "manager_transaction", payload: { transactionType: "پرداخت", amountToman: 1000 } }, "INSERT INTO financial_claims"],
   ["zahra", { formType: "supplier_invoice", payload: { supplierName: "تأمین‌کننده آزمایشی", amountToman: 2000 } }, "INSERT INTO supplier_invoices"],
-  ["pejman", { formType: "purchase_contract", payload: { contractKind: "خرید خودرو", counterparty: "طرف آزمایشی", totalPriceToman: 3000 } }, "INSERT INTO vehicle_deals"],
+  ["pejman", { formType: "purchase_contract", vehicleId: "VEH-TEST", payload: { contractKind: "خرید خودرو", counterparty: "طرف آزمایشی", totalPriceToman: 3000 } }, "INSERT INTO vehicle_deals"],
 ];
 
 for (const [personId, body, expectedSql] of cases) {
