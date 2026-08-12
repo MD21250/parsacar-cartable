@@ -105,8 +105,25 @@ jobs:
           if (rows(read("pre-fk.json")).length) throw new Error("Pre-migration foreign-key violations found");
           NODE
 
-      - name: Apply additive migrations 0022 through 0026
-        run: npx wrangler d1 migrations apply DB --remote --config wrangler.release.jsonc
+      - name: Apply only additive migrations 0022 through 0026
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict <<'SUMS'
+          33d4a2103d73c575773158ecdfd34a91bf54871f19f0f7f4fdce3f561ab793d1  drizzle/0022_master_data_archive.sql
+          301369f5b8450a414fc1e168b7a32b8f918761897a42f611e0c0e32c5d1153ad  drizzle/0023_master_relationship_graph.sql
+          6d70a0d93c3aa3d0ad1c56cef706db4948f0d75e107e25b0425effd214197765  drizzle/0024_master_review_center.sql
+          900ad8269367bec1cf7a0357ca6341b7dd6c783a0e8210040982d31d46644f45  drizzle/0025_operational_integrity.sql
+          221c41920ae16a71ed1f7aa190a61c0e37314fb65a8e0d6fa7389ff7a7dd2f5a  drizzle/0026_end_to_end_integrity.sql
+          SUMS
+          for migration in \
+            drizzle/0022_master_data_archive.sql \
+            drizzle/0023_master_relationship_graph.sql \
+            drizzle/0024_master_review_center.sql \
+            drizzle/0025_operational_integrity.sql \
+            drizzle/0026_end_to_end_integrity.sql; do
+            npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --file="${migration}" --yes
+          done
 
       - name: Prove schema, isolated five-car lifecycle, bank, stock, and profit
         shell: bash
