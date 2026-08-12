@@ -70,7 +70,7 @@ jobs:
           npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA foreign_key_check;" > .deploy-runtime/fk.json
           npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('master_import_batches','master_import_rows','master_import_sheet_stats') ORDER BY name;" > .deploy-runtime/tables.json
           node --input-type=module -e "import fs from 'node:fs';const rows=p=>(Array.isArray(p)?p:[p]).flatMap(x=>x.results||[]);const q=rows(JSON.parse(fs.readFileSync('.deploy-runtime/quick.json')));if(!q.some(x=>Object.values(x).includes('ok')))process.exit(1);if(rows(JSON.parse(fs.readFileSync('.deploy-runtime/fk.json'))).length)process.exit(1);if(rows(JSON.parse(fs.readFileSync('.deploy-runtime/tables.json'))).length!==3)process.exit(1);"
-          curl --fail --silent --show-error --retry 5 --retry-delay 4 https://parsacar-cartable.md21250.workers.dev/ >/dev/null
+          curl --fail --silent --show-error --retry 5 --retry-delay 4 https://parsacar-cartable.pejmanaghmian.workers.dev/ >/dev/null
       - name: Store release receipt
         shell: bash
         env:
