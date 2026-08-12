@@ -120,9 +120,23 @@ jobs:
             drizzle/0022_master_data_archive.sql \
             drizzle/0023_master_relationship_graph.sql \
             drizzle/0024_master_review_center.sql \
-            drizzle/0025_operational_integrity.sql \
-            drizzle/0026_end_to_end_integrity.sql; do
+            drizzle/0025_operational_integrity.sql; do
             npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --file="${migration}" --yes
+          done
+
+          # D1 rejects the otherwise-valid 0026 file when all statements are sent
+          # together. Preserve the checksum-pinned SQL and execute one complete
+          # statement per request; every statement is retry-safe by construction.
+          chunk_dir=".deploy-runtime/migration-0026-statements"
+          mkdir -p "${chunk_dir}"
+          awk -v dir="${chunk_dir}" '
+            BEGIN { n=1; out=sprintf("%s/%03d.sql",dir,n) }
+            { print >> out }
+            /;[[:space:]]*$/ { close(out); n++; out=sprintf("%s/%03d.sql",dir,n) }
+          ' drizzle/0026_end_to_end_integrity.sql
+          for statement in "${chunk_dir}"/*.sql; do
+            test -s "${statement}" || continue
+            npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --file="${statement}" --yes
           done
 
       - name: Prove schema, isolated five-car lifecycle, bank, stock, and profit
