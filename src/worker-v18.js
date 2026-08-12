@@ -2,19 +2,6 @@ import legacyWorker from "./legacy-core.js";
 import { formDraftsFromVoiceText } from "./voice-parser-v18.js";
 
 const VERSION = "20.0.0";
-// Temporary, narrowly scoped capability for the approved v20 master import.
-// Only the SHA-256 digest is deployed; the bearer value is never stored in GitHub.
-const MASTER_IMPORT_CAPABILITY_SHA256 = "LBM-xaOeG0Hgr0j1vzozdFKU1WPRtXUa4n10CKWEeNA";
-const MASTER_IMPORT_CAPABILITY_PATHS = new Set([
-  "/api/master-data/import/init",
-  "/api/master-data/import/source",
-  "/api/master-data/import/curated-source",
-  "/api/master-data/import/rows",
-  "/api/master-data/import/relationships",
-  "/api/master-data/import/relationships/finalize",
-  "/api/master-data/import/finalize",
-  "/api/master-data/import/evidence",
-]);
 const MANAGERS = new Set(["pejman", "mobin"]);
 const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
 const FINANCE = new Set(["pejman", "mobin", "zahra"]);
@@ -72,14 +59,6 @@ function base64Url(bytes) {
 async function sha256(value) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return base64Url(new Uint8Array(digest));
-}
-
-async function hasMasterImportCapability(request) {
-  const url = new URL(request.url);
-  if (!MASTER_IMPORT_CAPABILITY_PATHS.has(url.pathname)) return false;
-  const authorization = request.headers.get("authorization") || "";
-  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-  return token.length >= 40 && (await sha256(token)) === MASTER_IMPORT_CAPABILITY_SHA256;
 }
 
 function sessionToken(request) {
@@ -2189,8 +2168,7 @@ async function handleApi(request, env, ctx) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204 });
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !sameOrigin(request)) return jsonError("درخواست نامعتبر است", 403);
   if (url.pathname === "/api/auth/login" || url.pathname === "/api/auth/logout" || url.pathname === "/api/session") return legacyWorker.fetch(request, env, ctx);
-  const capabilityImport = await hasMasterImportCapability(request);
-  const userId = capabilityImport ? "pejman" : await currentUserId(request, env.DB);
+  const userId = await currentUserId(request, env.DB);
   if (!userId) return jsonError("برای ادامه وارد حساب کاربری شوید", 401);
   const profile = profileFor(userId);
 
