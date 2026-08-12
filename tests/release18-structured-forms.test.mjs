@@ -51,7 +51,11 @@ function envFor(personId) {
       const statement = {
         sql: String(sql).replace(/\s+/g, " ").trim(), args: [],
         bind(...args) { this.args = args; return this; },
-        async first() {\n          if (this.sql.includes("FROM auth_sessions")) return { person_id: personId };\n          if (this.sql.includes("FROM vehicles WHERE id")) return { id: 1 };\n          return null;\n        },
+        async first() {
+          if (this.sql.includes("FROM auth_sessions")) return { person_id: personId };
+          if (this.sql.includes("FROM vehicles WHERE id")) return { id: 1 };
+          return null;
+        },
         async run() { prepared.push(this); return { success: true, meta: { changes: 1 } }; },
         async all() { return { results: [] }; },
       };
