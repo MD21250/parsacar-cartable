@@ -1,6 +1,6 @@
 import legacyWorker from "./legacy-core.js";
 
-const VERSION = "19.1.2";
+const VERSION = "19.2.0";
 const MANAGERS = new Set(["pejman", "mobin"]);
 const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
 const FINANCE = new Set(["pejman", "mobin", "zahra"]);
@@ -397,7 +397,7 @@ async function handleVehicleDossier(request, env, profile) {
   if (!match || request.method !== "GET") return null;
   const vehicleId = decodeURIComponent(match[1]);
   if (!await canAccessVehicle(env, profile, vehicleId)) return jsonError("پرونده خودرو پیدا نشد یا دسترسی مجاز نیست", 404);
-  const [vehicle, tasks, workOrders, movements, documents, insurance, intake, files, finance, history] = await Promise.all([
+  const [vehicle, tasks, workOrders, movements, documents, insurance, intake, files, finance, history, masterEvents, masterParts] = await Promise.all([
     env.DB.prepare("SELECT id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at,sold,created_at,updated_at FROM vehicles WHERE id=?").bind(vehicleId).first(),
     env.DB.prepare("SELECT id,title,description,assignee,collaborator,due_at,priority,status,created_at,updated_at FROM tasks WHERE vehicle_id=? ORDER BY CASE WHEN status NOT IN ('تأییدشده','لغوشده') THEN 0 ELSE 1 END,updated_at DESC LIMIT 100").bind(vehicleId).all(),
     env.DB.prepare("SELECT id,contractor,service_type,description,assigned_by,delivered_by,due_at,status,quality_status,notes,created_at,updated_at FROM work_orders WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 100").bind(vehicleId).all(),
@@ -412,6 +412,10 @@ async function handleVehicleDossier(request, env, profile) {
       ? env.DB.prepare("SELECT id,transaction_type,amount_rial,counterparty,occurred_at,tracking_ref,bank_status,review_status,description,created_by,created_at FROM finance_transactions WHERE vehicle_id=? ORDER BY occurred_at DESC,id DESC LIMIT 150").bind(vehicleId).all()
       : Promise.resolve({ results: [] }),
     env.DB.prepare("SELECT actor,action,created_at FROM audit_logs WHERE entity_type='vehicle' AND entity_id=? ORDER BY created_at DESC LIMIT 100").bind(vehicleId).all(),
+    env.DB.prepare(profile.canFinance
+      ? "SELECT id,occurred_on,event_type,description,amount_rial,record_state,source_record_id FROM master_operational_events WHERE canonical_vehicle_id=? ORDER BY occurred_on DESC,source_row_number DESC LIMIT 500"
+      : "SELECT id,occurred_on,event_type,event_type AS description,NULL AS amount_rial,record_state,source_record_id FROM master_operational_events WHERE canonical_vehicle_id=? AND amount_rial IS NULL ORDER BY occurred_on DESC,source_row_number DESC LIMIT 500").bind(vehicleId).all(),
+    env.DB.prepare("SELECT p.event_id,p.item_name,p.quantity,p.unit,p.movement_type,p.match_state,e.occurred_on FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id WHERE e.canonical_vehicle_id=? ORDER BY e.occurred_on DESC,p.item_name LIMIT 500").bind(vehicleId).all(),
   ]);
   if (!vehicle) return jsonError("پرونده خودرو پیدا نشد", 404);
   const openTasks = tasks.results.filter((row) => !["تأییدشده", "لغوشده"].includes(String(row.status)));
@@ -445,6 +449,8 @@ async function handleVehicleDossier(request, env, profile) {
     intake: sanitizeVehicleIntake(intake, profile.canFinance),
     files: files.results.map((row) => ({ ...row, url:`/api/files/${encodeURIComponent(String(row.id))}` })),
     finance: profile.canFinance ? { totals:financialTotals, transactions:finance.results } : null,
+    masterEvents: masterEvents.results,
+    masterParts: masterParts.results,
     history: history.results,
   }, { headers: { "cache-control":"private, no-store" } });
 }
@@ -476,7 +482,7 @@ async function handleEmployeePerformance(request, env, profile) {
   if (url.pathname !== "/api/management/employee-performance" || request.method !== "GET") return null;
   if (!profile.isManager) return jsonError("گزارش عملکرد فقط برای مدیران مجموعه مجاز است", 403);
 
-  const [taskRows, reportRows] = await Promise.all([
+  const [taskRows, reportRows, masterRows] = await Promise.all([
     env.DB.prepare(`SELECT assignee AS full_name,
       COUNT(*) AS assigned_count,
       SUM(CASE WHEN status='تأییدشده' THEN 1 ELSE 0 END) AS approved_count,
@@ -492,10 +498,18 @@ async function handleEmployeePerformance(request, env, profile) {
       FROM business_forms
       WHERE form_type='daily_almanac' AND datetime(created_at)>=datetime('now','-30 days')
       GROUP BY created_by`).all(),
+    env.DB.prepare(`SELECT p.person_id,COUNT(DISTINCT p.event_id) AS historical_events,
+      COUNT(DISTINCT CASE WHEN x.event_id IS NOT NULL THEN p.event_id END) AS historical_part_events
+      FROM master_event_people p
+      JOIN master_operational_events e ON e.id=p.event_id
+      LEFT JOIN master_event_parts x ON x.event_id=e.id
+      WHERE p.relation_role='مجری/پیگیری' AND p.match_state='قطعی از عبارت انجام‌دهنده/پیگیری'
+      GROUP BY p.person_id`).all(),
   ]);
 
   const taskByName = new Map(taskRows.results.map((row) => [String(row.full_name), row]));
   const reportsByName = new Map(reportRows.results.map((row) => [String(row.full_name), Number(row.reports_30d || 0)]));
+  const masterById = new Map(masterRows.results.map((row) => [String(row.person_id), row]));
   const staffIds = ["alireza", "amir", "dariush", "abolfazl", "yousef", "moslem"];
   const employees = staffIds.map((id) => {
     const row = taskByName.get(FULL_NAMES[id]) || {};
@@ -517,6 +531,8 @@ async function handleEmployeePerformance(request, env, profile) {
       awaitingReview: Number(row.awaiting_review_count || 0),
       overdue: Number(row.overdue_count || 0), returned, reports30d,
       completionRate, onTimeRate, qualityRate, reportingRate, provisionalScore, sufficientData,
+      historicalMasterEvents:Number(masterById.get(id)?.historical_events || 0),
+      historicalMasterPartEvents:Number(masterById.get(id)?.historical_part_events || 0),
     };
   });
 
@@ -525,6 +541,7 @@ async function handleEmployeePerformance(request, env, profile) {
     methodology: {
       completion: 35, onTime: 30, quality: 20, reporting: 15, minimumAssignedTasks: 3,
       note: "این امتیاز اولیه است و برای رتبه‌بندی یا تصمیم حقوقی کافی نیست؛ سختی وظیفه و تأیید مدیر باید جداگانه بررسی شود.",
+      masterNote: "فعالیت‌های تاریخی فایل مادر جدا از امتیاز زنده نمایش داده می‌شوند تا دوباره‌شماری یا ارزیابی نادرست ایجاد نشود.",
     },
     employees,
   }, { headers: { "cache-control": "private, no-store" } });
@@ -1171,6 +1188,15 @@ function masterRowState(payloadJson) {
   return /نامشخص|باز|نیازمند|احتمال|کاندیدا|توضیح دهد/.test(String(payloadJson || "")) ? "نیازمند بازبینی" : "قطعی/کنترلی";
 }
 
+function normalizeIdentity(value) {
+  return String(value || "").normalize("NFKC").replace(/[۰-۹]/g, (digit) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit))).replace(/ي/g,"ی").replace(/ك/g,"ک").replace(/[\sـ\-_/]+/g,"").toLowerCase();
+}
+
+function isCompleteIranPlate(value) {
+  const text=String(value || "");
+  return text.includes("ایران") && (text.match(/[0-9۰-۹]/g) || []).length >= 7 && !/نامشخص|اعلام نشده/.test(text);
+}
+
 async function handleMasterData(request, env, profile) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/master-data/")) return null;
@@ -1239,11 +1265,67 @@ async function handleMasterData(request, env, profile) {
     const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM master_import_rows WHERE batch_id=?").bind(batchId).first();
     return Response.json({ ok:true, imported:Number(count?.count || 0) });
   }
+  if (url.pathname === "/api/master-data/import/relationships" && request.method === "POST") {
+    if (!managerImport) return jsonError("ثبت پیوستگی فایل مادر فقط برای مدیران مجاز است", 403);
+    if (Number(request.headers.get("content-length") || 0) > 1024 * 1024) return jsonError("بسته پیوستگی بیش از حد بزرگ است", 413);
+    const body=await request.json().catch(() => null); const batchId=cleanText(body?.batchId,80); const kind=cleanText(body?.kind,20); const items=Array.isArray(body?.items)?body.items:[];
+    if (!batchId || !["vehicles","events"].includes(kind) || !items.length || items.length>30) return jsonError("بسته پیوستگی معتبر نیست",400);
+    if (!await env.DB.prepare("SELECT id FROM master_import_batches WHERE id=?").bind(batchId).first()) return jsonError("بسته ورود پیدا نشد",404);
+    if (kind === "vehicles") {
+      const current=(await env.DB.prepare("SELECT id,name,plate FROM vehicles").all()).results;
+      const byId=new Map(current.map((vehicle)=>[String(vehicle.id),vehicle])); const byPlate=new Map(current.filter((vehicle)=>vehicle.plate).map((vehicle)=>[normalizeIdentity(vehicle.plate),vehicle]));
+      let processed=0;
+      for (const item of items) {
+        const masterVehicleId=cleanText(item?.masterVehicleId,80); const sourceHash=cleanText(item?.sourceHash,64).toLowerCase(); const name=cleanText(item?.name,160); const plate=cleanText(item?.plate,80); const vehicleFileId=cleanText(item?.vehicleFileId,80)||null; const modelYear=Number(item?.modelYear)||null; const color=cleanText(item?.color,60)||null;
+        if (!masterVehicleId || !name || !/^[a-f0-9]{64}$/.test(sourceHash)) return jsonError("یک شناسه خودرو در بسته معتبر نیست",400);
+        const source=await env.DB.prepare("SELECT payload_json FROM master_import_rows WHERE batch_id=? AND sheet_name='13_VEHICLE_MASTER' AND source_hash=?").bind(batchId,sourceHash).first();
+        if (!source) return jsonError("منبع یکی از خودروها در فایل مادر پیدا نشد",409);
+        let canonical=null,matchStatus="نیازمند بازبینی",matchReason="پلاک کامل و قطعی در منبع موجود نیست";
+        const plateMatch=plate ? byPlate.get(normalizeIdentity(plate)) : null; const idMatch=byId.get(masterVehicleId);
+        if (plateMatch) { canonical=String(plateMatch.id); matchStatus="تطبیق قطعی پلاک"; matchReason="پلاک کامل با خودروی موجود یکسان است"; }
+        else if (idMatch && (!plate || normalizeIdentity(idMatch.plate)===normalizeIdentity(plate))) { canonical=String(idMatch.id); matchStatus="تطبیق قطعی شناسه"; matchReason="شناسه و پلاک با خودروی موجود سازگار است"; }
+        else if (isCompleteIranPlate(plate) && !idMatch) {
+          const sold=/فروخته/.test(cleanText(item?.status,200));
+          await env.DB.prepare("INSERT INTO vehicles (id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,sold) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(masterVehicleId,name,plate,modelYear,color,sold?"فروش":"آرشیو/بازبینی",sold?"فروخته‌شده — واردشده از فایل مادر":"واردشده از فایل مادر — نیازمند بازبینی",sold?"green":"amber","آرشیو فایل مادر",sold?1:0).run();
+          canonical=masterVehicleId; matchStatus="ایجاد از پلاک کامل"; matchReason="رکورد واقعی با پلاک کامل و بدون تعارض ایجاد شد"; const created={id:canonical,name,plate};byId.set(canonical,created);byPlate.set(normalizeIdentity(plate),created);
+        } else if (idMatch) { matchStatus="تعارض شناسه"; matchReason="شناسه موجود با پلاک فایل مادر سازگار نیست"; }
+        await env.DB.prepare("INSERT INTO master_vehicle_registry (batch_id,master_vehicle_id,vehicle_file_id,name,plate,model_year,color,source_hash,canonical_vehicle_id,match_status,match_reason,payload_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(batch_id,master_vehicle_id) DO UPDATE SET vehicle_file_id=excluded.vehicle_file_id,name=excluded.name,plate=excluded.plate,model_year=excluded.model_year,color=excluded.color,source_hash=excluded.source_hash,canonical_vehicle_id=excluded.canonical_vehicle_id,match_status=excluded.match_status,match_reason=excluded.match_reason,payload_json=excluded.payload_json,updated_at=CURRENT_TIMESTAMP").bind(batchId,masterVehicleId,vehicleFileId,name,plate||null,modelYear,color,sourceHash,canonical,matchStatus,matchReason,String(source.payload_json)).run();
+        processed++;
+      }
+      return Response.json({ok:true,processed});
+    }
+    const peopleRows=(await env.DB.prepare("SELECT id FROM people").all()).results; const availablePeople=new Set(peopleRows.map((row)=>String(row.id))); let processed=0;
+    for (const item of items) {
+      const sourceHash=cleanText(item?.sourceHash,64).toLowerCase(); const rowNumber=Number(item?.rowNumber); const description=cleanText(item?.description,4000); const eventType=cleanText(item?.eventType,160)||"رویداد فایل مادر"; const sourceRecordId=cleanText(item?.sourceRecordId,100)||null; const occurredOn=cleanText(item?.occurredOn,40)||null; const masterVehicleId=cleanText(item?.masterVehicleId,80)||null; const amountRial=Number.isSafeInteger(Number(item?.amountRial))&&Number(item.amountRial)>=0?Number(item.amountRial):null;
+      if (!/^[a-f0-9]{64}$/.test(sourceHash) || !Number.isInteger(rowNumber) || rowNumber<1 || !description) return jsonError("یکی از رویدادهای پیوستگی معتبر نیست",400);
+      const source=await env.DB.prepare("SELECT payload_json FROM master_import_rows WHERE batch_id=? AND sheet_name='02_MASTER_LEDGER' AND row_number=? AND source_hash=?").bind(batchId,rowNumber,sourceHash).first();
+      if (!source) return jsonError("منبع یکی از رویدادها در دفتر مادر پیدا نشد",409);
+      const registry=masterVehicleId?await env.DB.prepare("SELECT canonical_vehicle_id FROM master_vehicle_registry WHERE batch_id=? AND master_vehicle_id=?").bind(batchId,masterVehicleId).first():null;
+      const eventId=`master-event:${batchId}:${sourceHash.slice(0,24)}`; const recordState=masterRowState(source.payload_json);
+      await env.DB.prepare("INSERT INTO master_operational_events (id,batch_id,source_hash,source_sheet,source_row_number,source_record_id,occurred_on,event_type,description,amount_rial,record_state,master_vehicle_id,canonical_vehicle_id,payload_json) VALUES (?,?,?,'02_MASTER_LEDGER',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(batch_id,source_hash) DO UPDATE SET source_row_number=excluded.source_row_number,source_record_id=excluded.source_record_id,occurred_on=excluded.occurred_on,event_type=excluded.event_type,description=excluded.description,amount_rial=excluded.amount_rial,record_state=excluded.record_state,master_vehicle_id=excluded.master_vehicle_id,canonical_vehicle_id=excluded.canonical_vehicle_id,payload_json=excluded.payload_json,updated_at=CURRENT_TIMESTAMP").bind(eventId,batchId,sourceHash,rowNumber,sourceRecordId,occurredOn,eventType,description,amountRial,recordState,masterVehicleId,registry?.canonical_vehicle_id||null,String(source.payload_json)).run();
+      for (const person of (Array.isArray(item?.people)?item.people:[])) { const personId=cleanText(person?.personId,30); if (!availablePeople.has(personId) || !FULL_NAMES[personId]) return jsonError("شخص پیوندشده در سامانه معتبر نیست",400); await env.DB.prepare("INSERT INTO master_event_people (event_id,person_id,person_name,relation_role,match_state) VALUES (?,?,?,?,?) ON CONFLICT(event_id,person_id,relation_role) DO UPDATE SET person_name=excluded.person_name,match_state=excluded.match_state").bind(eventId,personId,FULL_NAMES[personId],"مجری/پیگیری","قطعی از عبارت انجام‌دهنده/پیگیری").run(); }
+      for (const part of (Array.isArray(item?.parts)?item.parts:[]).slice(0,10)) { const itemName=cleanText(part?.itemName,300); const movementType=cleanText(part?.movementType,40); const quantity=Number(part?.quantity); const unit=cleanText(part?.unit,30)||null; if (!itemName || !["مصرف","تحویل","ورود"].includes(movementType)) return jsonError("پیوند قطعه معتبر نیست",400); await env.DB.prepare("INSERT INTO master_event_parts (event_id,item_name,quantity,unit,movement_type,match_state) VALUES (?,?,?,?,?,'قطعی از شرح منبع') ON CONFLICT(event_id,item_name,movement_type) DO UPDATE SET quantity=excluded.quantity,unit=excluded.unit").bind(eventId,itemName,Number.isFinite(quantity)&&quantity>0?quantity:null,unit,movementType).run(); }
+      processed++;
+    }
+    return Response.json({ok:true,processed});
+  }
+  if (url.pathname === "/api/master-data/import/relationships/finalize" && request.method === "POST") {
+    if (!managerImport) return jsonError("تکمیل پیوستگی فایل مادر فقط برای مدیران مجاز است",403);
+    const body=await request.json().catch(() => ({})); const batchId=cleanText(body?.batchId,80); const expected=body?.expected||{};
+    const counts=await env.DB.prepare("SELECT (SELECT COUNT(*) FROM master_vehicle_registry WHERE batch_id=?) AS vehicles,(SELECT COUNT(*) FROM master_operational_events WHERE batch_id=?) AS events,(SELECT COUNT(*) FROM master_event_people p JOIN master_operational_events e ON e.id=p.event_id WHERE e.batch_id=?) AS people,(SELECT COUNT(*) FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id WHERE e.batch_id=?) AS parts").bind(batchId,batchId,batchId,batchId).first();
+    for (const key of ["vehicles","events","people","parts"]) if (Number(counts?.[key])!==Number(expected?.[key])) return jsonError(`کنترل پیوستگی ${key} ناموفق است`,409);
+    const sample=await env.DB.prepare("SELECT r.canonical_vehicle_id,(SELECT COUNT(*) FROM master_operational_events e WHERE e.batch_id=r.batch_id AND e.master_vehicle_id=r.master_vehicle_id) AS events,(SELECT COUNT(*) FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id WHERE e.batch_id=r.batch_id AND e.master_vehicle_id=r.master_vehicle_id) AS parts FROM master_vehicle_registry r WHERE r.batch_id=? AND r.master_vehicle_id='VEH-31666'").bind(batchId).first();
+    if (sample && (!sample.canonical_vehicle_id || Number(sample.events)<1 || Number(sample.parts)<1)) return jsonError("کنترل نمونه خودروی 31666 و مصرف قطعات آن ناموفق است",409);
+    const batch=await env.DB.prepare("SELECT rules_json FROM master_import_batches WHERE id=?").bind(batchId).first(); let rules={};try{rules=JSON.parse(String(batch?.rules_json||"{}"))}catch{} rules.relationship_projection={completed:true,...Object.fromEntries(["vehicles","events","people","parts"].map((key)=>[key,Number(counts[key])]))};
+    await env.DB.prepare("UPDATE master_import_batches SET rules_json=? WHERE id=?").bind(JSON.stringify(rules),batchId).run();
+    return Response.json({ok:true,counts,sample31666:sample||null});
+  }
   if (url.pathname === "/api/master-data/import/finalize" && request.method === "POST") {
     if (!managerImport) return jsonError("تکمیل ورود فایل مادر فقط برای مدیران مجاز است", 403);
     const body = await request.json().catch(() => ({})); const batchId=cleanText(body?.batchId,80);
     const batch=await env.DB.prepare("SELECT source_object_key,curated_row_count FROM master_import_batches WHERE id=?").bind(batchId).first();
     if (!batch?.source_object_key || !(await env.BUCKET.head(String(batch.source_object_key)))) return jsonError("فایل مادر هنوز در فضای خصوصی ثبت نشده است",409);
+    const fullBatch=await env.DB.prepare("SELECT rules_json FROM master_import_batches WHERE id=?").bind(batchId).first(); let importRules={};try{importRules=JSON.parse(String(fullBatch?.rules_json||"{}"))}catch{} if (!importRules?.relationship_projection?.completed) return jsonError("پیوستگی خودرو، فرد و قطعه هنوز کنترل نهایی نشده است",409);
     const counts=await env.DB.prepare("SELECT COUNT(*) AS row_count,COUNT(DISTINCT source_hash) AS hash_count FROM master_import_rows WHERE batch_id=?").bind(batchId).first();
     if (Number(counts?.row_count)!==Number(batch.curated_row_count) || Number(counts?.hash_count)!==Number(batch.curated_row_count)) return jsonError(`ورود ناقص است: ${Number(counts?.row_count||0)} از ${Number(batch.curated_row_count)} ردیف`,409);
     await env.DB.batch([env.DB.prepare("UPDATE master_import_batches SET status='واردشده و آماده بازبینی',completed_at=CURRENT_TIMESTAMP WHERE id=?").bind(batchId),env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName,"تکمیل ورود کنترل‌شده فایل مادر","master_import",batchId,JSON.stringify({ rowCount:Number(counts.row_count), sourceStored:true }))]);
@@ -1282,6 +1364,21 @@ async function handleMasterData(request, env, profile) {
     const headers = new Headers(); object.writeHttpMetadata(headers); headers.set("content-type","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); headers.set("content-disposition",`attachment; filename*=UTF-8''${encodeURIComponent(String(batch.source_name))}`); headers.set("cache-control","private, no-store"); return new Response(object.body,{headers});
   }
   return jsonError("مسیر آرشیو مادر پیدا نشد", 404);
+}
+
+async function handleMasterInventory(request, env, ctx, profile) {
+  const url=new URL(request.url);
+  if (url.pathname!=="/api/operations/bootstrap" || request.method!=="GET" || !OPERATIONS.has(profile.id)) return null;
+  const response=await legacyWorker.fetch(request,env,ctx); if (!response.ok) return response;
+  const data=await response.json();
+  const rows=await env.DB.prepare(`SELECT p.event_id,p.item_name,p.quantity,p.unit,p.movement_type,
+    e.canonical_vehicle_id AS vehicle_id,v.name AS vehicle_name,e.occurred_on,p.match_state
+    FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id
+    LEFT JOIN vehicles v ON v.id=e.canonical_vehicle_id
+    WHERE e.canonical_vehicle_id IS NOT NULL
+    ORDER BY e.occurred_on DESC,p.item_name LIMIT 500`).all();
+  data.historicalInventoryMovements=rows.results;
+  return Response.json(data,{headers:{"cache-control":"private, no-store"}});
 }
 
 async function handleMedia(request, env, profile) {
@@ -1548,6 +1645,8 @@ async function handleApi(request, env, ctx) {
   if (pushResponse) return pushResponse;
   const formsResponse = await handleStructuredForms(request, env, ctx, profile);
   if (formsResponse) return formsResponse;
+  const masterInventoryResponse = await handleMasterInventory(request, env, ctx, profile);
+  if (masterInventoryResponse) return masterInventoryResponse;
   const masterDataResponse = await handleMasterData(request, env, profile);
   if (masterDataResponse) return masterDataResponse;
   const financeResponse = await handleFinance(request, env, ctx, profile);
