@@ -1,0 +1,91 @@
+name: Pre-release 0022 Backup and Gate
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parsacar-production
+  cancel-in-progress: false
+
+env:
+  EXPECTED_COMMIT_PREFIX: "ops: pre-release 0022 backup and gate · 20260812-06d6abc"
+  D1_DATABASE: parsacar-cartable-db
+  R2_BUCKET: parsacar-cartable-files
+  WRANGLER_LOG_PATH: .deploy-runtime/wrangler.log
+
+jobs:
+  gate:
+    if: "${{ startsWith(github.event.head_commit.message, 'ops: pre-release 0022 backup and gate · 20260812-06d6abc') }}"
+    name: Backup, test, and preflight only
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.13.0
+          package-manager-cache: false
+      - name: Verify one-time guard
+        shell: bash
+        run: |
+          test "${GITHUB_REF}" = "refs/heads/main"
+          case "${{ github.event.head_commit.message }}" in "${EXPECTED_COMMIT_PREFIX}"*) ;; *) exit 1 ;; esac
+      - name: Build and test exact main
+        run: npm ci && npm test
+      - name: Verify Cloudflare target and dry-run Worker
+        shell: bash
+        run: |
+          test -n "${CLOUDFLARE_ACCOUNT_ID}"
+          test -n "${CLOUDFLARE_API_TOKEN}"
+          npx wrangler whoami
+          npx wrangler d1 info "${D1_DATABASE}" --config wrangler.release.jsonc
+          npx wrangler deploy --dry-run --config wrangler.release.jsonc --outdir .deploy-runtime/dry-run
+      - name: Export, store, and verify final pre-release backup
+        id: backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .deploy-runtime/backups
+          stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
+          name="parsacar-cartable-pre-release-0022-${stamp}-${GITHUB_SHA::12}.sql"
+          backup=".deploy-runtime/backups/${name}"
+          verify=".deploy-runtime/backups/verify-${name}"
+          key="system-backups/d1/${name}"
+          npx wrangler d1 export DB --remote --config wrangler.release.jsonc --output="${backup}"
+          test -s "${backup}"
+          test "$(wc -c < "${backup}")" -gt 1024
+          grep -q "CREATE TABLE" "${backup}"
+          digest="$(sha256sum "${backup}" | awk '{print $1}')"
+          npx wrangler r2 object put "${R2_BUCKET}/${key}" --remote --config wrangler.release.jsonc --file="${backup}" --content-type="application/sql"
+          npx wrangler r2 object get "${R2_BUCKET}/${key}" --remote --config wrangler.release.jsonc --file="${verify}"
+          printf '%s  %s\n' "${digest}" "${verify}" | sha256sum --check --strict
+          echo "backup_key=${key}" >> "${GITHUB_OUTPUT}"
+          echo "backup_sha256=${digest}" >> "${GITHUB_OUTPUT}"
+      - name: D1 integrity and migration preflight
+        shell: bash
+        run: |
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA quick_check;" > .deploy-runtime/quick.json
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA foreign_key_check;" > .deploy-runtime/fk.json
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('master_import_batches','master_import_rows','master_import_sheet_stats');" > .deploy-runtime/preflight.json
+          node --input-type=module -e "import fs from 'node:fs';const rows=p=>(Array.isArray(p)?p:[p]).flatMap(x=>x.results||[]);const q=rows(JSON.parse(fs.readFileSync('.deploy-runtime/quick.json')));if(!q.some(x=>Object.values(x).includes('ok')))process.exit(1);const fk=rows(JSON.parse(fs.readFileSync('.deploy-runtime/fk.json')));if(fk.length)process.exit(1);const existing=rows(JSON.parse(fs.readFileSync('.deploy-runtime/preflight.json')));if(existing.length)process.exit(1);console.log('Production healthy; migration 0022 not yet applied.');"
+      - name: Store non-sensitive receipt
+        shell: bash
+        env:
+          BACKUP_KEY: ${{ steps.backup.outputs.backup_key }}
+          BACKUP_SHA256: ${{ steps.backup.outputs.backup_sha256 }}
+        run: |
+          node --input-type=module -e "import fs from 'node:fs';fs.writeFileSync('.deploy-runtime/gate-receipt.json',JSON.stringify({purpose:'pre-release-0022-gate',commit:process.env.GITHUB_SHA,backup_key:process.env.BACKUP_KEY,backup_sha256:process.env.BACKUP_SHA256,verified_at:new Date().toISOString()},null,2));"
+          npx wrangler r2 object put "${R2_BUCKET}/${BACKUP_KEY%.sql}.receipt.json" --remote --config wrangler.release.jsonc --file=.deploy-runtime/gate-receipt.json --content-type=application/json
+      - name: Remove runner backup copies
+        if: always()
+        shell: bash
+        run: rm -rf .deploy-runtime/backups
