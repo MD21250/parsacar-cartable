@@ -31,3 +31,8 @@ test("production evidence gate covers rows, sheets, relationships, storage, and 
   assert.match(worker, /gatePassed=batch\.status==='واردشده و آماده بازبینی'/);
   assert.match(importer, /assert\.equal\(evidence\.gatePassed, true/);
 });
+
+test("vehicle registry insert has one placeholder for each of its twelve values", () => {
+  assert.match(worker, /master_vehicle_registry \(batch_id,master_vehicle_id,vehicle_file_id,name,plate,model_year,color,source_hash,canonical_vehicle_id,match_status,match_reason,payload_json\) VALUES \(\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?\)/);
+  assert.doesNotMatch(worker, /master_vehicle_registry \(batch_id,master_vehicle_id,vehicle_file_id,name,plate,model_year,color,source_hash,canonical_vehicle_id,match_status,match_reason,payload_json\) VALUES \(\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?,\?\)/);
+});
