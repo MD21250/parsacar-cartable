@@ -177,6 +177,23 @@ function structuredFormTitle(formType, payload) {
   return FORM_DEFINITIONS[formType]?.label || "فرم پارساکار";
 }
 
+function randomDomainIntegerId() {
+  const values = new Uint32Array(1);
+  crypto.getRandomValues(values);
+  return 1_000_000_000 + (values[0] % 1_000_000_000);
+}
+
+function validSourceSubmissionId(value) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ""));
+}
+
+function domainStatusFor(formType, payload) {
+  if (formType === "manager_transaction") return "نیازمند تطبیق";
+  if (formType === "supplier_invoice") return payload.paymentStatus || "پرداخت‌نشده";
+  if (formType === "purchase_contract") return payload.deliveryStatus || "تحویل نشده";
+  return "ثبت‌شده";
+}
+
 function homeFor(userId) {
   if (MANAGERS.has(userId)) return "/manager-v18";
   if (userId === "alireza") return "/alireza-v18";
@@ -661,7 +678,10 @@ function publicFormRow(row) {
     plate: row.plate,
     title: row.title,
     payload,
-    status: row.status,
+    status: row.domain_status || row.status,
+    sourceStatus: row.status,
+    domainType: row.domain_type || null,
+    domainRecordId: row.domain_record_id || null,
     sourceType: row.source_type,
     createdBy: row.created_by,
     createdAt: row.created_at,
@@ -671,7 +691,7 @@ function publicFormRow(row) {
 }
 
 async function formRecord(env, formId) {
-  return env.DB.prepare("SELECT b.*,v.name AS vehicle_name,v.plate FROM business_forms b LEFT JOIN vehicles v ON v.id=b.vehicle_id WHERE b.id=?").bind(formId).first();
+  return env.DB.prepare("SELECT b.*,v.name AS vehicle_name,v.plate,r.domain_record_id,d.domain_type,d.status AS domain_status FROM business_forms b LEFT JOIN vehicles v ON v.id=b.vehicle_id LEFT JOIN domain_submission_routes r ON r.source_submission_id=b.id LEFT JOIN domain_records d ON d.id=r.domain_record_id WHERE b.id=?").bind(formId).first();
 }
 
 async function handleStructuredForms(request, env, ctx, profile) {
@@ -682,7 +702,7 @@ async function handleStructuredForms(request, env, ctx, profile) {
     const placeholders = viewTypes.map(() => "?").join(",");
     const ownOnly = EMPLOYEES.has(profile.id) ? " AND b.created_by_user_id=?" : "";
     const formArgs = EMPLOYEES.has(profile.id) ? [...viewTypes, profile.id] : viewTypes;
-    const formQuery = env.DB.prepare(`SELECT b.*,v.name AS vehicle_name,v.plate,(SELECT COUNT(*) FROM attachments a WHERE a.entity_type='business_form' AND a.entity_id=b.id) AS attachment_count FROM business_forms b LEFT JOIN vehicles v ON v.id=b.vehicle_id WHERE b.form_type IN (${placeholders})${ownOnly} ORDER BY b.entry_date DESC,b.created_at DESC LIMIT 300`).bind(...formArgs);
+    const formQuery = env.DB.prepare(`SELECT b.*,v.name AS vehicle_name,v.plate,r.domain_record_id,d.domain_type,d.status AS domain_status,(SELECT COUNT(*) FROM attachments a WHERE a.entity_type='business_form' AND a.entity_id=b.id) AS attachment_count FROM business_forms b LEFT JOIN vehicles v ON v.id=b.vehicle_id LEFT JOIN domain_submission_routes r ON r.source_submission_id=b.id LEFT JOIN domain_records d ON d.id=r.domain_record_id WHERE b.form_type IN (${placeholders})${ownOnly} ORDER BY b.entry_date DESC,b.created_at DESC LIMIT 300`).bind(...formArgs);
     const vehicleQuery = EMPLOYEES.has(profile.id)
       ? env.DB.prepare("SELECT id,name,plate,current_location,current_responsible FROM vehicles WHERE current_responsible=? OR EXISTS (SELECT 1 FROM work_orders w WHERE w.vehicle_id=vehicles.id AND (w.contractor=? OR w.delivered_by=?)) OR EXISTS (SELECT 1 FROM tasks t WHERE t.vehicle_id=vehicles.id AND (t.assignee=? OR t.collaborator=?)) ORDER BY updated_at DESC").bind(profile.fullName, profile.fullName, profile.fullName, profile.fullName, profile.fullName)
       : env.DB.prepare("SELECT id,name,plate,current_location,current_responsible FROM vehicles ORDER BY updated_at DESC");
@@ -709,26 +729,88 @@ async function handleStructuredForms(request, env, ctx, profile) {
     const payload = sanitizeFormPayload(formType, body.payload);
     const validationError = validateFormPayload(formType, payload, vehicleId);
     if (validationError) return jsonError(validationError, 400);
-    const id = crypto.randomUUID();
+    const requestedSourceId = cleanText(body.sourceSubmissionId, 80);
+    const id = validSourceSubmissionId(requestedSourceId) ? requestedSourceId : crypto.randomUUID();
+    const existing = await formRecord(env, id);
+    if (existing) {
+      if (String(existing.created_by_user_id || "") !== profile.id || String(existing.form_type || "") !== formType) {
+        return jsonError("شناسه ثبت قبلاً برای رکورد دیگری استفاده شده است", 409);
+      }
+      return Response.json({ form: publicFormRow(existing), duplicatePrevented: true }, { headers: { "cache-control": "no-store" } });
+    }
     const title = structuredFormTitle(formType, payload);
     const sourceType = cleanText(body.sourceType, 80) === "صدای مدیر" && profile.isManager ? "صدای مدیر" : "ثبت مستقیم";
     const payloadJson = JSON.stringify(payload);
+    const domainId = crypto.randomUUID();
+    const domainStatus = domainStatusFor(formType, payload);
     const statements = [
-      env.DB.prepare("INSERT INTO business_forms (id,form_type,entry_date,vehicle_id,title,payload_json,status,source_type,created_by_user_id,created_by) VALUES (?,?,?,?,?,?,'ثبت‌شده',?,?,?)").bind(id, formType, entryDate, vehicleId, title, payloadJson, sourceType, profile.id, profile.fullName),
+      env.DB.prepare("INSERT INTO business_forms (id,form_type,entry_date,vehicle_id,title,payload_json,status,source_type,created_by_user_id,created_by) VALUES (?,?,?,?,?,?,'ثبت منشأ',?,?,?)").bind(id, formType, entryDate, vehicleId, title, payloadJson, sourceType, profile.id, profile.fullName),
+      env.DB.prepare("INSERT INTO domain_records (id,domain_type,status,vehicle_id,created_by_user_id,created_by,occurred_on) VALUES (?,?,?,?,?,?,?)").bind(domainId, formType, domainStatus, vehicleId, profile.id, profile.fullName, entryDate),
+      env.DB.prepare("INSERT INTO domain_submission_routes (source_submission_id,form_type,domain_record_id) VALUES (?,?,?)").bind(id, formType, domainId),
       env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, `ثبت ${FORM_DEFINITIONS[formType].label}`, "business_form", id, JSON.stringify({ formType, entryDate, vehicleId, title, sourceType, payload })),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "ایجاد رکورد دامنه از ثبت منشأ", "domain_record", domainId, JSON.stringify({ sourceSubmissionId: id, formType, status: domainStatus })),
     ];
     if (formType === "daily_almanac") {
-      statements.push(env.DB.prepare("INSERT INTO daily_reports (reporter,vehicle_id,raw_text,structured_json,report_date,status) VALUES (?,?,?,?,?,'ثبت‌شده')").bind(profile.fullName, vehicleId, payload.workDone, payloadJson, entryDate));
+      statements.push(env.DB.prepare("INSERT INTO daily_events (id,source_submission_id,vehicle_id,event_date,work_done,problems,next_action,follow_up_at,created_by) VALUES (?,?,?,?,?,?,?,?,?)").bind(domainId, id, vehicleId, entryDate, payload.workDone, payload.problems || null, payload.nextAction || null, payload.followUpAt || null, profile.fullName));
+      if (payload.nextAction) {
+        const taskId = randomDomainIntegerId();
+        statements.push(
+          env.DB.prepare("INSERT INTO tasks (id,title,description,vehicle_id,assignee,created_by,due_at,priority,status) VALUES (?,?,?,?,?,?,?,'عادی','باز')").bind(taskId, payload.nextAction.slice(0, 240), payload.problems || payload.workDone || "", vehicleId, profile.fullName, profile.fullName, payload.followUpAt || null),
+          env.DB.prepare("INSERT INTO daily_event_tasks (daily_event_id,task_id) VALUES (?,?)").bind(domainId, taskId),
+        );
+      }
+    }
+    if (formType === "parts_movement") {
+      const normalizedItemKey = `${String(payload.itemName).trim().toLocaleLowerCase("fa-IR")}|${String(payload.unit || "عدد").trim().toLocaleLowerCase("fa-IR")}`;
+      const registeredItem = await env.DB.prepare("SELECT item_id FROM inventory_item_registry WHERE normalized_key=?").bind(normalizedItemKey).first();
+      const itemId = Number(registeredItem?.item_id || randomDomainIntegerId());
+      const movementId = randomDomainIntegerId();
+      if (!registeredItem) {
+        statements.push(
+          env.DB.prepare("INSERT INTO inventory_items (id,name,unit,quantity,minimum_quantity) VALUES (?,?,?,0,0)").bind(itemId, payload.itemName, payload.unit || "عدد"),
+          env.DB.prepare("INSERT INTO inventory_item_registry (normalized_key,item_id) VALUES (?,?)").bind(normalizedItemKey, itemId),
+        );
+      }
+      statements.push(
+        env.DB.prepare("INSERT INTO inventory_movements (id,item_id,vehicle_id,movement_type,quantity,performed_by,note) VALUES (?,?,?,?,?,?,?)").bind(movementId, itemId, vehicleId, payload.movementType, payload.quantity, profile.fullName, payload.note || payload.sourceOrDestination || null),
+        env.DB.prepare("INSERT INTO inventory_movement_sources (source_submission_id,domain_record_id,movement_id) VALUES (?,?,?)").bind(id, domainId, movementId),
+      );
     }
     if (formType === "manager_transaction") {
-      statements.push(env.DB.prepare("INSERT INTO finance_transactions (transaction_type,amount_rial,vehicle_id,counterparty,source_account,destination_account,occurred_at,tracking_ref,bank_status,source_type,confidence,review_status,description,created_by,updated_by) VALUES (?,?,?,?,?,?,?,?,?,'یادداشت مهندس','باز/نیازمند بررسی','نیازمند بررسی',?,?,?)")
-        .bind(payload.transactionType, payload.amountRial, vehicleId, payload.counterparty || null, payload.sourceAccount || null, payload.destinationAccount || null, `${entryDate}T12:00`, payload.trackingRef || null, "نیازمند تطبیق", payload.description || null, profile.fullName, profile.fullName));
+      statements.push(env.DB.prepare("INSERT INTO financial_claims (id,source_submission_id,claim_type,amount_rial,vehicle_id,counterparty,source_account,destination_account,tracking_ref,description,review_status,claimed_on,created_by) VALUES (?,?,?,?,?,?,?,?,?,?, 'نیازمند تطبیق',?,?)")
+        .bind(domainId, id, payload.transactionType, payload.amountRial, vehicleId, payload.counterparty || null, payload.sourceAccount || null, payload.destinationAccount || null, payload.trackingRef || null, payload.description || null, entryDate, profile.fullName));
+    }
+    if (formType === "supplier_invoice") {
+      const lineId = crypto.randomUUID();
+      statements.push(
+        env.DB.prepare("INSERT INTO supplier_invoices (id,source_submission_id,supplier_name,invoice_number,invoice_date,total_amount_rial,settlement_status,description,vehicle_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(domainId, id, payload.supplierName, payload.invoiceNumber || null, entryDate, payload.amountRial, payload.paymentStatus || "پرداخت‌نشده", payload.description || null, vehicleId, profile.fullName),
+        env.DB.prepare("INSERT INTO supplier_invoice_lines (id,invoice_id,description,quantity,line_amount_rial) VALUES (?,?,?,1,?)").bind(lineId, domainId, payload.relatedService || payload.description || "شرح ثبت‌نشده", payload.amountRial),
+      );
+    }
+    if (formType === "purchase_contract") {
+      statements.push(env.DB.prepare("INSERT INTO vehicle_deals (id,source_submission_id,vehicle_id,deal_kind,counterparty,total_price_rial,deposit_rial,commission_rial,delivery_status,deal_date,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)").bind(domainId, id, vehicleId, payload.contractKind, payload.counterparty, payload.totalPriceRial, payload.depositRial, payload.commissionRial, payload.deliveryStatus || "تحویل نشده", entryDate, profile.fullName));
+      if (payload.paymentPlan) statements.push(env.DB.prepare("INSERT INTO deal_payment_schedules (id,deal_id,schedule_text) VALUES (?,?,?)").bind(crypto.randomUUID(), domainId, payload.paymentPlan));
+      if (payload.checks) statements.push(env.DB.prepare("INSERT INTO deal_checks (id,deal_id,check_text) VALUES (?,?,?)").bind(crypto.randomUUID(), domainId, payload.checks));
+      if (payload.obligations) statements.push(env.DB.prepare("INSERT INTO deal_obligations (id,deal_id,obligation_text) VALUES (?,?,?)").bind(crypto.randomUUID(), domainId, payload.obligations));
+    }
+    if (formType === "vehicle_handover") {
+      const movementId = randomDomainIntegerId();
+      const vehicle = await env.DB.prepare("SELECT current_location FROM vehicles WHERE id=?").bind(vehicleId).first();
+      const incoming = ["ورود خودرو", "بازگشت خودرو"].includes(payload.direction);
+      const fromLocation = incoming ? payload.counterparty : (vehicle?.current_location || "نامشخص");
+      const toLocation = incoming ? (payload.location || vehicle?.current_location || "مجموعه") : (payload.location || payload.counterparty);
+      const documentsJson = JSON.stringify({ registrationDocument: payload.registrationDocument, vehicleCard: payload.vehicleCard, insuranceDocument: payload.insuranceDocument, saleContract: payload.saleContract, greenCard: payload.greenCard });
+      const equipmentJson = JSON.stringify({ jack: payload.jack, wheelWrench: payload.wheelWrench, jackRod: payload.jackRod, spareTire: payload.spareTire, spareKey: payload.spareKey, multimedia: payload.multimedia });
+      statements.push(
+        env.DB.prepare("INSERT INTO vehicle_movements (id,vehicle_id,from_location,to_location,purpose,handed_to,moved_by) VALUES (?,?,?,?,?,?,?)").bind(movementId, vehicleId, fromLocation, toLocation, payload.direction, payload.counterparty, profile.fullName),
+        env.DB.prepare("INSERT INTO vehicle_movement_snapshots (source_submission_id,domain_record_id,movement_id,odometer,documents_json,equipment_json,body_condition,missing_items) VALUES (?,?,?,?,?,?,?,?)").bind(id, domainId, movementId, payload.odometer, documentsJson, equipmentJson, payload.bodyCondition || null, payload.missingItems || null),
+      );
     }
     await env.DB.batch(statements);
     if (["manager_transaction", "supplier_invoice"].includes(formType) && profile.id !== "zahra") {
       await createNotification(env, ctx, "zahra", profile.id, "فرم مالی جدید", title, `ثبت‌کننده: ${profile.fullName} · نیازمند کنترل مالی`, "/forms-v18", "business_form", id, "normal");
     }
-    return Response.json({ form: { id, formType, entryDate, vehicleId, title, payload, status: "ثبت‌شده", sourceType, createdBy: profile.fullName } }, { status: 201 });
+    return Response.json({ form: { id, formType, entryDate, vehicleId, title, payload, status: domainStatus, sourceStatus: "ثبت منشأ", domainType: formType, domainRecordId: domainId, sourceType, createdBy: profile.fullName } }, { status: 201 });
   }
 
   const attachmentMatch = url.pathname.match(/^\/api\/forms\/([^/]+)\/attachments$/);
