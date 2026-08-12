@@ -4,6 +4,18 @@ All material changes to Parsacar Cartable are recorded here.
 
 ## [Unreleased]
 
+### Added
+
+- Added a fully isolated five-vehicle lifecycle archive with synthetic people, bank, warehouse, documents, costs, inventory movements, employee performance, closed cases, bank reconciliation, and per-vehicle profit/loss evidence.
+- Added complete master-row dispositions, supplier and party registry, exact bank/card/IBAN directory, voice booklet and lexicon, and relationship edges so uncertain rows stay searchable and can be linked through the review center without changing live stock or finance.
+- Added an exact-match bank print page that resolves missing owner names from the master identifier directory, exposes conflicts instead of guessing, and prints confirmed transactions with cost/invoice allocations.
+- Added a strict all-curated-sheet import gate and a package verifier; the old 4,708-row package is rejected because it covers only 30 of 66 curated sheets.
+
+### Fixed
+
+- Extended master projection across vehicle, operations, documents, inventory, bank, settlement, supplier, party, and later chat sheets, including the complete vehicle 31666 person/part history sample.
+- Enriched all six voice-to-form draft types from the master lexicon while keeping every result confirmation-only.
+
 ### Fixed
 
 - Made structured parts forms update the live balance atomically, reject negative stock, and preserve before/delta/after audit evidence.
