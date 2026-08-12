@@ -10,6 +10,9 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- A single-source domain event core for all six Forms Center workflows: daily events and follow-up tasks, inventory movements, unverified financial claims, supplier invoices and lines, vehicle deals and obligations, and vehicle movement document/equipment snapshots.
+- Idempotent source submission identifiers and source-to-domain routing prevent a retry or a second module from creating the same operational event twice; existing generic form records are preserved in a controlled review queue.
+
 - An evidence-based employee performance panel for managers, derived from task completion, due dates, manager review outcomes, rework, and the employee's own daily reports. Provisional scores require a minimum sample and are explicitly not a payroll or disciplinary ranking.
 
 - An owner-approved, one-time Release 0020 operation that validates `main`, stores and verifies a complete D1 backup in the private Parsacar R2 bucket, applies only the additive finance-inquiry migration, verifies schema and foreign keys, then deploys and smoke-tests the Worker.
@@ -30,6 +33,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Changed
 
+- The Forms Center now starts a real domain process and displays its canonical status instead of acting as an independent parallel ledger. Manager financial notes remain claims requiring reconciliation and never become confirmed bank transactions automatically.
 - Dashboard typography is larger and the visual system now uses a warm workspace background, stronger surface boundaries, denser information hierarchy, and controlled orange accents inspired by the preferred earlier design.
 - Vehicle dossier navigation uses a wrapped mobile grid rather than horizontal scrolling.
 - Mobile navigation, tabs, dialogs, dashboards, task forms, finance pages, and action grids now reflow without horizontal page scrolling or clipped controls.

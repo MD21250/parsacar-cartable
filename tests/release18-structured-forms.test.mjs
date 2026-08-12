@@ -32,10 +32,10 @@ for (const title of ["سالنامه و گزارش روزانه", "گردش رو
   match(workerSource, new RegExp(title), `server catalog includes ${title}`);
 }
 
-match(workerSource, /یادداشت مهندس.*باز\/نیازمند بررسی.*نیازمند بررسی/, "manager notes remain unverified until bank reconciliation");
+match(workerSource, /INSERT INTO financial_claims[\s\S]*نیازمند تطبیق/, "manager notes remain unverified claims until bank reconciliation");
 match(workerSource, /allowedFormTypes\(profile, "create"\)/, "server enforces form creation permissions");
 match(workerSource, /entity_type='business_form'/, "attachments are scoped to business forms");
-match(formsHtml, /شش فرم مستقل و قابل حسابرسی/, "form center explains the six independent forms");
+match(formsHtml, /شش مسیر یکپارچه و قابل حسابرسی/, "form center explains the six integrated process launchers");
 match(formsJs, /15\*1024\*1024/, "client enforces the attachment size boundary");
 match(voiceHtml, /انتقال متن به یکی از شش فرم/, "voice can transfer its corrected text to the form center");
 match(voiceJs, /parsacar_voice_form_draft/, "corrected voice text is passed without automatic registration");
@@ -69,7 +69,8 @@ const managerEnv = envFor("pejman");
 const dailyResponse = await worker.fetch(postForm("pejman", { formType: "daily_almanac", entryDate: "2026-08-09", payload: { workDone: "پیگیری ورود خودرو و کنترل مدارک" } }), managerEnv, {});
 assert.equal(dailyResponse.status, 201, "manager can create a daily almanac form"); checks += 1;
 assert.ok(managerEnv.batches.flat().some(s => s.sql.startsWith("INSERT INTO business_forms")), "new form is stored in business_forms"); checks += 1;
-assert.ok(managerEnv.batches.flat().some(s => s.sql.startsWith("INSERT INTO daily_reports")), "daily form remains visible in legacy daily report views"); checks += 1;
+assert.ok(managerEnv.batches.flat().some(s => s.sql.startsWith("INSERT INTO daily_events")), "daily form creates one canonical daily event"); checks += 1;
+assert.ok(managerEnv.batches.flat().some(s => s.sql.startsWith("INSERT INTO domain_submission_routes")), "source submission is routed to its canonical domain record"); checks += 1;
 
 const alirezaEnv = envFor("alireza");
 const forbiddenFinancial = await worker.fetch(postForm("alireza", { formType: "manager_transaction", entryDate: "2026-08-09", payload: { transactionType: "پرداخت", amountToman: 1000 } }), alirezaEnv, {});
