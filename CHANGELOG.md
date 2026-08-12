@@ -16,6 +16,8 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- A categorized master-data review center with conflict-safe vehicle/person/part linking, assignment, duplicate handling, evidence confirmation, rejection/reopening, optimistic concurrency, immutable source hashes, and an auditable decision history. Financial evidence confirmation explicitly does not create a canonical bank transaction.
+
 - A reviewed relationship graph for master data: exact full-plate vehicle matching/creation, source-backed historical vehicle events, explicit performer links, historical part consumption, manager performance evidence, vehicle dossier history, and operations inventory history without changing live stock balances or treating uncertain finance as canonical.
 
 - A manager-only, resumable master-data import console that verifies the approved XLSX and JSONL hashes in the browser and Worker, stores the source workbook in private R2, imports rows idempotently in bounded D1 batches, and finalizes only after exact row/hash counts succeed.

@@ -1,6 +1,6 @@
 import legacyWorker from "./legacy-core.js";
 
-const VERSION = "19.2.0";
+const VERSION = "19.3.0";
 const MANAGERS = new Set(["pejman", "mobin"]);
 const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
 const FINANCE = new Set(["pejman", "mobin", "zahra"]);
@@ -44,6 +44,7 @@ const pageGroups = [
   { paths: ["/forms", "/forms-v18", "/forms-v18.html"], asset: "/forms-v18.html", allowed: FORM_USERS },
   { paths: ["/notifications", "/notifications-setup", "/notifications-v16", "/notifications-v16.html", "/notifications-v17", "/notifications-v17.html", "/notifications-v18", "/notifications-v18.html"], asset: "/notifications-v18.html", allowed: FORM_USERS },
   { paths: ["/master-data", "/master-data-v19", "/master-data-v19.html"], asset: "/master-data-v19.html", allowed: FINANCE },
+  { paths: ["/master-review", "/master-review-v19", "/master-review-v19.html"], asset: "/master-review-v19.html", allowed: FINANCE },
 ].map((group) => ({ ...group, paths: new Set(group.paths.flatMap((path) => [path, `${path}/`])) }));
 
 function base64Url(bytes) {
@@ -1316,6 +1317,23 @@ async function handleMasterData(request, env, profile) {
     for (const key of ["vehicles","events","people","parts"]) if (Number(counts?.[key])!==Number(expected?.[key])) return jsonError(`کنترل پیوستگی ${key} ناموفق است`,409);
     const sample=await env.DB.prepare("SELECT r.canonical_vehicle_id,(SELECT COUNT(*) FROM master_operational_events e WHERE e.batch_id=r.batch_id AND e.master_vehicle_id=r.master_vehicle_id) AS events,(SELECT COUNT(*) FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id WHERE e.batch_id=r.batch_id AND e.master_vehicle_id=r.master_vehicle_id) AS parts FROM master_vehicle_registry r WHERE r.batch_id=? AND r.master_vehicle_id='VEH-31666'").bind(batchId).first();
     if (sample && (!sample.canonical_vehicle_id || Number(sample.events)<1 || Number(sample.parts)<1)) return jsonError("کنترل نمونه خودروی 31666 و مصرف قطعات آن ناموفق است",409);
+    await env.DB.batch([
+      env.DB.prepare(`INSERT OR IGNORE INTO master_review_cases (id,batch_id,source_hash,source_entity_type,source_entity_id,category,subject,summary,priority)
+        SELECT 'review:vehicle:'||batch_id||':'||substr(source_hash,1,20),batch_id,source_hash,'vehicle_registry',master_vehicle_id,'هویت خودرو',name||' · '||COALESCE(plate,'بدون پلاک'),COALESCE(match_reason,'تطبیق خودرو نیازمند تصمیم است'),'مهم'
+        FROM master_vehicle_registry WHERE batch_id=? AND match_status NOT IN ('تطبیق قطعی پلاک','تطبیق قطعی شناسه','ایجاد از پلاک کامل')`).bind(batchId),
+      env.DB.prepare(`INSERT OR IGNORE INTO master_review_cases (id,batch_id,source_hash,source_entity_type,source_entity_id,category,subject,summary,priority)
+        SELECT 'review:event:'||batch_id||':'||substr(source_hash,1,20),batch_id,source_hash,'event',id,
+          CASE WHEN amount_rial IS NOT NULL OR event_type LIKE '%پرداخت%' OR event_type LIKE '%خرید%' OR event_type LIKE '%فروش%' THEN 'مالی/بانکی'
+               WHEN event_type LIKE '%قطعه%' OR event_type LIKE '%انبار%' OR description LIKE '%مصرف%' THEN 'قطعه/انبار'
+               WHEN canonical_vehicle_id IS NULL AND master_vehicle_id IS NOT NULL THEN 'هویت خودرو'
+               ELSE 'رویداد عملیاتی' END,
+          COALESCE(source_record_id,event_type),description,
+          CASE WHEN canonical_vehicle_id IS NULL AND master_vehicle_id IS NOT NULL THEN 'مهم' WHEN amount_rial IS NOT NULL THEN 'مهم' ELSE 'عادی' END
+        FROM master_operational_events WHERE batch_id=? AND (record_state='نیازمند بازبینی' OR amount_rial IS NOT NULL OR (master_vehicle_id IS NOT NULL AND canonical_vehicle_id IS NULL))`).bind(batchId),
+      env.DB.prepare(`INSERT OR IGNORE INTO master_review_cases (id,batch_id,source_hash,source_entity_type,source_entity_id,category,subject,summary,priority)
+        SELECT 'review:duplicate:'||batch_id||':'||substr(source_hash,1,20),batch_id,source_hash,'event',id,'تکرار/همپوشانی',COALESCE(source_record_id,event_type),description,'مهم'
+        FROM master_operational_events WHERE batch_id=? AND (payload_json LIKE '%ریسک دوباره‌شماری%' OR payload_json LIKE '%تکرار%')`).bind(batchId),
+    ]);
     const batch=await env.DB.prepare("SELECT rules_json FROM master_import_batches WHERE id=?").bind(batchId).first(); let rules={};try{rules=JSON.parse(String(batch?.rules_json||"{}"))}catch{} rules.relationship_projection={completed:true,...Object.fromEntries(["vehicles","events","people","parts"].map((key)=>[key,Number(counts[key])]))};
     await env.DB.prepare("UPDATE master_import_batches SET rules_json=? WHERE id=?").bind(JSON.stringify(rules),batchId).run();
     return Response.json({ok:true,counts,sample31666:sample||null});
@@ -1364,6 +1382,60 @@ async function handleMasterData(request, env, profile) {
     const headers = new Headers(); object.writeHttpMetadata(headers); headers.set("content-type","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); headers.set("content-disposition",`attachment; filename*=UTF-8''${encodeURIComponent(String(batch.source_name))}`); headers.set("cache-control","private, no-store"); return new Response(object.body,{headers});
   }
   return jsonError("مسیر آرشیو مادر پیدا نشد", 404);
+}
+
+async function handleMasterReview(request, env, profile) {
+  const url=new URL(request.url);
+  if (!url.pathname.startsWith("/api/master-review/")) return null;
+  if (!profile.canFinance) return jsonError("مرکز بازبینی فقط برای مدیریت و نقش مالی مجاز است",403);
+  if (url.pathname==="/api/master-review/bootstrap" && request.method==="GET") {
+    const [counts,vehicles,people,items]=await Promise.all([
+      env.DB.prepare("SELECT status,category,COUNT(*) AS count FROM master_review_cases GROUP BY status,category ORDER BY status,category").all(),
+      env.DB.prepare("SELECT id,name,plate,status FROM vehicles ORDER BY sold,name,plate LIMIT 1000").all(),
+      env.DB.prepare("SELECT id,full_name,role FROM people WHERE active=1 ORDER BY full_name").all(),
+      env.DB.prepare("SELECT id,name,unit,quantity FROM inventory_items ORDER BY name LIMIT 1000").all(),
+    ]);
+    return Response.json({counts:counts.results,vehicles:vehicles.results,people:people.results,items:items.results,canReviewAll:profile.isManager,financeOnly:profile.id==="zahra"},{headers:{"cache-control":"private, no-store"}});
+  }
+  if (url.pathname==="/api/master-review/cases" && request.method==="GET") {
+    const category=cleanText(url.searchParams.get("category"),60); const status=cleanText(url.searchParams.get("status"),40); const query=cleanText(url.searchParams.get("q"),240); const assigned=cleanText(url.searchParams.get("assigned"),30); const limit=Math.min(100,Math.max(1,Number(url.searchParams.get("limit")||50))); const offset=Math.max(0,Number(url.searchParams.get("offset")||0));
+    const where=["1=1"],args=[]; if(category){where.push("c.category=?");args.push(category)} if(status){where.push("c.status=?");args.push(status)} if(assigned){where.push("c.assigned_to=?");args.push(assigned)} if(query){where.push("(c.subject LIKE ? ESCAPE '\\\\' OR c.summary LIKE ? ESCAPE '\\\\' OR c.source_hash LIKE ?)");const safe=`%${query.replace(/[\\%_]/g,"\\$&")}%`;args.push(safe,safe,`%${query}%`)} args.push(limit,offset);
+    const rows=await env.DB.prepare(`SELECT c.*,e.occurred_on,e.event_type,e.amount_rial,e.record_state,e.master_vehicle_id,e.canonical_vehicle_id,
+      r.name AS registry_name,r.plate AS registry_plate,r.match_status,r.match_reason,p.full_name AS assigned_name
+      FROM master_review_cases c
+      LEFT JOIN master_operational_events e ON c.source_entity_type='event' AND e.id=c.source_entity_id
+      LEFT JOIN master_vehicle_registry r ON c.source_entity_type='vehicle_registry' AND r.batch_id=c.batch_id AND r.master_vehicle_id=c.source_entity_id
+      LEFT JOIN people p ON p.id=c.assigned_to
+      WHERE ${where.join(" AND ")}
+      ORDER BY CASE c.status WHEN 'باز' THEN 0 WHEN 'در حال بررسی' THEN 1 WHEN 'تأیید مدرک' THEN 2 WHEN 'حل‌شده' THEN 3 ELSE 4 END,CASE c.priority WHEN 'فوری' THEN 0 WHEN 'مهم' THEN 1 ELSE 2 END,c.updated_at DESC LIMIT ? OFFSET ?`).bind(...args).all();
+    return Response.json({cases:rows.results.map((row)=>{let resolution={};try{resolution=JSON.parse(String(row.resolution_json||"{}"))}catch{}return{...row,resolution,resolution_json:undefined}})},{headers:{"cache-control":"private, no-store"}});
+  }
+  const match=url.pathname.match(/^\/api\/master-review\/cases\/([^/]+)$/);
+  if (match && request.method==="GET") {
+    const id=decodeURIComponent(match[1]); const item=await env.DB.prepare("SELECT * FROM master_review_cases WHERE id=?").bind(id).first(); if(!item)return jsonError("پرونده بازبینی پیدا نشد",404); const decisions=await env.DB.prepare("SELECT actor_name,action,note,after_json,created_at FROM master_review_decisions WHERE case_id=? ORDER BY created_at DESC").bind(id).all(); return Response.json({case:item,decisions:decisions.results},{headers:{"cache-control":"private, no-store"}});
+  }
+  if (match && request.method==="PATCH") {
+    const id=decodeURIComponent(match[1]); const input=await request.json().catch(() => ({})); const action=cleanText(input?.action,40); const expectedVersion=Number(input?.version); const note=cleanText(input?.note,1200)||null;
+    const before=await env.DB.prepare("SELECT * FROM master_review_cases WHERE id=?").bind(id).first(); if(!before)return jsonError("پرونده بازبینی پیدا نشد",404); if(!profile.isManager && !(profile.id==="zahra"&&before.category==="مالی/بانکی"))return jsonError("این دسته فقط توسط مدیر قابل تصمیم‌گیری است",403); if(!Number.isInteger(expectedVersion)||expectedVersion!==Number(before.version))return jsonError("این پرونده هم‌زمان تغییر کرده است؛ تازه‌سازی کنید",409);
+    const claim=await env.DB.prepare("UPDATE master_review_cases SET status='در حال بررسی',version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND version=?").bind(id,expectedVersion).run(); if(Number(claim?.meta?.changes??claim?.changes??0)!==1)return jsonError("این پرونده هم‌زمان تغییر کرده است؛ تازه‌سازی کنید",409);
+    let finalStatus=String(before.status),resolution={};
+    try {
+      if(action==="assign") { const target=cleanText(input?.assignedTo,30); if(!["pejman","mobin","zahra"].includes(target))throw new Error("مسئول بررسی معتبر نیست"); await env.DB.prepare("UPDATE master_review_cases SET assigned_to=? WHERE id=?").bind(target,id).run(); finalStatus="در حال بررسی";resolution={assignedTo:target}; }
+      else if(action==="link_vehicle") { if(!profile.isManager)throw new Error("اتصال خودرو فقط توسط مدیر مجاز است"); const vehicleId=cleanText(input?.vehicleId,80); if(!await env.DB.prepare("SELECT id FROM vehicles WHERE id=?").bind(vehicleId).first())throw new Error("خودروی انتخاب‌شده پیدا نشد"); if(before.source_entity_type==="event")await env.DB.prepare("UPDATE master_operational_events SET canonical_vehicle_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(vehicleId,before.source_entity_id).run(); else if(before.source_entity_type==="vehicle_registry"){await env.DB.batch([env.DB.prepare("UPDATE master_vehicle_registry SET canonical_vehicle_id=?,match_status='تأیید دستی مدیر',match_reason=?,updated_at=CURRENT_TIMESTAMP WHERE batch_id=? AND master_vehicle_id=?").bind(vehicleId,note||"اتصال دستی در مرکز بازبینی",before.batch_id,before.source_entity_id),env.DB.prepare("UPDATE master_operational_events SET canonical_vehicle_id=?,updated_at=CURRENT_TIMESTAMP WHERE batch_id=? AND master_vehicle_id=?").bind(vehicleId,before.batch_id,before.source_entity_id)])}else throw new Error("این پرونده قابلیت اتصال خودرو ندارد"); finalStatus="حل‌شده";resolution={vehicleId,meaning:"اتصال هویت؛ بدون قطعی‌سازی مبلغ"}; }
+      else if(action==="link_person") { if(!profile.isManager||before.source_entity_type!=="event")throw new Error("اتصال مجری برای این پرونده مجاز نیست"); const personId=cleanText(input?.personId,30); if(!KNOWN_USERS.has(personId)||!await env.DB.prepare("SELECT id FROM people WHERE id=?").bind(personId).first())throw new Error("شخص انتخاب‌شده معتبر نیست"); await env.DB.prepare("INSERT INTO master_event_people (event_id,person_id,person_name,relation_role,match_state) VALUES (?,?,?,?,?) ON CONFLICT(event_id,person_id,relation_role) DO UPDATE SET match_state=excluded.match_state").bind(before.source_entity_id,personId,FULL_NAMES[personId],"مجری/پیگیری","تأیید دستی مدیر").run(); finalStatus="حل‌شده";resolution={personId,relationRole:"مجری/پیگیری"}; }
+      else if(action==="link_part") { if(!profile.isManager||before.source_entity_type!=="event")throw new Error("اتصال قطعه برای این پرونده مجاز نیست"); let itemName=cleanText(input?.itemName,300),unit=cleanText(input?.unit,30)||null; const itemId=Number(input?.itemId); if(Number.isInteger(itemId)&&itemId>0){const item=await env.DB.prepare("SELECT name,unit FROM inventory_items WHERE id=?").bind(itemId).first();if(!item)throw new Error("قلم انبار پیدا نشد");itemName=String(item.name);unit=String(item.unit)} const quantity=Number(input?.quantity);const movementType=cleanText(input?.movementType,40);if(!itemName||!Number.isFinite(quantity)||quantity<=0||!["مصرف","تحویل","ورود"].includes(movementType))throw new Error("قطعه، تعداد و نوع گردش معتبر الزامی است");await env.DB.prepare("INSERT INTO master_event_parts (event_id,item_name,quantity,unit,movement_type,match_state) VALUES (?,?,?,?,?,'تأیید دستی مدیر') ON CONFLICT(event_id,item_name,movement_type) DO UPDATE SET quantity=excluded.quantity,unit=excluded.unit,match_state=excluded.match_state").bind(before.source_entity_id,itemName,quantity,unit,movementType).run();finalStatus="حل‌شده";resolution={itemId:Number.isInteger(itemId)?itemId:null,itemName,quantity,unit,movementType,liveStockChanged:false}; }
+      else if(action==="confirm_evidence") { finalStatus="تأیید مدرک";resolution={evidenceConfirmed:true,canonicalBankTransactionCreated:false,liveInventoryChanged:false}; }
+      else if(action==="duplicate") { const duplicateOf=cleanText(input?.duplicateOf,120);if(!duplicateOf||duplicateOf===id||!await env.DB.prepare("SELECT id FROM master_review_cases WHERE id=?").bind(duplicateOf).first())throw new Error("پرونده مرجع تکرار معتبر نیست");finalStatus="تکراری";resolution={duplicateOf}; }
+      else if(action==="reject") { if(!note)throw new Error("دلیل رد الزامی است");finalStatus="ردشده";resolution={rejected:true}; }
+      else if(action==="reopen") { finalStatus="باز";resolution={reopened:true}; }
+      else throw new Error("اقدام بازبینی معتبر نیست");
+      await env.DB.prepare("UPDATE master_review_cases SET status=?,resolution_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND version=?").bind(finalStatus,JSON.stringify(resolution),id,expectedVersion+1).run();
+      const after=await env.DB.prepare("SELECT * FROM master_review_cases WHERE id=?").bind(id).first();
+      await env.DB.batch([env.DB.prepare("INSERT INTO master_review_decisions (id,case_id,actor_id,actor_name,action,note,before_json,after_json) VALUES (?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,profile.id,profile.fullName,action,note,JSON.stringify(before),JSON.stringify(after)),env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?)").bind(profile.fullName,`تصمیم مرکز بازبینی: ${action}`,"master_review_case",id,JSON.stringify(before),JSON.stringify(after))]);
+      return Response.json({ok:true,case:after});
+    } catch(error) { await env.DB.prepare("UPDATE master_review_cases SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND version=?").bind(String(before.status),id,expectedVersion+1).run().catch(()=>{}); return jsonError(cleanText(error?.message,300)||"ثبت تصمیم ناموفق بود",400); }
+  }
+  return jsonError("مسیر مرکز بازبینی پیدا نشد",404);
 }
 
 async function handleMasterInventory(request, env, ctx, profile) {
@@ -1645,6 +1717,8 @@ async function handleApi(request, env, ctx) {
   if (pushResponse) return pushResponse;
   const formsResponse = await handleStructuredForms(request, env, ctx, profile);
   if (formsResponse) return formsResponse;
+  const masterReviewResponse = await handleMasterReview(request, env, profile);
+  if (masterReviewResponse) return masterReviewResponse;
   const masterInventoryResponse = await handleMasterInventory(request, env, ctx, profile);
   if (masterInventoryResponse) return masterInventoryResponse;
   const masterDataResponse = await handleMasterData(request, env, profile);

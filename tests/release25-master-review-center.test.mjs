@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
+const read=(file)=>readFile(path.join(root,file),"utf8");
+const [worker,migration,html,client,archive]=await Promise.all([read("src/worker-v18.js"),read("drizzle/0024_master_review_center.sql"),read("public/master-review-v19.html"),read("public/master-review-v19.js"),read("public/master-data-v19.html")]);
+
+assert.match(worker,/const VERSION = "19\.3\.0"/);
+assert.match(worker,/asset: "\/master-review-v19\.html", allowed: FINANCE/);
+assert.match(worker,/async function handleMasterReview/);
+assert.match(worker,/profile\.id==="zahra"&&before\.category==="مالی\/بانکی"/);
+assert.match(worker,/expectedVersion!==Number\(before\.version\)/);
+assert.match(worker,/canonicalBankTransactionCreated:false/);
+assert.match(worker,/liveInventoryChanged:false/);
+for(const action of ["assign","link_vehicle","link_person","link_part","confirm_evidence","duplicate","reject","reopen"])assert.ok(worker.includes(`action===\"${action}\"`));
+assert.match(worker,/INSERT INTO master_review_decisions/);
+assert.match(worker,/تصمیم مرکز بازبینی/);
+assert.match(worker,/ریسک دوباره‌شماری/);
+assert.match(migration,/CREATE TABLE IF NOT EXISTS `master_review_cases`/);
+assert.match(migration,/CREATE TABLE IF NOT EXISTS `master_review_decisions`/);
+assert.match(migration,/UNIQUE \(`batch_id`,`source_hash`,`category`\)/);
+assert.match(migration,/`version` integer NOT NULL DEFAULT 0/);
+assert.doesNotMatch(migration,/DELETE FROM|DROP TABLE/i);
+assert.match(html,/صف بازبینی اطلاعات مادر/);
+assert.match(html,/اتصال خودرو/);
+assert.match(html,/تأیید صحت مدرک/);
+assert.match(archive,/مرکز بازبینی/);
+assert.doesNotMatch(client,/innerHTML/);
+assert.match(client,/textContent/);
+assert.match(client,/\/api\/master-review\/cases/);
+console.log("Release 25 master review center checks passed");
