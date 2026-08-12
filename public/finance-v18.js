@@ -1,4 +1,4 @@
-const state = { profile:null, transactions:[], vehicles:[], contacts:[], attachments:[], questions:[], recorders:[], inquiries:[], inquiryRecipients:[], inquiryMessages:[], inquiryAttachments:[], inquiryRespondents:[], supplierInvoices:[], vehicleDeals:[], reconciliations:[], filter:"" };
+const state = { profile:null, transactions:[], vehicles:[], contacts:[], attachments:[], questions:[], recorders:[], inquiries:[], inquiryRecipients:[], inquiryMessages:[], inquiryAttachments:[], inquiryRespondents:[], supplierInvoices:[], vehicleDeals:[], reconciliations:[], masterSuppliers:[], bankDirectory:[], filter:"" };
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[character]));
@@ -228,7 +228,9 @@ async function load() {
   $("#userName").textContent = data.profile.fullName;
   $("#userRole").textContent = data.profile.role;
   $("#vehicleSelect").innerHTML = '<option value="">بدون خودرو / نامشخص</option>' + data.vehicles.map((vehicle) => `<option value="${esc(vehicle.id)}">${esc(vehicle.name)} · ${esc(vehicle.plate || vehicle.id)}</option>`).join("");
-  $("#contacts").innerHTML = data.contacts.map((contact) => `<option value="${esc(contact.display_name)}">`).join("");
+  const contactNames=[...new Set([...data.contacts.map((contact)=>contact.display_name),...(data.masterSuppliers||[]).map((supplier)=>supplier.display_name)].filter(Boolean))];
+  $("#contacts").innerHTML = contactNames.map((name) => `<option value="${esc(name)}">`).join("");
+  $("#bankPrintIdentifier").innerHTML='<option value="">انتخاب از دفترچه شناسه‌های بانکی</option>'+(data.bankDirectory||[]).map((item)=>`<option value="${esc(item.identifier_value)}">${esc(item.bank_name||item.identifier_type||'بانک')} · ${esc(item.identifier_value)} · ${esc(item.resolved_owner_name||(Number(item.owner_count)>1?'مالک متعارض':'بدون نام'))}</option>`).join('');
   $("#questionAssignee").innerHTML = '<option value="">ثبت‌کننده تراکنش (خودکار)</option>' + data.recorders.map((person) => `<option value="${esc(person.id)}">${esc(person.full_name)}</option>`).join("");
   $("#inquiryRecipients").innerHTML = data.inquiryRespondents.map((person) => `<label><input type="checkbox" name="recipients" value="${esc(person.id)}" checked><span>${esc(person.fullName)}</span></label>`).join("");
   $("#inquiryVehicle").innerHTML = '<option value="">بدون اتصال به خودرو</option>' + data.vehicles.map((vehicle) => `<option value="${esc(vehicle.id)}">${esc(vehicle.name)} · ${esc(vehicle.plate || vehicle.id)}</option>`).join("");
@@ -514,6 +516,7 @@ $("#form [name='amount']").oninput = $("#form [name='amountUnit']").onchange = (
   $("#amountPreview").textContent = `${toman(rial)} · ${rial.toLocaleString("fa-IR")} ریال`;
 };
 $("#sepidarExport").onclick = $("#sepidarExportSecondary").onclick = exportSepidar;
+$("#openBankPrint").onclick=()=>{const value=$("#bankPrintIdentifier").value;if(!value){toast("ابتدا حساب، کارت یا شبا را انتخاب کنید.",true);return}window.open(`/bank-print-v20?identifier=${encodeURIComponent(value)}`,"_blank","noopener")};
 $("#logout").onclick = async (event) => { event.preventDefault(); try { await api("/api/auth/logout", { method:"POST", body:"{}" }); } finally { location.replace("/"); } };
 
 function clock() {
@@ -533,6 +536,6 @@ clock();
 setInterval(clock, 1000);
 load().then(() => {
   const target = location.hash.replace("#", "");
-  if (["overview", "transactions", "vehicles", "review", "allocations", "files", "questions", "sepidar"].includes(target)) showTab(target);
+  if (["overview", "transactions", "vehicles", "review", "allocations", "files", "questions", "bankprint", "sepidar"].includes(target)) showTab(target);
   if (target === "new") openTransaction();
 }).catch(showLoadError);

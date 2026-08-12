@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fe6625">
+  <title>آرشیو آزمون یکپارچگی | پارساکار</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/app-v18.css">
+  <link rel="stylesheet" href="/integrity-v20.css">
+</head>
+<body>
+  <div id="loading" class="loading"><span class="spinner"></span><b>در حال کنترل آرشیو ۵ خودرو…</b></div>
+  <div id="app" hidden>
+    <header class="top"><div class="topin"><div class="brand"><div class="logo">پ</div><div><b>پارساکار</b><small>آرشیو آزمون ایزوله</small></div></div><div class="user"><a href="/manager-v18">داشبورد</a><a href="/finance-v18">مرکز مالی</a></div></div></header>
+    <main class="shell">
+      <section class="hero"><div><small>شاهد اجرایی بدون اثر بر داده واقعی</small><h1 id="title">آزمون کامل پنج خودروی فرضی</h1><p id="note">—</p></div><div id="gate" class="gate">در حال کنترل</div></section>
+      <section id="metrics" class="metrics"></section>
+      <section class="panel"><div class="head"><div><h2>کنترل‌های عبور</h2><p>هر کنترل باید PASS باشد؛ داده‌های فرضی فقط در جداول integrity_test_* قرار دارند.</p></div></div><div id="checks" class="check-grid"></div></section>
+      <section class="panel"><div class="head"><div><h2>مسیر کامل پنج خودرو</h2><p>ورود، خرید، مدارک، هزینه، قطعه، عملکرد، فروش، خروج و بایگانی</p></div></div><div id="vehicles" class="vehicle-grid"></div></section>
+      <div class="grid2">
+        <section class="panel"><div class="head"><div><h2>بانک فرضی ۱</h2><p>تمام ورود و خروج‌های پول با تخصیص خودرو</p></div></div><div id="bank"></div></section>
+        <section class="panel"><div class="head"><div><h2>انبار فرضی ۱</h2><p>موجودی ابتدا، گردش و مانده کنترل‌شده</p></div></div><div id="inventory" class="list"></div></section>
+      </div>
+      <section class="panel"><div class="head"><div><h2>عملکرد کارکنان فرضی</h2><p>وظیفه، تأیید، به‌موقع، بازبینی، برگشت و گزارش</p></div></div><div id="performance" class="performance-grid"></div></section>
+    </main>
+  </div>
+  <div id="toast" class="toast error" hidden></div>
+  <script src="/integrity-v20.js" defer></script>
+</body>
+</html>

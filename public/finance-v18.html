@@ -39,6 +39,7 @@
         <button data-show-tab="review"><span>⌕</span><b>صف تطبیق بانک</b></button>
         <button data-show-tab="files"><span>▱</span><b>اسناد مالی</b></button>
         <button data-show-tab="questions"><span>؟</span><b>پرسش‌ها و ابهامات</b></button>
+        <button data-show-tab="bankprint"><span>▤</span><b>پرینت حساب بانکی</b></button>
         <button id="sepidarExport"><span>⇩</span><b>خروجی کنترل سپیدار</b></button>
       </section>
 
@@ -52,6 +53,7 @@
         <button data-tab="allocations">تخصیص پرداخت و دریافت</button>
         <button data-tab="files">اسناد مالی</button>
         <button data-tab="questions">پرسش‌ها و ابهامات</button>
+        <button data-tab="bankprint">پرینت بانک و تخصیص هزینه</button>
         <button data-tab="sepidar">کنترل سپیدار</button>
       </nav>
 
@@ -95,6 +97,10 @@
           <div id="inquiryList" class="inquiry-list"></div>
         </article>
         <article class="panel legacy-questions"><div class="head"><div><h2>پرسش‌های متصل به تراکنش</h2><p>پرسش‌های قدیمی که مستقیماً از یک ردیف دفتر تراکنش ایجاد شده‌اند.</p></div></div><div id="questionList" class="list"></div></article>
+      </section>
+
+      <section id="pane-bankprint" class="pane">
+        <article class="panel"><div class="head"><div><h2>پرینت بانک و تخصیص هزینه</h2><p>نام صاحب حساب با تطبیق دقیق حساب، کارت یا شبا از دفترچه فایل مادر تکمیل می‌شود؛ تعارض نام اتصال خودکار را متوقف می‌کند.</p></div></div><div class="formgrid"><label class="wide"><span>حساب، کارت یا شبا *</span><select id="bankPrintIdentifier"><option value="">انتخاب از دفترچه شناسه‌های بانکی</option></select></label><div class="wide financeNote"><b>کنترل پرینت:</b> فقط تراکنش‌های «قطعی طبق بانک» و «تأییدشده» نمایش داده می‌شوند و هر تخصیص هزینه/فاکتور کنار همان ردیف می‌آید.</div><div class="wide actions"><button id="openBankPrint" class="primary" type="button">ساخت صفحه پرینت</button></div></div></article>
       </section>
 
       <section id="pane-sepidar" class="pane">

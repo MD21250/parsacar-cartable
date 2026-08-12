@@ -26,7 +26,7 @@ assert.match(html,/آرشیو حسابداری و عملیات/);
 assert.match(html,/ورود امن نسخه مادر/);
 assert.match(html,/id="manifest-file"/);
 assert.match(client,/\/api\/master-data\/rows/);
-assert.match(client,/curated_index_rows!==4708/);
+assert.match(client,/actualSheets\.size!==expectedSheets/);
 assert.match(client,/crypto\.subtle\.digest\('SHA-256'/);
 assert.doesNotMatch(client,/innerHTML/);
 console.log("Release 23 master archive checks passed");
