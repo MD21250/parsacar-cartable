@@ -2,6 +2,19 @@ import legacyWorker from "./legacy-core.js";
 import { formDraftsFromVoiceText } from "./voice-parser-v18.js";
 
 const VERSION = "20.0.0";
+// Temporary, narrowly scoped capability for the approved v20 master import.
+// Only the SHA-256 digest is deployed; the bearer value is never stored in GitHub.
+const MASTER_IMPORT_CAPABILITY_SHA256 = "LBM-xaOeG0Hgr0j1vzozdFKU1WPRtXUa4n10CKWEeNA";
+const MASTER_IMPORT_CAPABILITY_PATHS = new Set([
+  "/api/master-data/import/init",
+  "/api/master-data/import/source",
+  "/api/master-data/import/curated-source",
+  "/api/master-data/import/rows",
+  "/api/master-data/import/relationships",
+  "/api/master-data/import/relationships/finalize",
+  "/api/master-data/import/finalize",
+  "/api/master-data/import/evidence",
+]);
 const MANAGERS = new Set(["pejman", "mobin"]);
 const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
 const FINANCE = new Set(["pejman", "mobin", "zahra"]);
@@ -59,6 +72,14 @@ function base64Url(bytes) {
 async function sha256(value) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return base64Url(new Uint8Array(digest));
+}
+
+async function hasMasterImportCapability(request) {
+  const url = new URL(request.url);
+  if (!MASTER_IMPORT_CAPABILITY_PATHS.has(url.pathname)) return false;
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  return token.length >= 40 && (await sha256(token)) === MASTER_IMPORT_CAPABILITY_SHA256;
 }
 
 function sessionToken(request) {
@@ -1480,6 +1501,25 @@ async function handleMasterData(request, env, profile) {
     await env.DB.prepare("UPDATE master_import_batches SET source_object_key=? WHERE id=?").bind(objectKey, batchId).run();
     return Response.json({ ok:true, sha256:digest });
   }
+  if (url.pathname === "/api/master-data/import/curated-source" && request.method === "POST") {
+    if (!managerImport) return jsonError("بارگذاری آرشیو JSONL فقط برای مدیران مجاز است", 403);
+    if (Number(request.headers.get("content-length") || 0) > 9 * 1024 * 1024) return jsonError("حجم آرشیو JSONL بیش از حد مجاز است", 413);
+    const form = await request.formData().catch(() => null);
+    const batchId = cleanText(form?.get("batchId"), 80);
+    const file = form?.get("file");
+    if (!batchId || !(file instanceof File)) return jsonError("شناسه بسته و آرشیو JSONL الزامی است", 400);
+    const batch = await env.DB.prepare("SELECT rules_json FROM master_import_batches WHERE id=?").bind(batchId).first();
+    if (!batch) return jsonError("ابتدا فایل کنترل ورود را ثبت کنید", 404);
+    let rules={}; try { rules=JSON.parse(String(batch.rules_json || "{}")); } catch {}
+    const bytes = await file.arrayBuffer();
+    const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((value) => value.toString(16).padStart(2,"0")).join("");
+    if (digest !== String(rules.curated_jsonl_sha256 || "") || file.size > 8 * 1024 * 1024) return jsonError("هش یا اندازه آرشیو JSONL با بسته کنترل یکسان نیست", 400);
+    const objectKey = `master-data/${batchId}/${digest}-curated-rows.jsonl`;
+    await env.BUCKET.put(objectKey, bytes, { httpMetadata:{ contentType:"application/x-ndjson" }, customMetadata:{ batchId, sha256:digest, uploadedBy:profile.id } });
+    rules.curated_object_key=objectKey; rules.curated_size_bytes=file.size;
+    await env.DB.prepare("UPDATE master_import_batches SET rules_json=? WHERE id=?").bind(JSON.stringify(rules),batchId).run();
+    return Response.json({ ok:true, sha256:digest, sizeBytes:file.size });
+  }
   if (url.pathname === "/api/master-data/import/rows" && request.method === "POST") {
     if (!managerImport) return jsonError("ورود ردیف‌های مادر فقط برای مدیران مجاز است", 403);
     if (Number(request.headers.get("content-length") || 0) > 1024 * 1024) return jsonError("بسته ردیف‌ها بیش از حد بزرگ است", 413);
@@ -1684,13 +1724,43 @@ async function handleMasterData(request, env, profile) {
     const body = await request.json().catch(() => ({})); const batchId=cleanText(body?.batchId,80);
     const batch=await env.DB.prepare("SELECT source_object_key,curated_row_count FROM master_import_batches WHERE id=?").bind(batchId).first();
     if (!batch?.source_object_key || !(await env.BUCKET.head(String(batch.source_object_key)))) return jsonError("فایل مادر هنوز در فضای خصوصی ثبت نشده است",409);
-    const fullBatch=await env.DB.prepare("SELECT rules_json FROM master_import_batches WHERE id=?").bind(batchId).first(); let importRules={};try{importRules=JSON.parse(String(fullBatch?.rules_json||"{}"))}catch{} if (!importRules?.relationship_projection?.completed) return jsonError("پیوستگی خودرو، فرد، قطعه، تأمین‌کننده، بانک و کتابچه دستیار هنوز کنترل نهایی نشده است",409);
+    const fullBatch=await env.DB.prepare("SELECT rules_json FROM master_import_batches WHERE id=?").bind(batchId).first(); let importRules={};try{importRules=JSON.parse(String(fullBatch?.rules_json||"{}"))}catch{}
+    if (!importRules?.curated_object_key || !(await env.BUCKET.head(String(importRules.curated_object_key)))) return jsonError("آرشیو JSONL استخراج‌شده هنوز در فضای خصوصی ثبت نشده است",409);
+    if (!importRules?.relationship_projection?.completed) return jsonError("پیوستگی خودرو، فرد، قطعه، تأمین‌کننده، بانک و کتابچه دستیار هنوز کنترل نهایی نشده است",409);
     const counts=await env.DB.prepare("SELECT COUNT(*) AS row_count,COUNT(DISTINCT source_hash) AS hash_count,COUNT(DISTINCT sheet_name) AS sheet_count FROM master_import_rows WHERE batch_id=?").bind(batchId).first();
     if (Number(counts?.row_count)!==Number(batch.curated_row_count) || Number(counts?.hash_count)!==Number(batch.curated_row_count)) return jsonError(`ورود ناقص است: ${Number(counts?.row_count||0)} از ${Number(batch.curated_row_count)} ردیف`,409);
     const curatedSheets=Number((await env.DB.prepare("SELECT COUNT(*) AS count FROM master_import_sheet_stats WHERE batch_id=? AND classification='curated_index'").bind(batchId).first())?.count||0);
     if (Number(counts?.sheet_count)!==curatedSheets) return jsonError(`پوشش شیت‌ها ناقص است: ${Number(counts?.sheet_count||0)} از ${curatedSheets} شیت ساختاریافته`,409);
     await env.DB.batch([env.DB.prepare("UPDATE master_import_batches SET status='واردشده و آماده بازبینی',completed_at=CURRENT_TIMESTAMP WHERE id=?").bind(batchId),env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName,"تکمیل ورود کنترل‌شده فایل مادر","master_import",batchId,JSON.stringify({ rowCount:Number(counts.row_count), sourceStored:true }))]);
     return Response.json({ ok:true, imported:Number(counts.row_count), status:"واردشده و آماده بازبینی" });
+  }
+  if (url.pathname === "/api/master-data/import/evidence" && request.method === "GET") {
+    if (!managerImport) return jsonError("گواه ورود فایل مادر فقط برای مدیران مجاز است",403);
+    const batchId=cleanText(url.searchParams.get("batchId"),80);
+    const batch=await env.DB.prepare("SELECT id,source_name,source_sha256,source_object_key,status,curated_row_count,raw_sheet_count,curated_sheet_count,rules_json,created_at,completed_at FROM master_import_batches WHERE id=?").bind(batchId).first();
+    if (!batch) return jsonError("بسته ورود پیدا نشد",404);
+    let rules={};try{rules=JSON.parse(String(batch.rules_json||"{}"))}catch{}
+    const counts=await env.DB.prepare(`SELECT
+      (SELECT COUNT(*) FROM master_import_rows WHERE batch_id=?) AS rows,
+      (SELECT COUNT(DISTINCT source_hash) FROM master_import_rows WHERE batch_id=?) AS unique_hashes,
+      (SELECT COUNT(DISTINCT sheet_name) FROM master_import_rows WHERE batch_id=?) AS indexed_sheets,
+      (SELECT COUNT(*) FROM master_vehicle_registry WHERE batch_id=?) AS vehicles,
+      (SELECT COUNT(*) FROM master_operational_events WHERE batch_id=?) AS events,
+      (SELECT COUNT(*) FROM master_event_people p JOIN master_operational_events e ON e.id=p.event_id WHERE e.batch_id=?) AS people,
+      (SELECT COUNT(*) FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id WHERE e.batch_id=?) AS parts,
+      (SELECT COUNT(*) FROM master_party_registry WHERE batch_id=?) AS parties,
+      (SELECT COUNT(*) FROM master_party_registry WHERE batch_id=? AND entity_group IN ('تأمین‌کننده قطعات و خدمات','پیمانکار فنی','فروشنده خودرو')) AS suppliers,
+      (SELECT COUNT(*) FROM bank_identifier_directory WHERE batch_id=?) AS bank_identifiers,
+      (SELECT COUNT(*) FROM voice_assistant_booklet WHERE batch_id=?) AS booklet,
+      (SELECT COUNT(*) FROM voice_master_lexicon WHERE batch_id=?) AS lexicon,
+      (SELECT COUNT(*) FROM master_row_dispositions WHERE batch_id=?) AS dispositions,
+      (SELECT COUNT(*) FROM master_row_dispositions WHERE batch_id=? AND disposition='صف بازبینی') AS review_queue,
+      (SELECT COUNT(*) FROM master_review_cases WHERE batch_id=? AND status='باز') AS open_reviews`).bind(batchId,batchId,batchId,batchId,batchId,batchId,batchId,batchId,batchId,batchId,batchId,batchId,batchId,batchId,batchId).first();
+    const sample31666=await env.DB.prepare("SELECT r.master_vehicle_id,r.canonical_vehicle_id,r.match_status,(SELECT COUNT(*) FROM master_operational_events e WHERE e.batch_id=r.batch_id AND e.master_vehicle_id=r.master_vehicle_id) AS events,(SELECT COUNT(*) FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id WHERE e.batch_id=r.batch_id AND e.master_vehicle_id=r.master_vehicle_id) AS parts FROM master_vehicle_registry r WHERE r.batch_id=? AND r.master_vehicle_id='VEH-31666'").bind(batchId).first();
+    const sourceStored=Boolean(batch.source_object_key && await env.BUCKET.head(String(batch.source_object_key)));
+    const curatedStored=Boolean(rules.curated_object_key && await env.BUCKET.head(String(rules.curated_object_key)));
+    const gatePassed=batch.status==='واردشده و آماده بازبینی' && sourceStored && curatedStored && Number(counts.rows)===Number(batch.curated_row_count) && Number(counts.unique_hashes)===Number(batch.curated_row_count) && Number(counts.indexed_sheets)===Number(batch.curated_sheet_count) && Number(counts.dispositions)===Number(batch.curated_row_count) && Number(counts.events)>0 && Number(counts.parties)>0 && Number(counts.bank_identifiers)>0 && Number(counts.booklet)>0 && Number(counts.lexicon)>0 && Number(sample31666?.events)>0 && Number(sample31666?.parts)>0;
+    return Response.json({gatePassed,batch:{id:batch.id,sourceName:batch.source_name,sourceSha256:batch.source_sha256,status:batch.status,expectedRows:Number(batch.curated_row_count),rawSheets:Number(batch.raw_sheet_count),curatedSheets:Number(batch.curated_sheet_count),createdAt:batch.created_at,completedAt:batch.completed_at},storage:{sourceStored,curatedStored,sourceObjectKey:batch.source_object_key,curatedObjectKey:rules.curated_object_key||null,curatedSha256:rules.curated_jsonl_sha256||null,curatedSizeBytes:Number(rules.curated_size_bytes||0)},counts,sample31666},{headers:{"cache-control":"private, no-store"}});
   }
   if (request.method !== "GET") return jsonError("روش درخواست آرشیو مادر مجاز نیست", 405);
   if (url.pathname === "/api/master-data/bootstrap") {
@@ -2119,7 +2189,8 @@ async function handleApi(request, env, ctx) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204 });
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !sameOrigin(request)) return jsonError("درخواست نامعتبر است", 403);
   if (url.pathname === "/api/auth/login" || url.pathname === "/api/auth/logout" || url.pathname === "/api/session") return legacyWorker.fetch(request, env, ctx);
-  const userId = await currentUserId(request, env.DB);
+  const capabilityImport = await hasMasterImportCapability(request);
+  const userId = capabilityImport ? "pejman" : await currentUserId(request, env.DB);
   if (!userId) return jsonError("برای ادامه وارد حساب کاربری شوید", 401);
   const profile = profileFor(userId);
 
