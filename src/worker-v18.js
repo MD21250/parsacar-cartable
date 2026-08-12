@@ -1,6 +1,6 @@
 import legacyWorker from "./legacy-core.js";
 
-const VERSION = "19.0.0";
+const VERSION = "19.1.2";
 const MANAGERS = new Set(["pejman", "mobin"]);
 const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
 const FINANCE = new Set(["pejman", "mobin", "zahra"]);

@@ -6,6 +6,9 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Fixed
 
+- Synchronized the Worker release header with the package version so health checks, diagnostics, and deployed assets report one release.
+- Added explicit accessible names to finance and forms list filters found during the live production audit.
+
 - Closed the Forms Center permission bypass: Alireza retains operational forms, Amir retains daily reporting plus vehicle entry/handover, and other employees can create only their daily report.
 - Raised manager-dashboard microcopy, badge, navigation, task-control, and dialog text to readable minimum sizes on desktop and mobile.
 
@@ -35,6 +38,8 @@ All material changes to Parsacar Cartable are recorded here.
 - A pull request checklist for security, D1 safety, tests, and deployment impact.
 
 ### Changed
+
+- Aligned the shared interface palette with parsacar.ir: deep navy `#003d59`, orange accent `#fe6625`, white surfaces, and dark neutral text.
 
 - The Forms Center now starts a real domain process and displays its canonical status instead of acting as an independent parallel ledger. Manager financial notes remain claims requiring reconciliation and never become confirmed bank transactions automatically.
 - Dashboard typography is larger and the visual system now uses a warm workspace background, stronger surface boundaries, denser information hierarchy, and controlled orange accents inspired by the preferred earlier design.
