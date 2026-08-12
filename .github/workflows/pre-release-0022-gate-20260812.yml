@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: parsacar-production
+  group: parsacar-production-preflight
   cancel-in-progress: false
 
 env:
