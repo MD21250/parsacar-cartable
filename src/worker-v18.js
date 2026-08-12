@@ -123,6 +123,8 @@ const FORM_DEFINITIONS = Object.freeze({
 });
 const ALL_FORM_TYPES = Object.freeze(Object.keys(FORM_DEFINITIONS));
 const OPERATIONAL_FORM_TYPES = Object.freeze(["daily_almanac", "parts_movement", "vehicle_handover"]);
+const EMPLOYEE_DAILY_FORM_TYPES = Object.freeze(["daily_almanac"]);
+const AMIR_FORM_TYPES = Object.freeze(["daily_almanac", "vehicle_handover"]);
 const FINANCIAL_FORM_TYPES = Object.freeze(["manager_transaction", "supplier_invoice", "purchase_contract"]);
 const FORM_FIELDS = Object.freeze({
   daily_almanac: ["workDone", "problems", "nextAction", "followUpAt"],
@@ -138,7 +140,9 @@ const FORM_BOOLEAN_FIELDS = new Set(["registrationDocument", "vehicleCard", "ins
 function allowedFormTypes(profile, mode = "view") {
   if (profile.isManager) return [...ALL_FORM_TYPES];
   if (profile.id === "zahra") return mode === "create" ? ["supplier_invoice", "purchase_contract"] : [...FINANCIAL_FORM_TYPES];
-  if (profile.id === "alireza" || EMPLOYEES.has(profile.id)) return [...OPERATIONAL_FORM_TYPES];
+  if (profile.id === "alireza") return [...OPERATIONAL_FORM_TYPES];
+  if (profile.id === "amir") return [...AMIR_FORM_TYPES];
+  if (EMPLOYEES.has(profile.id)) return [...EMPLOYEE_DAILY_FORM_TYPES];
   return [];
 }
 
