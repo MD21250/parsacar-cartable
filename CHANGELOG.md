@@ -6,6 +6,9 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Fixed
 
+- Closed the Forms Center permission bypass: Alireza retains operational forms, Amir retains daily reporting plus vehicle entry/handover, and other employees can create only their daily report.
+- Raised manager-dashboard microcopy, badge, navigation, task-control, and dialog text to readable minimum sizes on desktop and mobile.
+
 - Fixed the forms center bootstrap crash caused by an out-of-scope finance-inquiry reference.
 
 ### Added
