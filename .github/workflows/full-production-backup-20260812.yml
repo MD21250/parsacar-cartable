@@ -9,11 +9,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: parsacar-production
+  group: parsacar-production-full-backup-20260812-7f1c0e9
   cancel-in-progress: false
 
 env:
-  EXPECTED_COMMIT_PREFIX: "ops: full production backup · 20260812-7f1c0e9"
+  EXPECTED_COMMIT_PREFIX: "ops: retry full production backup · 20260812-9ac1f62"
   D1_DATABASE: parsacar-cartable-db
   R2_BUCKET: parsacar-cartable-files
   R2_BACKUP_BUCKET: parsacar-cartable-backups
@@ -21,7 +21,7 @@ env:
 
 jobs:
   backup:
-    if: "${{ startsWith(github.event.head_commit.message, 'ops: full production backup · 20260812-7f1c0e9') }}"
+    if: "${{ startsWith(github.event.head_commit.message, 'ops: retry full production backup · 20260812-9ac1f62') }}"
     name: Export, restore-test, and preserve Production
     runs-on: ubuntu-latest
     timeout-minutes: 45
