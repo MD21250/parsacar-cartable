@@ -1175,7 +1175,81 @@ async function handleMasterData(request, env, profile) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/master-data/")) return null;
   if (!profile.canFinance) return jsonError("دسترسی آرشیو مادر فقط برای مدیریت و نقش مالی مجاز است", 403);
-  if (request.method !== "GET") return jsonError("آرشیو مادر فقط خواندنی است", 405);
+  const managerImport = MANAGERS.has(profile.id);
+  if (url.pathname === "/api/master-data/import/init" && request.method === "POST") {
+    if (!managerImport) return jsonError("ورود فایل مادر فقط برای مدیران مجاز است", 403);
+    if (Number(request.headers.get("content-length") || 0) > 256 * 1024) return jsonError("فایل کنترل ورود بیش از حد بزرگ است", 413);
+    const manifest = await request.json().catch(() => null);
+    const batchId = cleanText(manifest?.batch_id, 80);
+    const sourceName = cleanText(manifest?.source_file, 180);
+    const sourceSha = cleanText(manifest?.source_sha256, 64).toLowerCase();
+    const rowCount = Number(manifest?.curated_index_rows);
+    const sourceSize = Number(manifest?.source_size_bytes);
+    const sheets = Array.isArray(manifest?.sheets) ? manifest.sheets : [];
+    if (!batchId || !sourceName.endsWith(".xlsx") || !/^[a-f0-9]{64}$/.test(sourceSha) || rowCount !== 4708 || sourceSize < 1 || sourceSize > 15 * 1024 * 1024 || !sheets.length || sheets.length > 200) return jsonError("مشخصات بسته ورود معتبر نیست", 400);
+    const normalizedSheets = sheets.map((sheet) => ({ name:cleanText(sheet?.name, 160), classification:cleanText(sheet?.classification, 40), rowCount:Number(sheet?.nonempty_rows) })).filter((sheet) => sheet.name && ["curated_index","raw_archive"].includes(sheet.classification) && Number.isInteger(sheet.rowCount) && sheet.rowCount >= 0);
+    if (normalizedSheets.length !== sheets.length) return jsonError("فهرست شیت‌ها معتبر نیست", 400);
+    const curatedSheetCount = normalizedSheets.filter((sheet) => sheet.classification === "curated_index").length;
+    const rawSheetCount = normalizedSheets.filter((sheet) => sheet.classification === "raw_archive").length;
+    const existing = await env.DB.prepare("SELECT id,source_sha256,curated_row_count FROM master_import_batches WHERE id=? OR source_sha256=? LIMIT 1").bind(batchId, sourceSha).first();
+    if (existing && (String(existing.id) !== batchId || String(existing.source_sha256) !== sourceSha || Number(existing.curated_row_count) !== rowCount)) return jsonError("این شناسه ورود قبلاً با مشخصات متفاوت ثبت شده است", 409);
+    const rulesJson = JSON.stringify({ ...(manifest?.rules || {}), source_size_bytes:sourceSize, curated_jsonl_sha256:cleanText(manifest?.curated_jsonl_sha256, 64) || null });
+    const statements = [env.DB.prepare("INSERT INTO master_import_batches (id,source_name,source_sha256,status,curated_row_count,raw_sheet_count,curated_sheet_count,rules_json,created_by) VALUES (?,?,?,'در حال ورود',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_name=excluded.source_name,status=CASE WHEN master_import_batches.status='واردشده و آماده بازبینی' THEN master_import_batches.status ELSE 'در حال ورود' END,raw_sheet_count=excluded.raw_sheet_count,curated_sheet_count=excluded.curated_sheet_count,rules_json=excluded.rules_json").bind(batchId, sourceName, sourceSha, rowCount, rawSheetCount, curatedSheetCount, rulesJson, profile.id)];
+    for (const sheet of normalizedSheets) statements.push(env.DB.prepare("INSERT INTO master_import_sheet_stats (batch_id,sheet_name,classification,row_count) VALUES (?,?,?,?) ON CONFLICT(batch_id,sheet_name) DO UPDATE SET classification=excluded.classification,row_count=excluded.row_count").bind(batchId, sheet.name, sheet.classification, sheet.rowCount));
+    await env.DB.batch(statements);
+    await env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "آغاز ورود کنترل‌شده فایل مادر", "master_import", batchId, JSON.stringify({ sourceName, sourceSha, rowCount })).run();
+    return Response.json({ ok:true, batchId, expectedRows:rowCount });
+  }
+  if (url.pathname === "/api/master-data/import/source" && request.method === "POST") {
+    if (!managerImport) return jsonError("بارگذاری فایل مادر فقط برای مدیران مجاز است", 403);
+    if (Number(request.headers.get("content-length") || 0) > 16 * 1024 * 1024) return jsonError("حجم فایل مادر بیش از حد مجاز است", 413);
+    const form = await request.formData().catch(() => null);
+    const batchId = cleanText(form?.get("batchId"), 80);
+    const file = form?.get("file");
+    if (!batchId || !(file instanceof File)) return jsonError("شناسه بسته و فایل مادر الزامی است", 400);
+    const batch = await env.DB.prepare("SELECT source_name,source_sha256,rules_json FROM master_import_batches WHERE id=?").bind(batchId).first();
+    if (!batch) return jsonError("ابتدا فایل کنترل ورود را ثبت کنید", 404);
+    let rules={}; try { rules=JSON.parse(String(batch.rules_json || "{}")); } catch {}
+    if (file.name !== String(batch.source_name) || file.size !== Number(rules.source_size_bytes || 0) || file.size > 15 * 1024 * 1024) return jsonError("نام یا اندازه فایل مادر با بسته کنترل یکسان نیست", 400);
+    const bytes = await file.arrayBuffer();
+    const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((value) => value.toString(16).padStart(2,"0")).join("");
+    if (digest !== String(batch.source_sha256)) return jsonError("هش فایل مادر با نسخه تأییدشده یکسان نیست", 400);
+    const objectKey = `master-data/${batchId}/${digest}-${String(batch.source_name).replace(/[^a-zA-Z0-9._-]/g,"_")}`;
+    await env.BUCKET.put(objectKey, bytes, { httpMetadata:{ contentType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }, customMetadata:{ batchId, sha256:digest, uploadedBy:profile.id } });
+    await env.DB.prepare("UPDATE master_import_batches SET source_object_key=? WHERE id=?").bind(objectKey, batchId).run();
+    return Response.json({ ok:true, sha256:digest });
+  }
+  if (url.pathname === "/api/master-data/import/rows" && request.method === "POST") {
+    if (!managerImport) return jsonError("ورود ردیف‌های مادر فقط برای مدیران مجاز است", 403);
+    if (Number(request.headers.get("content-length") || 0) > 1024 * 1024) return jsonError("بسته ردیف‌ها بیش از حد بزرگ است", 413);
+    const body = await request.json().catch(() => null);
+    const batchId = cleanText(body?.batchId, 80);
+    const rows = Array.isArray(body?.rows) ? body.rows : [];
+    if (!batchId || !rows.length || rows.length > 75) return jsonError("بسته ردیف‌ها معتبر نیست", 400);
+    const batch = await env.DB.prepare("SELECT id,status FROM master_import_batches WHERE id=?").bind(batchId).first();
+    if (!batch) return jsonError("بسته ورود پیدا نشد", 404);
+    const statements=[];
+    for (const row of rows) {
+      const sheet=cleanText(row?.sheet,160); const rowNumber=Number(row?.row_number); const sourceHash=cleanText(row?.source_hash,64).toLowerCase();
+      if (cleanText(row?.batch_id,80)!==batchId || !sheet || !Number.isInteger(rowNumber) || rowNumber < 1 || !/^[a-f0-9]{64}$/.test(sourceHash) || !row?.payload || typeof row.payload !== "object" || Array.isArray(row.payload)) return jsonError("یکی از ردیف‌های بسته معتبر نیست", 400);
+      const payloadJson=JSON.stringify(row.payload); if (payloadJson.length > 100000) return jsonError("یک ردیف بیش از حد بزرگ است", 413);
+      statements.push(env.DB.prepare("INSERT INTO master_import_rows (batch_id,sheet_name,row_number,source_hash,record_state,payload_json) VALUES (?,?,?,?,?,?) ON CONFLICT(batch_id,sheet_name,row_number) DO UPDATE SET source_hash=excluded.source_hash,record_state=excluded.record_state,payload_json=excluded.payload_json").bind(batchId,sheet,rowNumber,sourceHash,masterRowState(payloadJson),payloadJson));
+    }
+    await env.DB.batch(statements);
+    const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM master_import_rows WHERE batch_id=?").bind(batchId).first();
+    return Response.json({ ok:true, imported:Number(count?.count || 0) });
+  }
+  if (url.pathname === "/api/master-data/import/finalize" && request.method === "POST") {
+    if (!managerImport) return jsonError("تکمیل ورود فایل مادر فقط برای مدیران مجاز است", 403);
+    const body = await request.json().catch(() => ({})); const batchId=cleanText(body?.batchId,80);
+    const batch=await env.DB.prepare("SELECT source_object_key,curated_row_count FROM master_import_batches WHERE id=?").bind(batchId).first();
+    if (!batch?.source_object_key || !(await env.BUCKET.head(String(batch.source_object_key)))) return jsonError("فایل مادر هنوز در فضای خصوصی ثبت نشده است",409);
+    const counts=await env.DB.prepare("SELECT COUNT(*) AS row_count,COUNT(DISTINCT source_hash) AS hash_count FROM master_import_rows WHERE batch_id=?").bind(batchId).first();
+    if (Number(counts?.row_count)!==Number(batch.curated_row_count) || Number(counts?.hash_count)!==Number(batch.curated_row_count)) return jsonError(`ورود ناقص است: ${Number(counts?.row_count||0)} از ${Number(batch.curated_row_count)} ردیف`,409);
+    await env.DB.batch([env.DB.prepare("UPDATE master_import_batches SET status='واردشده و آماده بازبینی',completed_at=CURRENT_TIMESTAMP WHERE id=?").bind(batchId),env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName,"تکمیل ورود کنترل‌شده فایل مادر","master_import",batchId,JSON.stringify({ rowCount:Number(counts.row_count), sourceStored:true }))]);
+    return Response.json({ ok:true, imported:Number(counts.row_count), status:"واردشده و آماده بازبینی" });
+  }
+  if (request.method !== "GET") return jsonError("روش درخواست آرشیو مادر مجاز نیست", 405);
   if (url.pathname === "/api/master-data/bootstrap") {
     const batch = await env.DB.prepare("SELECT id,source_name,source_sha256,status,curated_row_count,raw_sheet_count,curated_sheet_count,created_at,completed_at FROM master_import_batches ORDER BY created_at DESC LIMIT 1").first();
     if (!batch) return Response.json({ batch:null, sheets:[] });
