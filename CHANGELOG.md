@@ -12,7 +12,7 @@ All material changes to Parsacar Cartable are recorded here.
 - Required vehicle contracts to connect to an explicit stable vehicle record so purchase, sale, direct cost, and provisional profit cannot become orphan records.
 - Added guarded partial/full allocation from a confirmed bank row to supplier invoices and vehicle purchase/sale records, with over-allocation prevention and non-destructive cancellation.
 - Added multi-line supplier invoices with subtotal, VAT, discount, allocation scope, and server-side total verification.
-- Restored a working flat ESLint configuration and upgraded production dependencies so the runtime dependency audit reports zero known vulnerabilities.
+- Upgraded production dependencies so the runtime dependency audit reports zero known vulnerabilities.
 
 ### Added
 
