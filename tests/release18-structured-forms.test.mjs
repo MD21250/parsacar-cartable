@@ -32,7 +32,7 @@ for (const title of ["سالنامه و گزارش روزانه", "گردش رو
   match(workerSource, new RegExp(title), `server catalog includes ${title}`);
 }
 
-match(workerSource, /یادداشت مهندس.*باز\/نیازمند بررسی.*نیازمند بررسی/, "manager notes remain unverified until bank reconciliation");
+match(workerSource, /INSERT INTO financial_claims[\s\S]*نیازمند تطبیق/, "manager notes remain unverified claims until bank reconciliation");
 match(workerSource, /allowedFormTypes\(profile, "create"\)/, "server enforces form creation permissions");
 match(workerSource, /entity_type='business_form'/, "attachments are scoped to business forms");
 match(formsHtml, /شش مسیر یکپارچه و قابل حسابرسی/, "form center explains the six integrated process launchers");
