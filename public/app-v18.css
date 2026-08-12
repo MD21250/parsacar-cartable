@@ -255,3 +255,16 @@ label>span,legend{font-size:.88rem!important;font-weight:750!important}.panel h2
   .inquiry-card{padding:14px}.inquiry-card>header{display:grid}.inquiry-message{max-width:96%}.inquiry-reply{grid-template-columns:1fr}.inquiry-reply button{width:100%}.inquiry-guard{align-items:flex-start;display:grid}
   .reply-file input{width:100%}.head-actions select,.head-actions button{width:100%!important}
 }
+
+
+/* Release 22: shared readability floor for compact labels across RTL workspaces. */
+body small,
+body .badge,
+body .chip,
+body .pill,
+body .hint,
+body .meta,
+body .jalali-hint {
+  font-size: max(.82rem, 13px) !important;
+  line-height: 1.7 !important;
+}

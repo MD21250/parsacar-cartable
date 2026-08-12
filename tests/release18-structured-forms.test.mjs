@@ -34,6 +34,9 @@ for (const title of ["سالنامه و گزارش روزانه", "گردش رو
 
 match(workerSource, /INSERT INTO financial_claims[\s\S]*نیازمند تطبیق/, "manager notes remain unverified claims until bank reconciliation");
 match(workerSource, /allowedFormTypes\(profile, "create"\)/, "server enforces form creation permissions");
+match(workerSource, /profile\.id === "alireza"\)[^\n]+OPERATIONAL_FORM_TYPES/, "Alireza keeps the operational form catalog");
+match(workerSource, /profile\.id === "amir"\)[^\n]+AMIR_FORM_TYPES/, "Amir receives daily reporting and vehicle handover forms");
+match(workerSource, /EMPLOYEES\.has\(profile\.id\)\)[^\n]+EMPLOYEE_DAILY_FORM_TYPES/, "other employees receive only daily reporting");
 match(workerSource, /entity_type='business_form'/, "attachments are scoped to business forms");
 match(formsHtml, /شش مسیر یکپارچه و قابل حسابرسی/, "form center explains the six integrated process launchers");
 match(formsJs, /15\*1024\*1024/, "client enforces the attachment size boundary");
@@ -48,7 +51,11 @@ function envFor(personId) {
       const statement = {
         sql: String(sql).replace(/\s+/g, " ").trim(), args: [],
         bind(...args) { this.args = args; return this; },
-        async first() { if (this.sql.includes("FROM auth_sessions")) return { person_id: personId }; return null; },
+        async first() {
+          if (this.sql.includes("FROM auth_sessions")) return { person_id: personId };
+          if (this.sql.includes("FROM vehicles WHERE id")) return { id: 1 };
+          return null;
+        },
         async run() { prepared.push(this); return { success: true, meta: { changes: 1 } }; },
         async all() { return { results: [] }; },
       };
@@ -76,5 +83,14 @@ const alirezaEnv = envFor("alireza");
 const forbiddenFinancial = await worker.fetch(postForm("alireza", { formType: "manager_transaction", entryDate: "2026-08-09", payload: { transactionType: "پرداخت", amountToman: 1000 } }), alirezaEnv, {});
 assert.equal(forbiddenFinancial.status, 403, "operations role cannot create the engineer financial form"); checks += 1;
 assert.equal(alirezaEnv.batches.length, 0, "forbidden financial form creates no database batch"); checks += 1;
+
+const amirEnv = envFor("amir");
+const amirVehicleEntry = await worker.fetch(postForm("amir", { formType: "vehicle_handover", entryDate: "2026-08-09", vehicleId: 1, payload: { direction: "ورود", counterparty: "تحویل‌دهنده آزمایشی" } }), amirEnv, {});
+assert.equal(amirVehicleEntry.status, 201, "Amir can register a vehicle handover or entry form"); checks += 1;
+
+const dariushEnv = envFor("dariush");
+const dariushVehicleEntry = await worker.fetch(postForm("daryoush", { formType: "vehicle_handover", entryDate: "2026-08-09", vehicleId: 1, payload: { direction: "ورود", counterparty: "تحویل‌دهنده آزمایشی" } }), dariushEnv, {});
+assert.equal(dariushVehicleEntry.status, 403, "Dariush cannot bypass his workspace through the forms center"); checks += 1;
+assert.equal(dariushEnv.batches.length, 0, "forbidden employee vehicle form creates no database batch"); checks += 1;
 
 console.log(`Release 18.2 structured form checks passed: ${checks}`);
