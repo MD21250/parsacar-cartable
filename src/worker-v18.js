@@ -43,6 +43,7 @@ const pageGroups = [
   { paths: ["/voice", "/voice-v16", "/voice-v16.html", "/voice-v17", "/voice-v17.html", "/voice-v18", "/voice-v18.html"], asset: "/voice-v18.html", allowed: MANAGERS },
   { paths: ["/forms", "/forms-v18", "/forms-v18.html"], asset: "/forms-v18.html", allowed: FORM_USERS },
   { paths: ["/notifications", "/notifications-setup", "/notifications-v16", "/notifications-v16.html", "/notifications-v17", "/notifications-v17.html", "/notifications-v18", "/notifications-v18.html"], asset: "/notifications-v18.html", allowed: FORM_USERS },
+  { paths: ["/master-data", "/master-data-v19", "/master-data-v19.html"], asset: "/master-data-v19.html", allowed: FINANCE },
 ].map((group) => ({ ...group, paths: new Set(group.paths.flatMap((path) => [path, `${path}/`])) }));
 
 function base64Url(bytes) {
@@ -1166,6 +1167,49 @@ async function handleFinance(request, env, ctx, profile) {
   return null;
 }
 
+function masterRowState(payloadJson) {
+  return /نامشخص|باز|نیازمند|احتمال|کاندیدا|توضیح دهد/.test(String(payloadJson || "")) ? "نیازمند بازبینی" : "قطعی/کنترلی";
+}
+
+async function handleMasterData(request, env, profile) {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith("/api/master-data/")) return null;
+  if (!profile.canFinance) return jsonError("دسترسی آرشیو مادر فقط برای مدیریت و نقش مالی مجاز است", 403);
+  if (request.method !== "GET") return jsonError("آرشیو مادر فقط خواندنی است", 405);
+  if (url.pathname === "/api/master-data/bootstrap") {
+    const batch = await env.DB.prepare("SELECT id,source_name,source_sha256,status,curated_row_count,raw_sheet_count,curated_sheet_count,created_at,completed_at FROM master_import_batches ORDER BY created_at DESC LIMIT 1").first();
+    if (!batch) return Response.json({ batch:null, sheets:[] });
+    const sheets = await env.DB.prepare("SELECT sheet_name,classification,row_count FROM master_import_sheet_stats WHERE batch_id=? ORDER BY classification,sheet_name").bind(batch.id).all();
+    return Response.json({ batch, sheets:sheets.results }, { headers:{ "cache-control":"no-store" } });
+  }
+  if (url.pathname === "/api/master-data/rows") {
+    const batch = await env.DB.prepare("SELECT id FROM master_import_batches ORDER BY created_at DESC LIMIT 1").first();
+    if (!batch) return Response.json({ rows:[] });
+    const sheet = cleanText(url.searchParams.get("sheet"), 160);
+    const requestedState = cleanText(url.searchParams.get("state"), 40);
+    const query = cleanText(url.searchParams.get("q"), 240);
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 80)));
+    const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+    const conditions = ["batch_id=?"];
+    const args = [batch.id];
+    if (sheet) { conditions.push("sheet_name=?"); args.push(sheet); }
+    if (requestedState) { conditions.push("record_state=?"); args.push(requestedState); }
+    if (query) { conditions.push("payload_json LIKE ? ESCAPE '\\\\'"); args.push(`%${query.replace(/[\\%_]/g, "\\$&")}%`); }
+    args.push(limit, offset);
+    const rows = await env.DB.prepare(`SELECT sheet_name,row_number,source_hash,record_state,payload_json FROM master_import_rows WHERE ${conditions.join(" AND ")} ORDER BY sheet_name,row_number LIMIT ? OFFSET ?`).bind(...args).all();
+    return Response.json({ rows:rows.results.map((row) => { let payload={}; try { payload=JSON.parse(String(row.payload_json || "{}")); } catch {} return { ...row, payload, payload_json:undefined, record_state:row.record_state || masterRowState(row.payload_json) }; }) }, { headers:{ "cache-control":"no-store" } });
+  }
+  if (url.pathname.startsWith("/api/master-data/source/")) {
+    const batchId = decodeURIComponent(url.pathname.slice("/api/master-data/source/".length));
+    const batch = await env.DB.prepare("SELECT source_name,source_object_key FROM master_import_batches WHERE id=?").bind(batchId).first();
+    if (!batch?.source_object_key) return jsonError("فایل مادر برای این نسخه در دسترس نیست", 404);
+    const object = await env.BUCKET.get(String(batch.source_object_key));
+    if (!object) return jsonError("فایل مادر در فضای خصوصی پیدا نشد", 404);
+    const headers = new Headers(); object.writeHttpMetadata(headers); headers.set("content-type","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); headers.set("content-disposition",`attachment; filename*=UTF-8''${encodeURIComponent(String(batch.source_name))}`); headers.set("cache-control","private, no-store"); return new Response(object.body,{headers});
+  }
+  return jsonError("مسیر آرشیو مادر پیدا نشد", 404);
+}
+
 async function handleMedia(request, env, profile) {
   const url = new URL(request.url);
   if (url.pathname === "/api/attachments" && request.method === "POST") {
@@ -1430,6 +1474,8 @@ async function handleApi(request, env, ctx) {
   if (pushResponse) return pushResponse;
   const formsResponse = await handleStructuredForms(request, env, ctx, profile);
   if (formsResponse) return formsResponse;
+  const masterDataResponse = await handleMasterData(request, env, profile);
+  if (masterDataResponse) return masterDataResponse;
   const financeResponse = await handleFinance(request, env, ctx, profile);
   if (financeResponse) return financeResponse;
   const mediaResponse = await handleMedia(request, env, profile);
