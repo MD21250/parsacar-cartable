@@ -24,3 +24,9 @@
 - کلید خصوصی: `system-backups/full/parsacar-full-production-20260812T203638Z-27d154612692.tar.gz`
 - SHA-256 بسته: `479a3d5464ff60e7d352973f965ca03650d22f147d809251f7c243b6f6fc92b4`
 - D1، پنج شیء R2 مرجع، بازیابی محلی، `quick_check`، `foreign_key_check` و checksum رفت‌وبرگشت همگی موفق‌اند.
+
+## رفع توقف GitHub Actions
+
+- اجرای `31638770875` پیش از تشکیل job لغو شد و هیچ تغییری در Production نداد.
+- علت: اشتراک گروه concurrency با workflowهای قدیمی یک‌بارمصرف که روی همان push فعال می‌شوند.
+- workflow نسخه ۲۰ به قفل منحصربه‌فرد `parsacar-production-v20-20260812` منتقل شد؛ پیش از retry هیچ اجرای Production فعال نبود.
