@@ -51,6 +51,104 @@ export function moneyFromVoiceText(value) {
   return { value:amount, unit:unitMatch[1] === "ریال" ? "ریال" : "تومان" };
 }
 
+const FORM_KEYWORDS = Object.freeze([
+  ["supplier_invoice", /(?:فاکتور|صورتحساب)\s+(?:تامین|تأمین|فروشگاه|پیمانکار|قطعه|خدمت)|(?:فاکتور|صورتحساب)/],
+  ["purchase_contract", /(?:قولنامه|مبایعه[‌ ]?نامه|قرارداد)\s+(?:خرید|فروش|تهاتر|امانی)|(?:خرید|فروش|تهاتر)\s+(?:خودرو|ماشین|پیکاپ|نیسان|T\s?[89])/i],
+  ["parts_movement", /(?:قطعه|انبار|فیلتر|سپر|چراغ|روغن|لاستیک|گلگیر|دستگیره|خار).*(?:ورود|خروج|تحویل|نصب|برگشت|مصرف)|(?:ورود|خروج|تحویل|نصب|برگشت|مصرف).*(?:قطعه|انبار|فیلتر|سپر|چراغ|روغن|لاستیک|گلگیر|دستگیره|خار)/],
+  ["vehicle_handover", /(?:ورود|خروج|بازگشت|تحویل)\s+(?:خودرو|ماشین|پیکاپ|نیسان|T\s?[89])|(?:خودرو|ماشین|پیکاپ|نیسان|T\s?[89]).*(?:وارد|خارج|تحویل|برگشت)/i],
+  ["manager_transaction", /(?:تراکنش|واریز|برداشت|کارت[‌ -]?به[‌ -]?کارت|پرداخت|دریافت|چک|ساتنا|پایا|پل)/],
+]);
+
+function textAfter(text, markerPattern, stopPattern = /(?:\s+(?:به مبلغ|مبلغ|قیمت|تومان|تومن|ریال|پلاک|شناسه|تاریخ|برای|بابت)(?=\s|[:\-]|$)|[،؛.!]|$)/u) {
+  const match = text.match(markerPattern);
+  if (!match || match.index == null) return "";
+  const tail = text.slice(match.index + match[0].length).trim();
+  const stop = tail.search(stopPattern);
+  return (stop >= 0 ? tail.slice(0, stop) : tail).trim();
+}
+
+function transactionKind(text) {
+  if (/انتقال داخلی|بین حساب|حساب خود/.test(text)) return "انتقال داخلی";
+  if (/اصلاح|برگشت|عودت/.test(text)) return "اصلاح/برگشت";
+  if (/چک|تعهد/.test(text)) return "چک/تعهد";
+  if (/دریافت|واریز(?:ی)?|بستانکار/.test(text) && !/پرداخت|واریز کردم|برداشت/.test(text)) return "دریافت";
+  return "پرداخت";
+}
+
+function movementKind(text) {
+  if (/برگشت به انبار/.test(text)) return "برگشت به انبار";
+  if (/قطعه کهنه|داغی/.test(text)) return "برگشت قطعه کهنه";
+  if (/تحویل.*(?:پیمانکار|تعمیرکار|مکانیک|نقاش|صافکار)/.test(text)) return "تحویل امانی به پیمانکار";
+  if (/خروج|نصب|مصرف/.test(text)) return "خروج برای نصب";
+  return "ورود انبار";
+}
+
+function handoverKind(text) {
+  if (/بازگشت|برگشت/.test(text)) return "بازگشت خودرو";
+  if (/تحویل.*(?:مشتری|خریدار)/.test(text)) return "تحویل به مشتری";
+  if (/تحویل.*(?:پیمانکار|تعمیرکار|مکانیک|نقاش|صافکار)/.test(text)) return "تحویل به پیمانکار";
+  if (/خروج|خارج/.test(text)) return "خروج خودرو";
+  return "ورود خودرو";
+}
+
+function contractKind(text) {
+  if (/تهاتر/.test(text)) return "تهاتر";
+  if (/امانی/.test(text)) return "امانی";
+  if (/فروش/.test(text)) return "فروش خودرو";
+  return "خرید خودرو";
+}
+
+function quantityFromText(text) {
+  const direct = text.match(/(?:تعداد\s*)?(\d+(?:\.\d+)?)\s*(?:عدد|دست|لیتر|متر|کیلو|قطعه)/)?.[1];
+  if (direct) return Number(direct);
+  const words = text.match(/(?:تعداد\s*)?((?:یک|یه|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده)(?:\s+عدد|\s+دست|\s+لیتر|\s+متر|\s+کیلو|\s+قطعه))/)?.[1];
+  return words ? numberFromPersianWords(words) : null;
+}
+
+function classifyForm(text) {
+  for (const [formType, pattern] of FORM_KEYWORDS) if (pattern.test(text)) return formType;
+  return "daily_almanac";
+}
+
+function splitOperationalClauses(text) {
+  const normalized = normalizeVoiceText(text);
+  const clauses = normalized.split(/(?:\r?\n+|[؛;]+|[.!؟]+|\s+بعد(?:ش)?\s+)/u).map((item) => item.trim()).filter(Boolean);
+  return clauses.length ? clauses.slice(0, 20) : normalized ? [normalized] : [];
+}
+
+export function formDraftsFromVoiceText(value) {
+  return splitOperationalClauses(value).map((text) => {
+    const formType = classifyForm(text);
+    const money = moneyFromVoiceText(text);
+    const identity = explicitIdentity(text);
+    const common = { transcript:text, vehicleId:identity.id || "", plate:identity.plate || "" };
+    if (formType === "supplier_invoice") {
+      const supplierName = textAfter(text, /(?:فاکتور|صورتحساب)(?:\s+(?:شماره\s*\S+))?\s+(?:از|برای|تامین[‌ ]?کننده|تأمین[‌ ]?کننده)?\s*/u);
+      const paymentStatus = /(?:پرداخت(?:\s+شد|\s+شده|\s+کرد)|واریز(?:\s+شد|\s+کرد))/.test(text) ? "اعلام پرداخت‌شده؛ نیازمند بانک" : "پرداخت‌نشده";
+      return { formType, confidence:money.value != null && supplierName ? "قوی" : "احتمالی", questions:[!supplierName && "نام تأمین‌کننده مشخص نیست", money.value == null && "مبلغ فاکتور مشخص نیست"].filter(Boolean), vehicleId:common.vehicleId, payload:{ supplierName, amountToman:money.unit === "ریال" && money.value != null ? money.value / 10 : money.value, paymentStatus, relatedService:"", description:text } };
+    }
+    if (formType === "purchase_contract") {
+      const counterparty = sellerFromText(text) || textAfter(text, /(?:طرف معامله|خریدار|فروشنده)\s*[:\-]?\s*/u);
+      return { formType, confidence:money.value != null && counterparty ? "قوی" : "احتمالی", questions:[!common.vehicleId && "شناسه دقیق خودرو مشخص نیست", !counterparty && "طرف معامله مشخص نیست", money.value == null && "مبلغ قرارداد مشخص نیست"].filter(Boolean), vehicleId:common.vehicleId, payload:{ contractKind:contractKind(text), counterparty, totalPriceToman:money.unit === "ریال" && money.value != null ? money.value / 10 : money.value, depositToman:"", commissionToman:"", deliveryStatus:"تحویل نشده", paymentPlan:"", checks:"", obligations:text } };
+    }
+    if (formType === "parts_movement") {
+      const rawItemName = textAfter(text, /(?:قطعه|نام قطعه)\s*[:\-]?\s*/u) || text.match(/(?:فیلتر|سپر|چراغ|روغن|لاستیک|گلگیر|دستگیره|خار)(?:\s+[\p{L}‌-]+){0,4}/u)?.[0] || "";
+      const itemName = rawItemName.replace(/\s+(?:تعداد\s*)?(?:\d+(?:\.\d+)?|یک|یه|دو|سه|چهار|پنج|شش|هفت|هشت|نه|ده)\s*(?:عدد|دست|لیتر|متر|کیلو|قطعه)(?:\s|$).*$/u, "").trim();
+      return { formType, confidence:itemName && quantityFromText(text) ? "قوی" : "احتمالی", questions:[!itemName && "نام قطعه مشخص نیست", !(quantityFromText(text) > 0) && "تعداد قطعه مشخص نیست"].filter(Boolean), vehicleId:common.vehicleId, payload:{ itemName, movementType:movementKind(text), quantity:quantityFromText(text), unit:/لیتر/.test(text)?"لیتر":/دست/.test(text)?"دست":/متر/.test(text)?"متر":/کیلو/.test(text)?"کیلوگرم":"عدد", sourceOrDestination:"", deliveredBy:"", recipient:textAfter(text, /(?:به|تحویل گیرنده|تحویل‌گیرنده)\s+/u), invoiceRef:"", note:text } };
+    }
+    if (formType === "vehicle_handover") {
+      const candidate = textAfter(text, /(?:به\s+(?:مشتری|خریدار|پیمانکار|تعمیرکار|مکانیک|نقاش|صافکار)|از\s+(?:مشتری|فروشنده|پیمانکار)|تحویل[‌ ]?گیرنده)\s+/u)
+        || textAfter(text, /(?:به|از|تحویل(?:\s+به)?)\s+/u);
+      const counterparty = /^(?:خودرو|ماشین|پیکاپ|نیسان)(?:\s|$)/.test(candidate) ? "" : candidate.replace(/^(?:مشتری|خریدار|پیمانکار|تعمیرکار|مکانیک|نقاش|صافکار)\s+/u, "").trim();
+      return { formType, confidence:common.vehicleId && counterparty ? "قوی" : "احتمالی", questions:[!common.vehicleId && "شناسه دقیق خودرو مشخص نیست", !counterparty && "تحویل‌دهنده یا تحویل‌گیرنده مشخص نیست"].filter(Boolean), vehicleId:common.vehicleId, payload:{ direction:handoverKind(text), counterparty, location:textAfter(text, /(?:مقصد|محل|به)\s+/u), odometer:"", bodyCondition:text, missingItems:"" } };
+    }
+    if (formType === "manager_transaction") {
+      return { formType, confidence:money.value != null ? "قوی" : "احتمالی", questions:[money.value == null && "مبلغ یا واحد پول مشخص نیست"].filter(Boolean), vehicleId:common.vehicleId, payload:{ transactionType:transactionKind(text), amountToman:money.unit === "ریال" && money.value != null ? money.value / 10 : money.value, counterparty:textAfter(text, /(?:به|از|طرف حساب)\s+/u), sourceAccount:"", destinationAccount:"", trackingRef:"", bankStatus:"نیازمند تطبیق", description:text } };
+    }
+    return { formType:"daily_almanac", confidence:"قوی", questions:[], vehicleId:common.vehicleId, payload:{ dayStatus:"روز کاری", activityType:"سایر", performedBy:"", externalParty:"", externalRole:"", workDone:text, problems:"", nextAction:"", followUpAt:"" } };
+  });
+}
+
 function tehranISODate(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone:"Asia/Tehran", year:"numeric", month:"2-digit", day:"2-digit" }).formatToParts(now);
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));

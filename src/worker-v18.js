@@ -1,6 +1,7 @@
 import legacyWorker from "./legacy-core.js";
+import { formDraftsFromVoiceText } from "./voice-parser-v18.js";
 
-const VERSION = "19.3.0";
+const VERSION = "19.4.0";
 const MANAGERS = new Set(["pejman", "mobin"]);
 const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
 const FINANCE = new Set(["pejman", "mobin", "zahra"]);
@@ -129,15 +130,52 @@ const EMPLOYEE_DAILY_FORM_TYPES = Object.freeze(["daily_almanac"]);
 const AMIR_FORM_TYPES = Object.freeze(["daily_almanac", "vehicle_handover"]);
 const FINANCIAL_FORM_TYPES = Object.freeze(["manager_transaction", "supplier_invoice", "purchase_contract"]);
 const FORM_FIELDS = Object.freeze({
-  daily_almanac: ["workDone", "problems", "nextAction", "followUpAt"],
+  daily_almanac: ["dayStatus", "activityType", "performedBy", "externalParty", "externalRole", "deliveredBy", "handedTo", "invoiceRef", "costStatus", "paymentStatus", "returnStatus", "workDone", "problems", "nextAction", "followUpAt"],
   parts_movement: ["itemName", "movementType", "quantity", "unit", "sourceOrDestination", "deliveredBy", "recipient", "invoiceRef", "note"],
   manager_transaction: ["transactionType", "amountToman", "counterparty", "sourceAccount", "destinationAccount", "trackingRef", "bankStatus", "description"],
-  supplier_invoice: ["supplierName", "invoiceNumber", "amountToman", "paymentStatus", "relatedService", "description"],
+  supplier_invoice: ["supplierName", "invoiceNumber", "lineItems", "subtotalToman", "vatToman", "discountToman", "amountToman", "paymentStatus", "allocationScope", "relatedService", "description"],
   purchase_contract: ["contractKind", "counterparty", "totalPriceToman", "depositToman", "paymentPlan", "checks", "commissionToman", "obligations", "deliveryStatus"],
-  vehicle_handover: ["direction", "counterparty", "location", "odometer", "registrationDocument", "vehicleCard", "insuranceDocument", "saleContract", "greenCard", "jack", "wheelWrench", "jackRod", "spareTire", "spareKey", "multimedia", "bodyCondition", "missingItems"],
+  vehicle_handover: ["direction", "counterparty", "deliveredBy", "location", "expectedReturnAt", "odometer", "fuelLevel", "registrationDocument", "vehicleCard", "insuranceDocument", "saleContract", "greenCard", "jack", "wheelWrench", "jackRod", "spareTire", "spareKey", "multimedia", "bodyCondition", "missingItems"],
 });
-const FORM_NUMBER_FIELDS = new Set(["quantity", "amountToman", "totalPriceToman", "depositToman", "commissionToman", "odometer"]);
+const FORM_NUMBER_FIELDS = new Set(["quantity", "amountToman", "subtotalToman", "vatToman", "discountToman", "totalPriceToman", "depositToman", "commissionToman", "odometer"]);
 const FORM_BOOLEAN_FIELDS = new Set(["registrationDocument", "vehicleCard", "insuranceDocument", "saleContract", "greenCard", "jack", "wheelWrench", "jackRod", "spareTire", "spareKey", "multimedia"]);
+const FORM_ENUMS = Object.freeze({
+  dayStatus: new Set(["روز کاری", "تعطیل رسمی", "تعطیل مجموعه", "بدون عملیات"]),
+  activityType: new Set(["تعمیر و آماده‌سازی", "تحویل و جابه‌جایی", "قطعه و انبار", "خرید و تأمین", "فروش و مشتری", "امور اداری و مدارک", "سایر"]),
+  costStatus: new Set(["بدون هزینه", "مبلغ نامشخص", "نیازمند فاکتور", "به فاکتور متصل شد"]),
+  paymentStatus: new Set(["بدون پرداخت", "اظهار پرداخت؛ نیازمند بانک", "قطعی طبق بانک"]),
+  returnStatus: new Set(["موضوع بازگشت ندارد", "امانی/منتظر بازگشت", "برگشت داده شد", "کسری/اختلاف دارد"]),
+  movementType: new Set(["ورود انبار", "خروج برای نصب", "تحویل امانی به پیمانکار", "برگشت قطعه کهنه", "برگشت به انبار"]),
+  transactionType: new Set(["پرداخت", "دریافت", "انتقال داخلی", "چک/تعهد", "اصلاح/برگشت"]),
+  paymentStatusInvoice: new Set(["پرداخت‌نشده", "بخشی پرداخت شده؛ نیازمند بانک", "اعلام پرداخت‌شده؛ نیازمند بانک", "تطبیق‌شده با بانک"]),
+  contractKind: new Set(["خرید خودرو", "فروش خودرو", "امانی", "تهاتر"]),
+  deliveryStatus: new Set(["تحویل نشده", "تحویل موقت", "تحویل کامل", "تعویض پلاک باز", "بسته‌شده"]),
+  direction: new Set(["ورود خودرو", "خروج خودرو", "بازگشت خودرو", "تحویل به مشتری", "تحویل به پیمانکار"]),
+  fuelLevel: new Set(["نامشخص", "خالی", "یک‌چهارم", "نصف", "سه‌چهارم", "پر"]),
+  allocationScope: new Set(["خودرو انتخاب‌شده", "هزینه عمومی", "نیازمند تعیین"]),
+});
+
+function invoiceBreakdown(payload) {
+  const rawLines = String(payload.lineItems || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (rawLines.length > 50) return { error:"حداکثر ۵۰ ردیف برای هر فاکتور مجاز است" };
+  const lines = [];
+  for (const raw of rawLines) {
+    const parts = raw.split("|").map((part) => part.trim());
+    const quantity = numberOrNull(parts[1]);
+    const unitPriceToman = numberOrNull(parts[2]);
+    if (parts.length !== 3 || !parts[0] || !(quantity > 0) || !(unitPriceToman >= 0)) return { error:"هر ردیف فاکتور باید به شکل «شرح | تعداد | مبلغ واحد تومان» باشد" };
+    lines.push({ description:parts[0], quantity, lineAmountRial:Math.round(quantity * unitPriceToman * 10) });
+  }
+  const lineSubtotalRial = lines.reduce((sum, line) => sum + line.lineAmountRial, 0);
+  const vatRial = Math.round(Number(payload.vatToman || 0) * 10);
+  const discountRial = Math.round(Number(payload.discountToman || 0) * 10);
+  const explicitSubtotalRial = payload.subtotalToman == null ? null : Math.round(Number(payload.subtotalToman) * 10);
+  const subtotalRial = explicitSubtotalRial ?? (lines.length ? lineSubtotalRial : Number(payload.amountRial || 0) - vatRial + discountRial);
+  if ([subtotalRial, vatRial, discountRial].some((value) => !Number.isSafeInteger(value) || value < 0)) return { error:"جمع جزء، مالیات و تخفیف باید مبلغ معتبر و غیرمنفی باشند" };
+  if (lines.length && subtotalRial !== lineSubtotalRial) return { error:"جمع ردیف‌های فاکتور با جمع جزء برابر نیست" };
+  if (subtotalRial + vatRial - discountRial !== Number(payload.amountRial)) return { error:"مبلغ کل باید برابر جمع جزء به‌علاوه مالیات و منهای تخفیف باشد" };
+  return { lines, subtotalRial, vatRial, discountRial };
+}
 
 function allowedFormTypes(profile, mode = "view") {
   if (profile.isManager) return [...ALL_FORM_TYPES];
@@ -154,23 +192,41 @@ function sanitizeFormPayload(formType, input) {
   for (const field of FORM_FIELDS[formType] || []) {
     if (FORM_BOOLEAN_FIELDS.has(field)) payload[field] = source[field] === true || source[field] === "true" || source[field] === "on";
     else if (FORM_NUMBER_FIELDS.has(field)) payload[field] = numberOrNull(source[field]);
-    else payload[field] = cleanText(source[field], field === "description" || field === "workDone" || field === "obligations" || field === "bodyCondition" ? 4000 : 1200);
+    else payload[field] = cleanText(source[field], field === "description" || field === "workDone" || field === "obligations" || field === "bodyCondition" || field === "lineItems" ? 4000 : 1200);
   }
   if (payload.amountToman != null) payload.amountRial = Math.round(payload.amountToman * 10);
   if (payload.totalPriceToman != null) payload.totalPriceRial = Math.round(payload.totalPriceToman * 10);
   if (payload.depositToman != null) payload.depositRial = Math.round(payload.depositToman * 10);
   if (payload.commissionToman != null) payload.commissionRial = Math.round(payload.commissionToman * 10);
   if (formType === "manager_transaction") payload.bankStatus = "نیازمند تطبیق";
+  if (formType === "daily_almanac") {
+    payload.dayStatus ||= "روز کاری";
+    payload.activityType ||= "سایر";
+    payload.performedBy ||= "";
+    payload.costStatus ||= "بدون هزینه";
+    payload.paymentStatus ||= "بدون پرداخت";
+    payload.returnStatus ||= "موضوع بازگشت ندارد";
+  }
+  if (formType === "vehicle_handover") payload.fuelLevel ||= "نامشخص";
   return payload;
 }
 
 function validateFormPayload(formType, payload, vehicleId) {
-  if (formType === "daily_almanac" && !payload.workDone) return "شرح کارهای انجام‌شده الزامی است";
-  if (formType === "parts_movement" && (!payload.itemName || !payload.movementType || !(payload.quantity > 0))) return "نام قطعه، نوع گردش و تعداد معتبر الزامی است";
-  if (formType === "manager_transaction" && (!payload.transactionType || !(payload.amountToman > 0))) return "نوع تراکنش و مبلغ معتبر الزامی است";
+  if (formType === "daily_almanac") {
+    if (!FORM_ENUMS.dayStatus.has(payload.dayStatus) || !FORM_ENUMS.activityType.has(payload.activityType) || !FORM_ENUMS.costStatus.has(payload.costStatus) || !FORM_ENUMS.paymentStatus.has(payload.paymentStatus) || !FORM_ENUMS.returnStatus.has(payload.returnStatus)) return "یکی از وضعیت‌های سالنامه معتبر نیست";
+    if (payload.dayStatus === "روز کاری" && !payload.workDone) return "شرح کارهای انجام‌شده در روز کاری الزامی است";
+    if (payload.paymentStatus === "قطعی طبق بانک") return "سالنامه نمی‌تواند پرداخت را قطعی بانکی کند؛ تراکنش باید در مرکز مالی به پرینت بانک متصل شود";
+  }
+  if (formType === "parts_movement" && (!payload.itemName || !FORM_ENUMS.movementType.has(payload.movementType) || !(payload.quantity > 0))) return "نام قطعه، نوع گردش و تعداد معتبر الزامی است";
+  if (formType === "manager_transaction" && (!FORM_ENUMS.transactionType.has(payload.transactionType) || !(payload.amountToman > 0))) return "نوع تراکنش و مبلغ معتبر الزامی است";
   if (formType === "supplier_invoice" && (!payload.supplierName || !(payload.amountToman > 0))) return "نام تأمین‌کننده و مبلغ معتبر الزامی است";
-  if (formType === "purchase_contract" && (!payload.contractKind || !payload.counterparty || !(payload.totalPriceToman > 0))) return "نوع قولنامه، طرف معامله و مبلغ کل معتبر الزامی است";
-  if (formType === "vehicle_handover" && (!vehicleId || !payload.direction || !payload.counterparty)) return "خودرو، نوع ورود/خروج و تحویل‌دهنده یا تحویل‌گیرنده الزامی است";
+  if (formType === "supplier_invoice" && !FORM_ENUMS.paymentStatusInvoice.has(payload.paymentStatus || "پرداخت‌نشده")) return "وضعیت پرداخت فاکتور معتبر نیست";
+  if (formType === "supplier_invoice" && !FORM_ENUMS.allocationScope.has(payload.allocationScope || "نیازمند تعیین")) return "نوع تخصیص فاکتور معتبر نیست";
+  if (formType === "supplier_invoice" && payload.allocationScope === "خودرو انتخاب‌شده" && !vehicleId) return "برای تخصیص فاکتور به خودرو، انتخاب خودرو الزامی است";
+  if (formType === "supplier_invoice" && payload.allocationScope === "هزینه عمومی" && vehicleId) return "فاکتور عمومی نباید هم‌زمان به خودرو متصل شود";
+  if (formType === "supplier_invoice") { const breakdown = invoiceBreakdown(payload); if (breakdown.error) return breakdown.error; }
+  if (formType === "purchase_contract" && (!vehicleId || !FORM_ENUMS.contractKind.has(payload.contractKind) || !payload.counterparty || !(payload.totalPriceToman > 0) || !FORM_ENUMS.deliveryStatus.has(payload.deliveryStatus || "تحویل نشده"))) return "خودرو، نوع قولنامه، طرف معامله، مبلغ کل و وضعیت تحویل معتبر الزامی است";
+  if (formType === "vehicle_handover" && (!vehicleId || !FORM_ENUMS.direction.has(payload.direction) || !payload.counterparty || !FORM_ENUMS.fuelLevel.has(payload.fuelLevel || "نامشخص"))) return "خودرو، نوع ورود/خروج، تحویل‌دهنده یا تحویل‌گیرنده و سوخت معتبر الزامی است";
   return null;
 }
 
@@ -398,8 +454,9 @@ async function handleVehicleDossier(request, env, profile) {
   if (!match || request.method !== "GET") return null;
   const vehicleId = decodeURIComponent(match[1]);
   if (!await canAccessVehicle(env, profile, vehicleId)) return jsonError("پرونده خودرو پیدا نشد یا دسترسی مجاز نیست", 404);
-  const [vehicle, tasks, workOrders, movements, documents, insurance, intake, files, finance, history, masterEvents, masterParts] = await Promise.all([
+  const [vehicle, identity, tasks, workOrders, movements, documents, insurance, intake, files, finance, history, masterEvents, masterParts] = await Promise.all([
     env.DB.prepare("SELECT id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at,sold,created_at,updated_at FROM vehicles WHERE id=?").bind(vehicleId).first(),
+    env.DB.prepare("SELECT chassis_number,engine_number,ownership_type,entry_date,title_document_status,power_of_attorney_status,inspection_status,updated_at FROM vehicle_identity_details WHERE vehicle_id=?").bind(vehicleId).first(),
     env.DB.prepare("SELECT id,title,description,assignee,collaborator,due_at,priority,status,created_at,updated_at FROM tasks WHERE vehicle_id=? ORDER BY CASE WHEN status NOT IN ('تأییدشده','لغوشده') THEN 0 ELSE 1 END,updated_at DESC LIMIT 100").bind(vehicleId).all(),
     env.DB.prepare("SELECT id,contractor,service_type,description,assigned_by,delivered_by,due_at,status,quality_status,notes,created_at,updated_at FROM work_orders WHERE vehicle_id=? ORDER BY updated_at DESC LIMIT 100").bind(vehicleId).all(),
     env.DB.prepare("SELECT id,from_location,to_location,purpose,handed_to,moved_by,expected_return_at,returned_at,created_at FROM vehicle_movements WHERE vehicle_id=? ORDER BY created_at DESC LIMIT 100").bind(vehicleId).all(),
@@ -435,6 +492,7 @@ async function handleVehicleDossier(request, env, profile) {
   }
   return Response.json({
     vehicle,
+    identity: identity || null,
     summary: {
       openTaskCount: openTasks.length,
       openWorkOrderCount: openWorkOrders.length,
@@ -775,6 +833,8 @@ async function handleStructuredForms(request, env, ctx, profile) {
     ];
     if (formType === "daily_almanac") {
       statements.push(env.DB.prepare("INSERT INTO daily_events (id,source_submission_id,vehicle_id,event_date,work_done,problems,next_action,follow_up_at,created_by) VALUES (?,?,?,?,?,?,?,?,?)").bind(domainId, id, vehicleId, entryDate, payload.workDone, payload.problems || null, payload.nextAction || null, payload.followUpAt || null, profile.fullName));
+      statements.push(env.DB.prepare("INSERT INTO daily_event_contexts (daily_event_id,day_status,activity_type,performed_by,external_party,external_role,delivered_by,handed_to,invoice_ref,cost_status,payment_status,return_status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(domainId, payload.dayStatus, payload.activityType, payload.performedBy || profile.fullName, payload.externalParty || null, payload.externalRole || null, payload.deliveredBy || null, payload.handedTo || null, payload.invoiceRef || null, payload.costStatus, payload.paymentStatus, payload.returnStatus));
       if (payload.nextAction) {
         const taskId = randomDomainIntegerId();
         statements.push(
@@ -785,9 +845,14 @@ async function handleStructuredForms(request, env, ctx, profile) {
     }
     if (formType === "parts_movement") {
       const normalizedItemKey = `${String(payload.itemName).trim().toLocaleLowerCase("fa-IR")}|${String(payload.unit || "عدد").trim().toLocaleLowerCase("fa-IR")}`;
-      const registeredItem = await env.DB.prepare("SELECT item_id FROM inventory_item_registry WHERE normalized_key=?").bind(normalizedItemKey).first();
+      const registeredItem = await env.DB.prepare("SELECT r.item_id,i.quantity FROM inventory_item_registry r JOIN inventory_items i ON i.id=r.item_id WHERE r.normalized_key=?").bind(normalizedItemKey).first();
       const itemId = Number(registeredItem?.item_id || randomDomainIntegerId());
       const movementId = randomDomainIntegerId();
+      const balanceBefore = Number(registeredItem?.quantity || 0);
+      const delta = ["ورود انبار", "برگشت به انبار"].includes(payload.movementType) ? Number(payload.quantity) : ["خروج برای نصب", "تحویل امانی به پیمانکار"].includes(payload.movementType) ? -Number(payload.quantity) : 0;
+      const balanceAfter = balanceBefore + delta;
+      if (!registeredItem && delta <= 0) return jsonError("این قطعه هنوز موجودی ندارد؛ ابتدا ورود انبار آن را ثبت کنید", 409);
+      if (balanceAfter < 0) return jsonError(`موجودی کافی نیست؛ موجودی فعلی ${balanceBefore} ${payload.unit || "عدد"} است`, 409);
       if (!registeredItem) {
         statements.push(
           env.DB.prepare("INSERT INTO inventory_items (id,name,unit,quantity,minimum_quantity) VALUES (?,?,?,0,0)").bind(itemId, payload.itemName, payload.unit || "عدد"),
@@ -797,6 +862,8 @@ async function handleStructuredForms(request, env, ctx, profile) {
       statements.push(
         env.DB.prepare("INSERT INTO inventory_movements (id,item_id,vehicle_id,movement_type,quantity,performed_by,note) VALUES (?,?,?,?,?,?,?)").bind(movementId, itemId, vehicleId, payload.movementType, payload.quantity, profile.fullName, payload.note || payload.sourceOrDestination || null),
         env.DB.prepare("INSERT INTO inventory_movement_sources (source_submission_id,domain_record_id,movement_id) VALUES (?,?,?)").bind(id, domainId, movementId),
+        env.DB.prepare("UPDATE inventory_items SET quantity=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(balanceAfter, itemId),
+        env.DB.prepare("INSERT INTO inventory_balance_audits (source_submission_id,movement_id,item_id,balance_before,quantity_delta,balance_after,reason,created_by) VALUES (?,?,?,?,?,?,?,?)").bind(id, movementId, itemId, balanceBefore, delta, balanceAfter, payload.movementType, profile.fullName),
       );
     }
     if (formType === "manager_transaction") {
@@ -804,10 +871,13 @@ async function handleStructuredForms(request, env, ctx, profile) {
         .bind(domainId, id, payload.transactionType, payload.amountRial, vehicleId, payload.counterparty || null, payload.sourceAccount || null, payload.destinationAccount || null, payload.trackingRef || null, payload.description || null, entryDate, profile.fullName));
     }
     if (formType === "supplier_invoice") {
-      const lineId = crypto.randomUUID();
+      const breakdown = invoiceBreakdown(payload);
+      const invoiceLines = breakdown.lines.length ? breakdown.lines : [{ description:payload.relatedService || payload.description || "شرح ثبت‌نشده", quantity:1, lineAmountRial:breakdown.subtotalRial }];
       statements.push(
         env.DB.prepare("INSERT INTO supplier_invoices (id,source_submission_id,supplier_name,invoice_number,invoice_date,total_amount_rial,settlement_status,description,vehicle_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(domainId, id, payload.supplierName, payload.invoiceNumber || null, entryDate, payload.amountRial, payload.paymentStatus || "پرداخت‌نشده", payload.description || null, vehicleId, profile.fullName),
-        env.DB.prepare("INSERT INTO supplier_invoice_lines (id,invoice_id,description,quantity,line_amount_rial) VALUES (?,?,?,1,?)").bind(lineId, domainId, payload.relatedService || payload.description || "شرح ثبت‌نشده", payload.amountRial),
+        ...invoiceLines.map((line) => env.DB.prepare("INSERT INTO supplier_invoice_lines (id,invoice_id,description,quantity,line_amount_rial) VALUES (?,?,?,?,?)").bind(crypto.randomUUID(), domainId, line.description, line.quantity, line.lineAmountRial)),
+        env.DB.prepare("INSERT INTO supplier_invoice_amount_details (invoice_id,subtotal_rial,vat_rial,discount_rial,allocation_scope) VALUES (?,?,?,?,?)").bind(domainId, breakdown.subtotalRial, breakdown.vatRial, breakdown.discountRial, payload.allocationScope || "نیازمند تعیین"),
+        env.DB.prepare("INSERT INTO supplier_invoice_controls (invoice_id,bank_reconciliation_status,allocation_status) VALUES (?,'نیازمند تطبیق',?)").bind(domainId, payload.allocationScope === "نیازمند تعیین" ? "نیازمند کنترل تخصیص" : "تخصیص مشخص"),
       );
     }
     if (formType === "purchase_contract") {
@@ -825,9 +895,21 @@ async function handleStructuredForms(request, env, ctx, profile) {
       const documentsJson = JSON.stringify({ registrationDocument: payload.registrationDocument, vehicleCard: payload.vehicleCard, insuranceDocument: payload.insuranceDocument, saleContract: payload.saleContract, greenCard: payload.greenCard });
       const equipmentJson = JSON.stringify({ jack: payload.jack, wheelWrench: payload.wheelWrench, jackRod: payload.jackRod, spareTire: payload.spareTire, spareKey: payload.spareKey, multimedia: payload.multimedia });
       statements.push(
-        env.DB.prepare("INSERT INTO vehicle_movements (id,vehicle_id,from_location,to_location,purpose,handed_to,moved_by) VALUES (?,?,?,?,?,?,?)").bind(movementId, vehicleId, fromLocation, toLocation, payload.direction, payload.counterparty, profile.fullName),
+        env.DB.prepare("INSERT INTO vehicle_movements (id,vehicle_id,from_location,to_location,purpose,handed_to,moved_by,expected_return_at) VALUES (?,?,?,?,?,?,?,?)").bind(movementId, vehicleId, fromLocation, toLocation, payload.direction, payload.counterparty, payload.deliveredBy || profile.fullName, payload.expectedReturnAt || null),
         env.DB.prepare("INSERT INTO vehicle_movement_snapshots (source_submission_id,domain_record_id,movement_id,odometer,documents_json,equipment_json,body_condition,missing_items) VALUES (?,?,?,?,?,?,?,?)").bind(id, domainId, movementId, payload.odometer, documentsJson, equipmentJson, payload.bodyCondition || null, payload.missingItems || null),
+        env.DB.prepare("INSERT INTO vehicle_movement_contexts (movement_id,direction,fuel_level,delivered_by,received_by) VALUES (?,?,?,?,?)").bind(movementId, payload.direction, payload.fuelLevel, payload.deliveredBy || profile.fullName, payload.counterparty),
       );
+      if (payload.direction === "بازگشت خودرو") {
+        statements.push(env.DB.prepare("UPDATE vehicle_movements SET returned_at=CURRENT_TIMESTAMP WHERE id=(SELECT id FROM vehicle_movements WHERE vehicle_id=? AND returned_at IS NULL AND id<>? ORDER BY id DESC LIMIT 1)").bind(vehicleId, movementId));
+        statements.push(env.DB.prepare("UPDATE vehicles SET status='موجود در مجموعه',status_tone='green',current_location=?,current_responsible=?,open_action='کنترل وضعیت پس از بازگشت',follow_up_at='امروز',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(toLocation, profile.fullName, vehicleId));
+      } else if (["خروج خودرو", "تحویل به پیمانکار"].includes(payload.direction)) {
+        statements.push(env.DB.prepare("UPDATE vehicles SET status=?,status_tone='amber',current_location=?,current_responsible=?,open_action='پیگیری بازگشت یا تحویل بعدی',follow_up_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(payload.direction === "تحویل به پیمانکار" ? "نزد پیمانکار" : "خارج از مجموعه", toLocation, payload.counterparty, payload.expectedReturnAt || "بدون مهلت", vehicleId));
+      } else if (payload.direction === "تحویل به مشتری") {
+        statements.push(env.DB.prepare("UPDATE vehicles SET lifecycle_stage='فروش و تحویل',status='تحویل‌شده؛ کنترل تسویه و تعویض پلاک باز',status_tone='amber',current_location=?,current_responsible=?,open_action='کنترل تسویه، مدارک و تعویض پلاک',follow_up_at='امروز',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(toLocation, payload.counterparty, vehicleId));
+      } else {
+        statements.push(env.DB.prepare("UPDATE vehicles SET status='موجود در مجموعه',status_tone='green',current_location=?,current_responsible=?,open_action='تکمیل کنترل ورود و مدارک',follow_up_at='امروز',updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(toLocation, profile.fullName, vehicleId));
+      }
+      statements.push(env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "همگام‌سازی وضعیت خودرو با فرم ورود/خروج", "vehicle", vehicleId, JSON.stringify({ direction:payload.direction, fromLocation, toLocation, responsible:payload.direction.includes("خروج") || payload.direction.includes("تحویل") ? payload.counterparty : profile.fullName, expectedReturnAt:payload.expectedReturnAt || null })));
     }
     await env.DB.batch(statements);
     if (["manager_transaction", "supplier_invoice"].includes(formType) && profile.id !== "zahra") {
@@ -938,13 +1020,50 @@ async function handleFinance(request, env, ctx, profile) {
     if (!cleanText(payload.economicPurpose, 300)) return jsonError("هدف اقتصادی تراکنش الزامی است؛ ارتباط پول با خرید، خدمت، تسویه یا تعهد را مشخص کنید", 400);
     const documentStatus = cleanText(payload.documentStatus, 80) || "بدون سند";
     if (!["بدون سند", "سند پیوست شد", "سند نزد ثبت‌کننده", "نیازمند دریافت سند", "سند تأیید شد"].includes(documentStatus)) return jsonError("وضعیت سند نامعتبر است", 400);
+    if (cleanText(payload.bankStatus, 50) === "قطعی طبق بانک") {
+      const hasAccount = Boolean(cleanText(payload.sourceAccount, 160) || cleanText(payload.destinationAccount, 160));
+      if (cleanText(payload.sourceType, 80) !== "صورت‌حساب بانکی" || !(numberOrNull(payload.amountRial) > 0) || !cleanText(payload.occurredAt, 40) || !hasAccount || !cleanText(payload.trackingRef, 160)) {
+        return jsonError("تأیید بانکی فقط برای ردیف صورت‌حساب دارای مبلغ، تاریخ، حساب و شماره پیگیری/مرجع ردیف مجاز است", 400);
+      }
+    }
+  }
+  const transactionStateMatch = url.pathname.match(/^\/api\/finance\/transactions\/(\d+)$/);
+  if (transactionStateMatch && request.method === "PATCH") {
+    if (!profile.canFinance) return jsonError("دسترسی ویرایش اطلاعات مالی ندارید", 403);
+    const payload = await request.clone().json().catch(() => ({}));
+    const transactionId = Number(transactionStateMatch[1]);
+    const row = await env.DB.prepare("SELECT * FROM finance_transactions WHERE id=?").bind(transactionId).first();
+    if (!row) return jsonError("تراکنش پیدا نشد", 404);
+    const bankStatus = cleanText(payload.bankStatus, 50) || String(row.bank_status);
+    const reviewStatus = cleanText(payload.reviewStatus, 50) || String(row.review_status);
+    if (!["نیازمند تطبیق", "قطعی طبق بانک", "تعهد/ثبت موقت", "لغوشده"].includes(bankStatus) || !["نیازمند بررسی", "تأییدشده", "ردشده"].includes(reviewStatus)) return jsonError("وضعیت نامعتبر است", 400);
+    let fingerprint = null;
+    if (bankStatus === "قطعی طبق بانک") {
+      const evidence = await env.DB.prepare("SELECT id FROM attachments WHERE entity_type='finance_transaction' AND entity_id=? LIMIT 1").bind(String(transactionId)).first();
+      if (String(row.source_type) !== "صورت‌حساب بانکی" || !(Number(row.amount_rial) > 0) || !row.occurred_at || !(row.source_account || row.destination_account) || !(row.tracking_ref || evidence?.id)) {
+        return jsonError("برای قطعی‌کردن بانک، منبع باید صورت‌حساب بانکی و دارای مبلغ، تاریخ، حساب و پیگیری یا سند بانکی باشد", 409);
+      }
+      fingerprint = await sha256([row.source_account || "", row.destination_account || "", row.occurred_at, String(row.amount_rial), row.tracking_ref || `attachment:${evidence?.id || ""}`].join("|"));
+      const duplicate = await env.DB.prepare("SELECT finance_transaction_id FROM bank_transaction_fingerprints WHERE fingerprint=? AND finance_transaction_id<>?").bind(fingerprint, transactionId).first();
+      if (duplicate) return jsonError(`این ردیف بانکی قبلاً با شناسه ${duplicate.finance_transaction_id} ثبت شده است`, 409);
+    }
+    const trackingRef = cleanText(payload.trackingRef, 160) || row.tracking_ref;
+    const description = cleanText(payload.description, 1600) || row.description;
+    const after = { ...row, bank_status:bankStatus, review_status:reviewStatus, tracking_ref:trackingRef, description, updated_by:profile.fullName };
+    const statements = [
+      env.DB.prepare("UPDATE finance_transactions SET bank_status=?,review_status=?,tracking_ref=?,description=?,updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(bankStatus, reviewStatus, trackingRef, description, profile.fullName, transactionId),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?)").bind(profile.fullName, "کنترل/ویرایش تراکنش مالی", "finance_transaction", String(transactionId), JSON.stringify(row), JSON.stringify(after)),
+    ];
+    if (fingerprint) statements.push(env.DB.prepare("INSERT INTO bank_transaction_fingerprints (fingerprint,finance_transaction_id,source_account,destination_account,occurred_at,amount_rial,tracking_ref) VALUES (?,?,?,?,?,?,?) ON CONFLICT(finance_transaction_id) DO UPDATE SET fingerprint=excluded.fingerprint,source_account=excluded.source_account,destination_account=excluded.destination_account,occurred_at=excluded.occurred_at,amount_rial=excluded.amount_rial,tracking_ref=excluded.tracking_ref").bind(fingerprint, transactionId, row.source_account || null, row.destination_account || null, row.occurred_at, row.amount_rial, row.tracking_ref || null));
+    await env.DB.batch(statements);
+    return Response.json({ transaction:after });
   }
   if (url.pathname === "/api/finance/bootstrap" && request.method === "GET") {
     if (!profile.canFinance) return jsonError("دسترسی مالی ندارید", 403);
     const inquiryScope = profile.isManager
       ? env.DB.prepare("SELECT i.*,p.full_name AS asker_name,v.name AS vehicle_name,v.plate FROM finance_inquiries i LEFT JOIN people p ON p.id=i.asked_by LEFT JOIN vehicles v ON v.id=i.vehicle_id ORDER BY CASE WHEN i.status='پیش‌نویس' THEN 1 WHEN i.status='مختومه' THEN 2 ELSE 0 END,i.updated_at DESC LIMIT 500").all()
       : env.DB.prepare("SELECT DISTINCT i.*,p.full_name AS asker_name,v.name AS vehicle_name,v.plate FROM finance_inquiries i LEFT JOIN people p ON p.id=i.asked_by LEFT JOIN vehicles v ON v.id=i.vehicle_id LEFT JOIN finance_inquiry_recipients r ON r.inquiry_id=i.id WHERE i.asked_by=? OR r.user_id=? ORDER BY CASE WHEN i.status='پیش‌نویس' THEN 1 WHEN i.status='مختومه' THEN 2 ELSE 0 END,i.updated_at DESC LIMIT 500").bind(profile.id, profile.id).all();
-    const [transactions, vehicles, contacts, attachments, questions, recorders, inquiries, inquiryRecipients, inquiryMessages, inquiryAttachments] = await Promise.all([
+    const [transactions, vehicles, contacts, attachments, questions, recorders, inquiries, inquiryRecipients, inquiryMessages, inquiryAttachments, supplierInvoices, vehicleDeals, reconciliations] = await Promise.all([
       env.DB.prepare("SELECT f.*,v.name AS vehicle_name,v.plate,d.economic_purpose,d.service_category,d.settlement_period,d.payment_method,d.document_status,d.supplier_message_ref,d.sepidar_account_code,d.sepidar_party_code,d.raw_description FROM finance_transactions f LEFT JOIN vehicles v ON v.id=f.vehicle_id LEFT JOIN finance_transaction_details d ON d.transaction_id=f.id ORDER BY f.occurred_at DESC,f.id DESC LIMIT 1000").all(),
       env.DB.prepare("SELECT id,name,plate,model_year,color,lifecycle_stage,status,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at,sold,updated_at FROM vehicles ORDER BY sold ASC,updated_at DESC").all(),
       env.DB.prepare("SELECT id,display_name,entity_group,mobile FROM contact_entities WHERE active=1 ORDER BY display_name LIMIT 800").all(),
@@ -955,6 +1074,9 @@ async function handleFinance(request, env, ctx, profile) {
       env.DB.prepare("SELECT r.inquiry_id,r.user_id,p.full_name FROM finance_inquiry_recipients r JOIN people p ON p.id=r.user_id ORDER BY r.created_at").all(),
       env.DB.prepare("SELECT m.id,m.inquiry_id,m.author_id,m.body,m.created_at,p.full_name AS author_name FROM finance_inquiry_messages m JOIN people p ON p.id=m.author_id ORDER BY m.created_at").all(),
       env.DB.prepare("SELECT id,entity_id AS inquiry_id,file_name,content_type,size_bytes,uploaded_by,created_at FROM attachments WHERE entity_type='finance_inquiry' ORDER BY created_at").all(),
+      env.DB.prepare("SELECT i.id,i.supplier_name,i.invoice_number,i.invoice_date,i.total_amount_rial,i.settlement_status,i.vehicle_id,v.name AS vehicle_name FROM supplier_invoices i LEFT JOIN vehicles v ON v.id=i.vehicle_id ORDER BY i.invoice_date DESC,i.created_at DESC LIMIT 1000").all(),
+      env.DB.prepare("SELECT d.id,d.vehicle_id,d.deal_kind,d.counterparty,d.total_price_rial,d.deal_date,v.name AS vehicle_name,v.plate FROM vehicle_deals d JOIN vehicles v ON v.id=d.vehicle_id WHERE d.deal_kind IN ('خرید خودرو','فروش خودرو') ORDER BY d.deal_date DESC,d.created_at DESC LIMIT 1000").all(),
+      env.DB.prepare("SELECT l.*,t.transaction_type,t.amount_rial AS transaction_amount_rial,t.occurred_at,t.tracking_ref FROM financial_reconciliation_links l JOIN finance_transactions t ON t.id=l.finance_transaction_id ORDER BY l.created_at DESC LIMIT 2000").all(),
     ]);
     const visibleInquiryIds = new Set(inquiries.results.map((row) => String(row.id)));
     return Response.json({
@@ -969,6 +1091,9 @@ async function handleFinance(request, env, ctx, profile) {
       inquiryRecipients: inquiryRecipients.results.filter((row) => visibleInquiryIds.has(String(row.inquiry_id))),
       inquiryMessages: inquiryMessages.results.filter((row) => visibleInquiryIds.has(String(row.inquiry_id))),
       inquiryAttachments: inquiryAttachments.results.filter((row) => visibleInquiryIds.has(String(row.inquiry_id))),
+      supplierInvoices: supplierInvoices.results,
+      vehicleDeals: vehicleDeals.results,
+      reconciliations: reconciliations.results,
       inquiryRespondents: [...FINANCE_INQUIRY_RECIPIENTS].map((id) => ({ id, fullName:FULL_NAMES[id] })),
       controls: {
         rialOnly: true,
@@ -977,6 +1102,73 @@ async function handleFinance(request, env, ctx, profile) {
         officialSepidarTemplateInstalled: false,
       },
     }, { headers: { "cache-control": "no-store" } });
+  }
+
+  if (url.pathname === "/api/finance/reconciliations" && request.method === "POST") {
+    if (!profile.canFinance) return jsonError("دسترسی تطبیق مالی ندارید", 403);
+    const payload = await request.json().catch(() => ({}));
+    const transactionId = Number(payload.transactionId);
+    const sourceEntityType = cleanText(payload.sourceEntityType, 40);
+    const sourceEntityId = cleanText(payload.sourceEntityId, 80);
+    const appliedAmountRial = Math.round(Number(payload.appliedAmountRial));
+    const reason = cleanText(payload.reason, 800);
+    if (!Number.isInteger(transactionId) || transactionId <= 0 || !["supplier_invoice", "vehicle_deal"].includes(sourceEntityType) || !sourceEntityId || !Number.isSafeInteger(appliedAmountRial) || appliedAmountRial <= 0) return jsonError("تراکنش، منبع و مبلغ تخصیص معتبر الزامی است", 400);
+    const transaction = await env.DB.prepare("SELECT id,transaction_type,amount_rial,bank_status,review_status FROM finance_transactions WHERE id=?").bind(transactionId).first();
+    if (!transaction) return jsonError("تراکنش بانکی پیدا نشد", 404);
+    if (transaction.bank_status !== "قطعی طبق بانک" || transaction.review_status !== "تأییدشده" || !(Number(transaction.amount_rial) > 0) || transaction.transaction_type === "انتقال داخلی") return jsonError("فقط تراکنش بانکی قطعی و تأییدشده قابل تخصیص است", 409);
+    let source;
+    let sourceAmountRial;
+    let sourceKind;
+    if (sourceEntityType === "supplier_invoice") {
+      source = await env.DB.prepare("SELECT id,total_amount_rial FROM supplier_invoices WHERE id=?").bind(sourceEntityId).first();
+      sourceAmountRial = Number(source?.total_amount_rial);
+      sourceKind = "پرداخت";
+    } else {
+      source = await env.DB.prepare("SELECT id,deal_kind,total_price_rial FROM vehicle_deals WHERE id=?").bind(sourceEntityId).first();
+      sourceAmountRial = Number(source?.total_price_rial);
+      sourceKind = source?.deal_kind === "فروش خودرو" ? "دریافت" : source?.deal_kind === "خرید خودرو" ? "پرداخت" : "";
+    }
+    if (!source || !(sourceAmountRial > 0) || !sourceKind) return jsonError("منبع مالی معتبر پیدا نشد", 404);
+    if (sourceKind === "دریافت" && !/دریافت|فروش|درآمد/.test(String(transaction.transaction_type))) return jsonError("فروش خودرو باید به تراکنش دریافتی متصل شود", 409);
+    if (sourceKind === "پرداخت" && !/پرداخت|هزینه/.test(String(transaction.transaction_type))) return jsonError("خرید یا فاکتور باید به تراکنش پرداختی متصل شود", 409);
+    const existingPair = await env.DB.prepare("SELECT id,match_state FROM financial_reconciliation_links WHERE finance_transaction_id=? AND source_entity_type=? AND source_entity_id=?").bind(transactionId, sourceEntityType, sourceEntityId).first();
+    if (existingPair && existingPair.match_state !== "لغوشده") return jsonError("این تراکنش قبلاً به همین منبع تخصیص یافته است", 409);
+    const transactionApplied = await env.DB.prepare("SELECT COALESCE(SUM(applied_amount_rial),0) AS total FROM financial_reconciliation_links WHERE finance_transaction_id=? AND match_state<>'لغوشده'").bind(transactionId).first();
+    const sourceApplied = await env.DB.prepare("SELECT COALESCE(SUM(applied_amount_rial),0) AS total FROM financial_reconciliation_links WHERE source_entity_type=? AND source_entity_id=? AND match_state<>'لغوشده'").bind(sourceEntityType, sourceEntityId).first();
+    if (Number(transactionApplied?.total || 0) + appliedAmountRial > Number(transaction.amount_rial)) return jsonError("مبلغ تخصیص از مانده تراکنش بانکی بیشتر است", 409);
+    if (Number(sourceApplied?.total || 0) + appliedAmountRial > sourceAmountRial) return jsonError("مبلغ تخصیص از مانده فاکتور یا معامله بیشتر است", 409);
+    const id = existingPair?.id ? String(existingPair.id) : crypto.randomUUID();
+    const nextSourceTotal = Number(sourceApplied?.total || 0) + appliedAmountRial;
+    const statements = [
+      existingPair
+        ? env.DB.prepare("UPDATE financial_reconciliation_links SET applied_amount_rial=?,match_state='تأییدشده',reason=?,created_by=?,confirmed_by=?,created_at=CURRENT_TIMESTAMP WHERE id=? AND match_state='لغوشده'").bind(appliedAmountRial, reason || null, profile.fullName, profile.fullName, id)
+        : env.DB.prepare("INSERT INTO financial_reconciliation_links (id,finance_transaction_id,source_entity_type,source_entity_id,applied_amount_rial,match_state,reason,created_by,confirmed_by) VALUES (?,?,?,?,?,'تأییدشده',?,?,?)").bind(id, transactionId, sourceEntityType, sourceEntityId, appliedAmountRial, reason || null, profile.fullName, profile.fullName),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "تخصیص تراکنش بانکی به منبع مالی", "financial_reconciliation", id, JSON.stringify({ transactionId, sourceEntityType, sourceEntityId, appliedAmountRial, sourceAmountRial, reason:reason || null })),
+    ];
+    if (sourceEntityType === "supplier_invoice") statements.push(env.DB.prepare("INSERT INTO supplier_invoice_controls (invoice_id,bank_reconciliation_status,allocation_status,confirmed_transaction_id,confirmed_by,confirmed_at) VALUES (?,?,'نیازمند کنترل تخصیص',?,?,CURRENT_TIMESTAMP) ON CONFLICT(invoice_id) DO UPDATE SET bank_reconciliation_status=excluded.bank_reconciliation_status,confirmed_transaction_id=excluded.confirmed_transaction_id,confirmed_by=excluded.confirmed_by,confirmed_at=CURRENT_TIMESTAMP").bind(sourceEntityId, nextSourceTotal === sourceAmountRial ? "تطبیق کامل" : "تطبیق بخشی", transactionId, profile.fullName));
+    await env.DB.batch(statements);
+    return Response.json({ reconciliation:{ id, transactionId, sourceEntityType, sourceEntityId, appliedAmountRial, matchState:"تأییدشده" } }, { status:201 });
+  }
+
+  const reconciliationMatch = url.pathname.match(/^\/api\/finance\/reconciliations\/([^/]+)$/);
+  if (reconciliationMatch && request.method === "PATCH") {
+    if (!profile.canFinance) return jsonError("دسترسی اصلاح تطبیق مالی ندارید", 403);
+    const id = decodeURIComponent(reconciliationMatch[1]);
+    const before = await env.DB.prepare("SELECT * FROM financial_reconciliation_links WHERE id=?").bind(id).first();
+    if (!before) return jsonError("تطبیق پیدا نشد", 404);
+    if (before.match_state === "لغوشده") return Response.json({ ok:true, status:"لغوشده" });
+    const reason = cleanText((await request.json().catch(() => ({}))).reason, 800);
+    if (!reason) return jsonError("دلیل لغو تطبیق الزامی است", 400);
+    const statements = [
+      env.DB.prepare("UPDATE financial_reconciliation_links SET match_state='لغوشده',reason=? WHERE id=?").bind(reason, id),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,before_json,after_json) VALUES (?,?,?,?,?,?)").bind(profile.fullName, "لغو غیرحذفی تطبیق مالی", "financial_reconciliation", id, JSON.stringify(before), JSON.stringify({ ...before, match_state:"لغوشده", reason })),
+    ];
+    if (before.source_entity_type === "supplier_invoice") {
+      const remaining = await env.DB.prepare("SELECT COALESCE(SUM(applied_amount_rial),0) AS total FROM financial_reconciliation_links WHERE source_entity_type='supplier_invoice' AND source_entity_id=? AND match_state<>'لغوشده' AND id<>?").bind(before.source_entity_id, id).first();
+      statements.push(env.DB.prepare("UPDATE supplier_invoice_controls SET bank_reconciliation_status=?,confirmed_transaction_id=CASE WHEN ?=0 THEN NULL ELSE confirmed_transaction_id END,confirmed_by=?,confirmed_at=CURRENT_TIMESTAMP WHERE invoice_id=?").bind(Number(remaining?.total || 0) > 0 ? "تطبیق بخشی" : "نیازمند تطبیق", Number(remaining?.total || 0), profile.fullName, before.source_entity_id));
+    }
+    await env.DB.batch(statements);
+    return Response.json({ ok:true, status:"لغوشده" });
   }
 
   if (url.pathname === "/api/finance/questions/inbox" && request.method === "GET") {
@@ -1607,10 +1799,16 @@ async function wrapEventCreatingRequest(request, env, ctx, profile) {
   const taskUpdate = request.method === "PATCH" && url.pathname === "/api/tasks";
   const eventRoute = (request.method === "POST" && (["/api/tasks", "/api/vehicles", "/api/vehicle-intakes", "/api/finance/transactions", "/api/reports"].includes(url.pathname) || voiceConfirm)) || taskUpdate;
   if (!eventRoute) return null;
-  const payloadPromise = request.clone().json().catch(() => ({}));
+  const payload = await request.clone().json().catch(() => ({}));
+  let bankFingerprint = null;
+  if (url.pathname === "/api/finance/transactions" && cleanText(payload.bankStatus, 50) === "قطعی طبق بانک") {
+    const canonical = [cleanText(payload.sourceAccount, 160), cleanText(payload.destinationAccount, 160), cleanText(payload.occurredAt, 40), String(numberOrNull(payload.amountRial)), cleanText(payload.trackingRef, 160)].join("|");
+    bankFingerprint = await sha256(canonical);
+    if (await env.DB.prepare("SELECT finance_transaction_id FROM bank_transaction_fingerprints WHERE fingerprint=?").bind(bankFingerprint).first()) return jsonError("این ردیف بانکی قبلاً ثبت شده است", 409);
+  }
   const response = await legacyWorker.fetch(request, env, ctx);
   if (!response.ok) return response;
-  const [payload, data] = await Promise.all([payloadPromise, response.clone().json().catch(() => ({}))]);
+  const data = await response.clone().json().catch(() => ({}));
   if (url.pathname === "/api/tasks" && data.task) {
     const assigneeId = await userIdForFullName(env.DB, String(data.task.assignee));
 	if (assigneeId && assigneeId !== profile.id) await createNotification(env, ctx, assigneeId, profile.id, taskUpdate ? "تغییر وضعیت وظیفه" : "وظیفه جدید", String(data.task.title), taskUpdate ? `وضعیت: ${String(data.task.status)}` : String(data.task.description || "وظیفه جدید برای شما ثبت شد."), taskInboxFor(assigneeId), "task", data.task.id, data.task.priority === "فوری" ? "high" : "normal");
@@ -1643,6 +1841,8 @@ async function wrapEventCreatingRequest(request, env, ctx, profile) {
       env.DB.prepare("INSERT INTO finance_transaction_details (transaction_id,economic_purpose,service_category,settlement_period,payment_method,document_status,supplier_message_ref,sepidar_account_code,sepidar_party_code,raw_description) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(transaction_id) DO UPDATE SET economic_purpose=excluded.economic_purpose,service_category=excluded.service_category,settlement_period=excluded.settlement_period,payment_method=excluded.payment_method,document_status=excluded.document_status,supplier_message_ref=excluded.supplier_message_ref,sepidar_account_code=excluded.sepidar_account_code,sepidar_party_code=excluded.sepidar_party_code,raw_description=excluded.raw_description,updated_at=CURRENT_TIMESTAMP").bind(transactionId, details.economicPurpose, details.serviceCategory, details.settlementPeriod, details.paymentMethod, details.documentStatus, details.supplierMessageRef, details.sepidarAccountCode, details.sepidarPartyCode, details.rawDescription),
       env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "ثبت جزئیات کنترلی تراکنش مالی", "finance_transaction", String(transactionId), JSON.stringify(details)),
     ]);
+    if (bankFingerprint) await env.DB.prepare("INSERT INTO bank_transaction_fingerprints (fingerprint,finance_transaction_id,source_account,destination_account,occurred_at,amount_rial,tracking_ref) VALUES (?,?,?,?,?,?,?)")
+      .bind(bankFingerprint, transactionId, cleanText(payload.sourceAccount, 160) || null, cleanText(payload.destinationAccount, 160) || null, cleanText(payload.occurredAt, 40), numberOrNull(payload.amountRial), cleanText(payload.trackingRef, 160) || null).run();
     if (profile.id !== "zahra") await createNotification(env, ctx, "zahra", profile.id, "ثبت مالی جدید", `تراکنش #${transactionId} توسط ${profile.fullName} ثبت شد`, `${data.transaction.transaction_type} · ${details.economicPurpose || "هدف اقتصادی نیازمند تکمیل"}`, "/finance-v18#transactions", "finance_transaction", transactionId, "normal");
   }
   if (url.pathname === "/api/reports" && data.report) {
@@ -1681,6 +1881,16 @@ async function handleApi(request, env, ctx) {
   const profile = profileFor(userId);
 
   if (["/api/v18/health", "/api/v19/health"].includes(url.pathname) && request.method === "GET") return Response.json({ ok: true, version: VERSION, userId });
+  if (url.pathname === "/api/voice/form-drafts" && request.method === "POST") {
+    if (!FORM_USERS.has(profile.id)) return jsonError("دسترسی به پیش‌نویس صوتی ندارید", 403);
+    const body = await request.json().catch(() => ({}));
+    const transcript = cleanText(body.transcript, 12000);
+    if (!transcript) return jsonError("متن صدا خالی است", 400);
+    const createTypes = new Set(allowedFormTypes(profile, "create"));
+    const drafts = formDraftsFromVoiceText(transcript).filter((draft) => createTypes.has(draft.formType));
+    if (!drafts.length) return jsonError("برای این نقش، فرم قابل ثبت از متن تشخیص داده نشد", 403);
+    return Response.json({ drafts, requiresConfirmation:true }, { headers:{ "cache-control":"no-store" } });
+  }
 
   const technicalResponse = await handleTechnical(request, env, ctx, profile);
   if (technicalResponse) return technicalResponse;

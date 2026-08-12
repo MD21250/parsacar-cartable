@@ -49,6 +49,7 @@
         <button data-tab="transactions">دفتر تراکنش‌ها</button>
         <button data-tab="vehicles">پرونده مالی خودروها</button>
         <button data-tab="review">تطبیق بانکی</button>
+        <button data-tab="allocations">تخصیص پرداخت و دریافت</button>
         <button data-tab="files">اسناد مالی</button>
         <button data-tab="questions">پرسش‌ها و ابهامات</button>
         <button data-tab="sepidar">کنترل سپیدار</button>
@@ -74,6 +75,13 @@
 
       <section id="pane-review" class="pane">
         <article class="panel"><div class="head"><div><h2>صف تطبیق بانکی</h2><p>فقط پس از مشاهده در گردش بانک «قطعی طبق بانک» انتخاب شود.</p></div></div><div id="reviewList" class="list"></div></article>
+      </section>
+
+      <section id="pane-allocations" class="pane">
+        <div class="grid2">
+          <article class="panel"><div class="head"><div><h2>اتصال ردیف بانک به منبع</h2><p>تسویه کامل یا بخشی فاکتور تأمین‌کننده و خرید/فروش خودرو</p></div></div><form id="reconciliationForm" class="formgrid"><label class="wide"><span>تراکنش قطعی و تأییدشده *</span><select id="reconciliationTransaction" name="transactionId" required></select></label><label class="wide"><span>فاکتور یا معامله *</span><select id="reconciliationSource" name="source" required></select></label><label><span>مبلغ تخصیص به تومان *</span><input name="amountToman" inputmode="numeric" required placeholder="مثلاً ۵۰۰۰۰۰۰"></label><label><span>دلیل/مرجع تطبیق</span><input name="reason" maxlength="800" placeholder="شماره فاکتور، شرح تسویه یا توضیح"></label><div id="reconciliationError" class="error wide" hidden></div><div class="wide actions"><button type="submit" class="primary">ثبت تخصیص کنترل‌شده</button></div></form></article>
+          <article class="panel"><div class="head"><div><h2>سابقه تخصیص‌ها</h2><p>لغو، رکورد را حذف نمی‌کند و در حسابرسی می‌ماند.</p></div></div><div id="reconciliationList" class="list"></div></article>
+        </div>
       </section>
 
       <section id="pane-files" class="pane">

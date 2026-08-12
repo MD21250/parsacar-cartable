@@ -85,11 +85,11 @@ assert.equal(forbiddenFinancial.status, 403, "operations role cannot create the 
 assert.equal(alirezaEnv.batches.length, 0, "forbidden financial form creates no database batch"); checks += 1;
 
 const amirEnv = envFor("amir");
-const amirVehicleEntry = await worker.fetch(postForm("amir", { formType: "vehicle_handover", entryDate: "2026-08-09", vehicleId: 1, payload: { direction: "ورود", counterparty: "تحویل‌دهنده آزمایشی" } }), amirEnv, {});
+const amirVehicleEntry = await worker.fetch(postForm("amir", { formType: "vehicle_handover", entryDate: "2026-08-09", vehicleId: 1, payload: { direction: "ورود خودرو", counterparty: "تحویل‌دهنده آزمایشی" } }), amirEnv, {});
 assert.equal(amirVehicleEntry.status, 201, "Amir can register a vehicle handover or entry form"); checks += 1;
 
 const dariushEnv = envFor("dariush");
-const dariushVehicleEntry = await worker.fetch(postForm("daryoush", { formType: "vehicle_handover", entryDate: "2026-08-09", vehicleId: 1, payload: { direction: "ورود", counterparty: "تحویل‌دهنده آزمایشی" } }), dariushEnv, {});
+const dariushVehicleEntry = await worker.fetch(postForm("daryoush", { formType: "vehicle_handover", entryDate: "2026-08-09", vehicleId: 1, payload: { direction: "ورود خودرو", counterparty: "تحویل‌دهنده آزمایشی" } }), dariushEnv, {});
 assert.equal(dariushVehicleEntry.status, 403, "Dariush cannot bypass his workspace through the forms center"); checks += 1;
 assert.equal(dariushEnv.batches.length, 0, "forbidden employee vehicle form creates no database batch"); checks += 1;
 

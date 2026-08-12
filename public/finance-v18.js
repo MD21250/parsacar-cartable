@@ -1,4 +1,4 @@
-const state = { profile:null, transactions:[], vehicles:[], contacts:[], attachments:[], questions:[], recorders:[], inquiries:[], inquiryRecipients:[], inquiryMessages:[], inquiryAttachments:[], inquiryRespondents:[], filter:"" };
+const state = { profile:null, transactions:[], vehicles:[], contacts:[], attachments:[], questions:[], recorders:[], inquiries:[], inquiryRecipients:[], inquiryMessages:[], inquiryAttachments:[], inquiryRespondents:[], supplierInvoices:[], vehicleDeals:[], reconciliations:[], filter:"" };
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[character]));
@@ -162,6 +162,19 @@ function renderFinanceVehicles() {
   }).join("") || empty("خودرویی ثبت نشده است.");
 }
 
+function sourceLabel(link) {
+  if (link.source_entity_type === "supplier_invoice") {
+    const row = state.supplierInvoices.find((item) => String(item.id) === String(link.source_entity_id));
+    return row ? `فاکتور ${row.supplier_name}${row.invoice_number ? ` · ${row.invoice_number}` : ""}` : `فاکتور ${link.source_entity_id}`;
+  }
+  const row = state.vehicleDeals.find((item) => String(item.id) === String(link.source_entity_id));
+  return row ? `${row.deal_kind} ${row.vehicle_name} · ${row.counterparty}` : `معامله ${link.source_entity_id}`;
+}
+
+function renderReconciliations() {
+  $("#reconciliationList").innerHTML = state.reconciliations.map((link) => `<article class="row"><div><b>${esc(sourceLabel(link))}</b><small>تراکنش #${Number(link.finance_transaction_id).toLocaleString("fa-IR")} · ${toman(link.applied_amount_rial)} · ${when(link.created_at)}</small>${link.reason ? `<p>${esc(link.reason)}</p>` : ""}<div class="badges">${badge(link.match_state, link.match_state === "لغوشده" ? "red" : "green")} ${badge(`ثبت: ${link.created_by}`)}</div></div>${link.match_state !== "لغوشده" ? `<button type="button" data-cancel-reconciliation="${esc(link.id)}">لغو غیرحذفی</button>` : ""}</article>`).join("") || empty("هنوز تخصیصی ثبت نشده است.");
+}
+
 function dossierItems(rows, renderRow, none) {
   return rows?.length ? `<ul>${rows.map((row) => `<li>${renderRow(row)}</li>`).join("")}</ul>` : empty(none);
 }
@@ -178,6 +191,8 @@ async function showFinanceVehicleDossier(vehicleId) {
     const activeStage = Math.max(0, stages.findIndex((item) => stage.includes(item)));
     const intake = data.intake || {};
     $("#vehicleDossierContent").innerHTML = `<header><div><h2>${esc(vehicle.name)} · ${esc(vehicle.plate || "بدون پلاک")}</h2><p>پرونده کامل عملیاتی و مالی · مشاهده مالی در حسابرسی ثبت می‌شود</p></div><button type="button" data-close-finance-dossier>×</button></header><div class="v20-dossier dossier-tabs-root"><div class="dossier-status-card"><div><b>${esc(vehicle.status)}</b><small>${esc(vehicle.current_location || "نامشخص")} · مسئول: ${esc(vehicle.current_responsible || "ثبت نشده")}</small></div>${badge(data.summary.nextAction || "بدون اقدام","orange")}</div><div class="dossier-progress">${stages.map((item,index)=>`<span class="${index<=activeStage?"done":""} ${index===activeStage?"current":""}"><i></i>${item}</span>`).join("")}</div><div class="v20-dossier__summary"><div><b>جمع دریافت</b><small>${toman(data.finance?.totals?.incomingRial)}</small></div><div><b>جمع پرداخت و هزینه</b><small>${toman(data.finance?.totals?.outgoingRial)}</small></div><div><b>وظایف باز</b><small>${Number(data.summary.openTaskCount).toLocaleString("fa-IR")} مورد</small></div><div><b>مدارک ناقص</b><small>${Number(data.summary.missingDocumentCount).toLocaleString("fa-IR")} مورد</small></div></div><nav class="dossier-tabbar">${[["overview","نمای کلی"],["intake","خرید و پذیرش"],["documents","استعلام و مدارک"],["movements","جابه‌جایی"],["work","دستورکارها"],["finance","قطعات و هزینه"],["files","فایل‌ها"],["history","تاریخچه"]].map(([id,label],index)=>`<button type="button" class="${index===0?"active":""}" data-dossier-tab="${id}">${label}</button>`).join("")}</nav><div class="dossier-panes"><section data-dossier-pane="overview"><h3>نمای کلی خودرو</h3><div class="dossier-facts"><span><b>مرحله</b>${esc(vehicle.lifecycle_stage || "نامشخص")}</span><span><b>اقدام بعدی</b>${esc(data.summary.nextAction || "بدون اقدام")}</span><span><b>مدل و رنگ</b>${esc(vehicle.model_year || "نامشخص")} · ${esc(vehicle.color || "نامشخص")}</span><span><b>آخرین گردش</b>${data.summary.latestMovement ? `${esc(data.summary.latestMovement.to_location)} · ${when(data.summary.latestMovement.created_at)}` : "ثبت نشده"}</span></div></section><section hidden data-dossier-pane="intake"><h3>خرید و پذیرش اولیه</h3>${data.intake ? `<div class="dossier-facts"><span><b>فروشنده</b>${esc(intake.seller_name || "ثبت نشده")}</span><span><b>تاریخ</b>${when(intake.purchase_date)}</span><span><b>بیمه</b>${when(intake.insurance_expires_at)}</span><span><b>یادداشت</b>${esc(intake.notes || "بدون توضیح")}</span></div>` : empty("فرم پذیرش اولیه‌ای ثبت نشده است.")}</section><section hidden data-dossier-pane="documents"><h3>اسناد، استعلام و بیمه</h3>${dossierItems([...(data.documents || []), ...(data.insurance || [])], (row) => `<b>${esc(row.document_type || row.policy_type)}</b> · ${esc(row.status)}${row.expires_at ? ` · انقضا ${when(row.expires_at)}` : ""}`, "مدرکی ثبت نشده است.")}</section><section hidden data-dossier-pane="movements"><h3>ورود، خروج و تحویل</h3>${dossierItems(data.movements, (row) => `${esc(row.from_location || "نامشخص")} ← ${esc(row.to_location)} · ${esc(row.handed_to || row.moved_by)} · ${when(row.created_at)}`, "گردشی ثبت نشده است.")}</section><section hidden data-dossier-pane="work"><h3>وظایف و دستورکارها</h3>${dossierItems([...(data.tasks || []), ...(data.workOrders || [])], (row) => `<b>${esc(row.title || row.service_type)}</b> · ${esc(row.assignee || row.contractor || "مسئول نامشخص")} · ${esc(row.status)}`, "موردی ثبت نشده است.")}</section><section hidden data-dossier-pane="finance"><h3>تراکنش‌ها، هزینه‌ها و پرداخت‌ها</h3><div class="dossier-money"><span>دریافت <b>${toman(data.finance?.totals?.incomingRial)}</b></span><span>پرداخت و هزینه <b>${toman(data.finance?.totals?.outgoingRial)}</b></span><span>خالص <b>${toman(data.finance?.totals?.netRial)}</b></span></div>${dossierItems(data.finance?.transactions, (row) => `<b>${esc(row.transaction_type)}</b> · ${toman(row.amount_rial)} · ${esc(row.counterparty || "طرف حساب نامشخص")} · ${when(row.occurred_at)} · ${esc(row.bank_status)}`, "تراکنشی برای این خودرو ثبت نشده است.")}</section><section hidden data-dossier-pane="files"><h3>فایل‌های پرونده</h3>${dossierItems(data.files, (row) => `<a href="${esc(row.url)}" target="_blank" rel="noopener">${esc(row.file_name)}</a> · ${esc(row.uploaded_by)}`, "فایلی ثبت نشده است.")}</section><section hidden data-dossier-pane="history"><h3>تاریخچه حسابرسی</h3>${dossierItems(data.history, (row) => `<b>${esc(row.action)}</b> · ${esc(row.actor)} · ${when(row.created_at)}`, "رویدادی ثبت نشده است.")}</section></div></div>`;
+    const identityPane=$("#vehicleDossierContent [data-dossier-pane='intake']");
+    if(identityPane&&data.identity){const identity=data.identity;identityPane.insertAdjacentHTML("beforeend",`<h3>هویت و الزامات ورود</h3><div class="dossier-facts"><span><b>شماره شاسی</b>${esc(identity.chassis_number||"ثبت نشده")}</span><span><b>شماره موتور</b>${esc(identity.engine_number||"ثبت نشده")}</span><span><b>مالکیت</b>${esc(identity.ownership_type||"نامشخص")}</span><span><b>تاریخ ورود</b>${when(identity.entry_date)}</span><span><b>سند مالکیت</b>${esc(identity.title_document_status||"نامشخص")}</span><span><b>وکالت/تعویض پلاک</b>${esc(identity.power_of_attorney_status||"نامشخص")}</span><span><b>معاینه فنی</b>${esc(identity.inspection_status||"نامشخص")}</span></div>`)}
     const masterWorkPane=$("#vehicleDossierContent [data-dossier-pane='work']");
     if(masterWorkPane)masterWorkPane.insertAdjacentHTML("beforeend",`<h3>سوابق عملیاتی فایل مادر</h3>${dossierItems(data.masterEvents || [],(row)=>`<b>${esc(row.event_type)}</b> · ${esc(row.description)} · ${esc(row.occurred_on || "تاریخ نامشخص")} · ${esc(row.record_state)}`,"رویداد رابطه‌مند قدیمی ثبت نشده است.")}`);
     const masterFinancePane=$("#vehicleDossierContent [data-dossier-pane='finance']");
@@ -198,6 +213,7 @@ function render() {
   renderQuestions();
   renderControls();
   renderFinanceVehicles();
+  renderReconciliations();
 }
 
 function tehranDateTimeInput() {
@@ -217,6 +233,9 @@ async function load() {
   $("#inquiryRecipients").innerHTML = data.inquiryRespondents.map((person) => `<label><input type="checkbox" name="recipients" value="${esc(person.id)}" checked><span>${esc(person.fullName)}</span></label>`).join("");
   $("#inquiryVehicle").innerHTML = '<option value="">بدون اتصال به خودرو</option>' + data.vehicles.map((vehicle) => `<option value="${esc(vehicle.id)}">${esc(vehicle.name)} · ${esc(vehicle.plate || vehicle.id)}</option>`).join("");
   $("#inquiryTransaction").innerHTML = '<option value="">بدون اتصال به تراکنش</option>' + data.transactions.map((transaction) => `<option value="${transaction.id}">#${Number(transaction.id).toLocaleString("fa-IR")} · ${esc(transaction.transaction_type)} · ${toman(transaction.amount_rial)}</option>`).join("");
+  const confirmedTransactions = data.transactions.filter((transaction) => transaction.bank_status === "قطعی طبق بانک" && transaction.review_status === "تأییدشده" && transaction.transaction_type !== "انتقال داخلی" && Number(transaction.amount_rial) > 0);
+  $("#reconciliationTransaction").innerHTML = '<option value="">انتخاب تراکنش</option>' + confirmedTransactions.map((transaction) => `<option value="${transaction.id}">#${Number(transaction.id).toLocaleString("fa-IR")} · ${esc(transaction.transaction_type)} · ${toman(transaction.amount_rial)} · ${esc(transaction.counterparty || "بدون طرف حساب")}</option>`).join("");
+  $("#reconciliationSource").innerHTML = '<option value="">انتخاب فاکتور یا معامله</option>' + data.supplierInvoices.map((invoice) => `<option value="supplier_invoice:${esc(invoice.id)}">فاکتور ${esc(invoice.supplier_name)} · ${toman(invoice.total_amount_rial)}</option>`).join("") + data.vehicleDeals.map((deal) => `<option value="vehicle_deal:${esc(deal.id)}">${esc(deal.deal_kind)} ${esc(deal.vehicle_name)} · ${toman(deal.total_price_rial)}</option>`).join("");
   render();
   $("#loading").hidden = true;
   $("#app").hidden = false;
@@ -417,6 +436,30 @@ async function patchTransaction(id) {
   } catch (error) { toast(error.message, true); }
 }
 
+$("#reconciliationForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
+  const separator = String(data.source || "").indexOf(":");
+  const amount = latin(data.amountToman);
+  const error = $("#reconciliationError");
+  if (separator < 1 || !/^\d+(?:\.\d+)?$/.test(amount) || !(Number(amount) > 0)) { error.textContent = "منبع و مبلغ مثبت معتبر الزامی است"; error.hidden = false; return; }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    await api("/api/finance/reconciliations", { method:"POST", body:JSON.stringify({ transactionId:Number(data.transactionId), sourceEntityType:data.source.slice(0, separator), sourceEntityId:data.source.slice(separator + 1), appliedAmountRial:Math.round(Number(amount) * 10), reason:data.reason }) });
+    form.reset(); error.hidden = true; toast("تخصیص بانکی ثبت و در سابقه حسابرسی نگهداری شد."); await load(); showTab("allocations");
+  } catch (requestError) { error.textContent = requestError.message; error.hidden = false; }
+  finally { button.disabled = false; }
+});
+
+async function cancelReconciliation(id) {
+  const reason = prompt("دلیل لغو این تخصیص را بنویسید. رکورد حذف نخواهد شد:");
+  if (!reason?.trim()) return;
+  try { await api(`/api/finance/reconciliations/${encodeURIComponent(id)}`, { method:"PATCH", body:JSON.stringify({ reason }) }); toast("تخصیص بدون حذف سابقه لغو شد."); await load(); showTab("allocations"); }
+  catch (error) { toast(error.message, true); }
+}
+
 function exportSepidar() {
   const link = document.createElement("a");
   link.href = "/api/finance/sepidar-control-export.csv";
@@ -438,6 +481,8 @@ document.addEventListener("click", (event) => {
   if (details) openDetails(details.dataset.details);
   const status = event.target.closest("[data-inquiry-status]");
   if (status) setInquiryStatus(status.dataset.inquiryId, status.dataset.inquiryStatus);
+  const reconciliation = event.target.closest("[data-cancel-reconciliation]");
+  if (reconciliation) cancelReconciliation(reconciliation.dataset.cancelReconciliation);
 });
 document.addEventListener("submit", (event) => {
   const reply = event.target.closest("[data-inquiry-reply]");
@@ -488,6 +533,6 @@ clock();
 setInterval(clock, 1000);
 load().then(() => {
   const target = location.hash.replace("#", "");
-  if (["overview", "transactions", "vehicles", "review", "files", "questions", "sepidar"].includes(target)) showTab(target);
+  if (["overview", "transactions", "vehicles", "review", "allocations", "files", "questions", "sepidar"].includes(target)) showTab(target);
   if (target === "new") openTransaction();
 }).catch(showLoadError);
