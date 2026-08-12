@@ -16,6 +16,8 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- A manager-only, resumable master-data import console that verifies the approved XLSX and JSONL hashes in the browser and Worker, stores the source workbook in private R2, imports rows idempotently in bounded D1 batches, and finalizes only after exact row/hash counts succeed.
+
 - A single-source domain event core for all six Forms Center workflows: daily events and follow-up tasks, inventory movements, unverified financial claims, supplier invoices and lines, vehicle deals and obligations, and vehicle movement document/equipment snapshots.
 - Idempotent source submission identifiers and source-to-domain routing prevent a retry or a second module from creating the same operational event twice; existing generic form records are preserved in a controlled review queue.
 
