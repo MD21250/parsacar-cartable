@@ -17,7 +17,7 @@ let checks = 0;
 const match = (source, pattern, message) => { assert.match(source, pattern, message); checks += 1; };
 const noMatch = (source, pattern, message) => { assert.doesNotMatch(source, pattern, message); checks += 1; };
 
-match(worker, /VERSION = "19\.1\.2"/, "release version matches the package release");
+match(worker, /VERSION = "19\.2\.0"/, "release version matches the package release");
 match(worker, /EMPLOYEES = new Set\(\["amir", "dariush", "abolfazl", "yousef"\]\)/, "four self-service accounts are defined");
 match(worker, /TECHNICIANS = new Set\(\["moslem"\]\)/, "technical identity is isolated");
 match(worker, /asset: "\/technical-v19\.html", allowed: TECHNICIANS/, "technical page is server-routed only to the technical role");
