@@ -421,6 +421,17 @@ INSERT OR IGNORE INTO integrity_test_bank_transactions
 SELECT 'E2E-5CAR-20260812','BANK-SALE-'||substr(v.id,-1),'BANK-TEST-1',v.id,'ورود',v.sale_price_rial,v.buyer_name,'فروش خودرو',v.id,'قطعی طبق بانک',v.exit_at
 FROM integrity_test_vehicles v WHERE v.scenario_id='E2E-5CAR-20260812';
 
+WITH event_steps(sequence_no,event_type,performed_by) AS (VALUES
+  (1,'ورود خودرو','EMP-TEST-1'),
+  (2,'خرید و قیمت‌گذاری','EMP-TEST-1'),
+  (3,'تکمیل مدارک','EMP-TEST-1'),
+  (4,'پرداخت خرید','EMP-TEST-1'),
+  (5,'تعمیر و آماده‌سازی','EMP-TEST-2'),
+  (6,'مصرف قطعه','EMP-TEST-2'),
+  (7,'فروش و قیمت‌گذاری','EMP-TEST-3'),
+  (8,'دریافت فروش','EMP-TEST-3'),
+  (9,'خروج و بایگانی','EMP-TEST-3')
+)
 INSERT OR IGNORE INTO integrity_test_vehicle_events
 (scenario_id,vehicle_id,sequence_no,event_type,event_status,performed_by,description,bank_transaction_id,inventory_movement_id,occurred_at)
 SELECT v.scenario_id,v.id,e.sequence_no,e.event_type,'تکمیل‌شده',e.performed_by,
@@ -439,17 +450,7 @@ SELECT v.scenario_id,v.id,e.sequence_no,e.event_type,'تکمیل‌شده',e.per
   CASE e.sequence_no WHEN 6 THEN 'INV-OUT-'||substr(v.id,-1) ELSE NULL END,
   datetime(v.entry_at,'+'||(e.sequence_no*25)||' minutes')
 FROM integrity_test_vehicles v
-CROSS JOIN (
-  SELECT 1 sequence_no,'ورود خودرو' event_type,'EMP-TEST-1' performed_by UNION ALL
-  SELECT 2,'خرید و قیمت‌گذاری','EMP-TEST-1' UNION ALL
-  SELECT 3,'تکمیل مدارک','EMP-TEST-1' UNION ALL
-  SELECT 4,'پرداخت خرید','EMP-TEST-1' UNION ALL
-  SELECT 5,'تعمیر و آماده‌سازی','EMP-TEST-2' UNION ALL
-  SELECT 6,'مصرف قطعه','EMP-TEST-2' UNION ALL
-  SELECT 7,'فروش و قیمت‌گذاری','EMP-TEST-3' UNION ALL
-  SELECT 8,'دریافت فروش','EMP-TEST-3' UNION ALL
-  SELECT 9,'خروج و بایگانی','EMP-TEST-3'
-) e
+CROSS JOIN event_steps e
 WHERE v.scenario_id='E2E-5CAR-20260812';
 
 INSERT OR IGNORE INTO integrity_test_staff_performance
