@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#fe6625">
+  <title>پرینت بانک و تخصیص هزینه | پارساکار</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/app-v18.css">
+  <link rel="stylesheet" href="/bank-print-v20.css">
+</head>
+<body>
+  <main class="print-shell">
+    <header class="print-head"><div><b class="print-brand">پارساکار</b><h1>گزارش بانک و تخصیص هزینه</h1><p id="subtitle">در حال کنترل دفترچه شبا…</p></div><div class="print-actions"><a href="/finance-v18#bankprint">بازگشت</a><button id="print" type="button">چاپ / PDF</button></div></header>
+    <section id="identity" class="identity"></section>
+    <section id="totals" class="totals"></section>
+    <section class="sheet"><table><thead><tr><th>ردیف</th><th>تاریخ</th><th>جهت</th><th>شرح و طرف حساب</th><th>پیگیری</th><th>مبلغ ریال</th><th>تخصیص‌ها</th></tr></thead><tbody id="rows"></tbody></table></section>
+    <section id="evidence" class="evidence"></section>
+    <footer>این گزارش فقط ردیف‌های قطعی و تأییدشده بانک را نمایش می‌دهد. تعارض مالک در دفترچه، نام را خودکار قطعی نمی‌کند.</footer>
+  </main>
+  <div id="error" class="print-error" hidden></div>
+  <script src="/bank-print-v20.js" defer></script>
+</body>
+</html>
