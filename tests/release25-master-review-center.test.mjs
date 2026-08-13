@@ -7,7 +7,7 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
 const read=(file)=>readFile(path.join(root,file),"utf8");
 const [worker,migration,html,client,archive]=await Promise.all([read("src/worker-v18.js"),read("drizzle/0024_master_review_center.sql"),read("public/master-review-v19.html"),read("public/master-review-v19.js"),read("public/master-data-v19.html")]);
 
-assert.match(worker,/const VERSION = "20\.0\.0"/);
+assert.match(worker,/const VERSION = "20\.1\.0"/);
 assert.match(worker,/asset: "\/master-review-v19\.html", allowed: FINANCE/);
 assert.match(worker,/async function handleMasterReview/);
 assert.match(worker,/profile\.id==="zahra"&&before\.category==="مالی\/بانکی"/);
