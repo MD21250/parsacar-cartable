@@ -1,57 +1,8 @@
-name: Phase 3 Branch Patch
+name: Retired Phase 3 Branch Patch Helper
 
-on:
-  push:
-    branches:
-      - agent/phase3
-    paths:
-      - .github/workflows/phase3-branch-patch.yml
-
+# This one-shot helper is retained as audit evidence of the exact branch-only patch.
+# It has no triggers, no write permission, and no executable jobs.
+on: {}
 permissions:
-  contents: write
-
-jobs:
-  patch:
-    if: ${{ github.ref == 'refs/heads/agent/phase3' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: agent/phase3
-          fetch-depth: 0
-
-      - name: Apply exact source and regression-test fixes
-        shell: bash
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-
-          worker = Path('src/worker-v18.js')
-          text = worker.read_text(encoding='utf-8')
-          old = '''  if (payload.amountToman != null) payload.amountRial = Math.round(payload.amountToman * 10);\n  if (payload.totalPriceToman != null) payload.totalPriceRial = Math.round(payload.totalPriceToman * 10);\n  if (payload.depositToman != null) payload.depositRial = Math.round(payload.depositToman * 10);\n  if (payload.commissionToman != null) payload.commissionRial = Math.round(payload.commissionToman * 10);'''
-          new = '''  payload.amountRial = payload.amountToman == null ? null : Math.round(payload.amountToman * 10);\n  payload.totalPriceRial = payload.totalPriceToman == null ? null : Math.round(payload.totalPriceToman * 10);\n  payload.depositRial = payload.depositToman == null ? null : Math.round(payload.depositToman * 10);\n  payload.commissionRial = payload.commissionToman == null ? null : Math.round(payload.commissionToman * 10);'''
-          if old not in text:
-              raise SystemExit('Expected money-normalization block not found; refusing broad edit')
-          worker.write_text(text.replace(old, new, 1), encoding='utf-8')
-
-          test_file = Path('tests/phase3-persistent-api-e2e.test.mjs')
-          test_text = test_file.read_text(encoding='utf-8')
-          old_assert = 'assert.equal(reconciled.reconciliation.matchState, "تطبیق کامل");'
-          new_assert = 'assert.equal(reconciled.reconciliation.matchState, "تأییدشده");'
-          if old_assert not in test_text:
-              raise SystemExit('Expected reconciliation assertion not found; refusing broad edit')
-          test_file.write_text(test_text.replace(old_assert, new_assert), encoding='utf-8')
-          PY
-          git diff --check
-
-      - name: Commit branch-only patch
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config user.name "parsacar-phase3-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add src/worker-v18.js tests/phase3-persistent-api-e2e.test.mjs
-          git diff --cached --quiet && exit 0
-          git commit -m "fix: bind optional form money fields as null"
-          git push origin HEAD:agent/phase3
+  contents: read
+jobs: {}
