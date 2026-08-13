@@ -1,5 +1,6 @@
 import legacyWorker from "./legacy-core.js";
 import { formDraftsFromVoiceText } from "./voice-parser-v18.js";
+import { handleSalesCloseGuard, handleVehicleClosure } from "./vehicle-closure-v20.js";
 
 const VERSION = "20.0.0";
 const MANAGERS = new Set(["pejman", "mobin"]);
@@ -2224,6 +2225,10 @@ async function handleApi(request, env, ctx) {
   if (integrityResponse) return integrityResponse;
   const vehicleDossierResponse = await handleVehicleDossier(request, env, profile);
   if (vehicleDossierResponse) return vehicleDossierResponse;
+  const vehicleClosureResponse = await handleVehicleClosure(request, env, profile);
+  if (vehicleClosureResponse) return vehicleClosureResponse;
+  const salesCloseGuardResponse = await handleSalesCloseGuard(request, profile);
+  if (salesCloseGuardResponse) return salesCloseGuardResponse;
   const taskExtensionResponse = await handleTaskExtensions(request, env, profile);
   if (taskExtensionResponse) return taskExtensionResponse;
 
