@@ -171,6 +171,17 @@ test("five disposable vehicles persist canonical Worker/API effects through hand
       payload: { direction: "تحویل به مشتری", counterparty: buyer, location: `تحویل مشتری ${index}`, odometer: 2000 + index, fuelLevel: "نصف", registrationDocument: true, vehicleCard: true, insuranceDocument: true, saleContract: true, jack: true, spareTire: true, bodyCondition: "تحویل آزمایشی کنترل‌شده" },
     }), `customer handover ${index}`);
 
+    const openSaleObligationIds = raw.prepare("SELECT id FROM deal_obligations WHERE deal_id=? AND status NOT IN ('تکمیل‌شده','لغوشده') ORDER BY id").all(sale.domainRecordId).map((row) => String(row.id));
+    if (index === 1) {
+      const prematureArchive = await callApi(env, managerToken, "POST", `/api/vehicles/${vehicleId}/archive`, { plateTransferStatus: "انجام‌شده", resolvedDealObligationIds: openSaleObligationIds, closureNote: "نباید قبل از وصول بانکی بسته شود" });
+      assert.equal(prematureArchive.status, 409);
+      assert.equal(raw.prepare("SELECT sold FROM vehicles WHERE id=?").get(vehicleId).sold, 0);
+      assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM deal_obligations WHERE deal_id=? AND status='باز'").get(sale.domainRecordId).c, openSaleObligationIds.length);
+    }
+
+    const directLegacyClose = await callApi(env, managerToken, "POST", "/api/sales-operations", { vehicleId, buyerName: buyer, status: "بسته‌شده", plateTransferStatus: "انجام‌شده", deliveryStatus: "تحویل‌شده" });
+    assert.equal(directLegacyClose.status, 409);
+
     const bankRows = [
       [insertBankFixture(raw, { vehicleId, type: "پرداخت", amountRial: purchaseToman * 10, sourceAccount: "IR-TEST-MAIN", destinationAccount: `SELLER-${index}`, trackingRef: `BANK-BUY-${index}`, counterparty: seller }), "vehicle_deal", buy.domainRecordId, purchaseToman * 10],
       [insertBankFixture(raw, { vehicleId, type: "پرداخت", amountRial: invoiceToman * 10, sourceAccount: "IR-TEST-MAIN", destinationAccount: `SUPPLIER-${index}`, trackingRef: `BANK-INV-${index}`, counterparty: `تأمین‌کننده ${index}` }), "supplier_invoice", invoice.domainRecordId, invoiceToman * 10],
@@ -185,11 +196,29 @@ test("five disposable vehicles persist canonical Worker/API effects through hand
       assert.equal(reconciled.reconciliation.matchState, "تأییدشده");
     }
 
+    const archive = assertCreated(await callApi(env, managerToken, "POST", `/api/vehicles/${vehicleId}/archive`, {
+      plateTransferStatus: "انجام‌شده",
+      resolvedDealObligationIds: openSaleObligationIds,
+      closureNote: "وصول، تحویل و تعویض پلاک در سناریوی مصنوعی کنترل شد",
+    }), `archive ${index}`);
+    assert.equal(archive.vehicle.lifecycle_stage, "بایگانی");
+    assert.equal(Number(archive.vehicle.sold), 1);
+
+    const archiveRetry = await callApi(env, managerToken, "POST", `/api/vehicles/${vehicleId}/archive`, {
+      plateTransferStatus: "انجام‌شده", resolvedDealObligationIds: openSaleObligationIds, closureNote: "تکرار"
+    });
+    assert.equal(archiveRetry.status, 200);
+    assert.equal(archiveRetry.payload.duplicatePrevented, true);
+
     const dossier = await callApi(env, managerToken, "GET", `/api/vehicles/${vehicleId}/dossier`);
     assert.equal(dossier.status, 200, JSON.stringify(dossier.payload));
-    assert.equal(dossier.payload.vehicle.lifecycle_stage, "فروش و تحویل");
-    assert.match(String(dossier.payload.vehicle.status), /تحویل‌شده/);
+    assert.equal(dossier.payload.vehicle.lifecycle_stage, "بایگانی");
+    assert.equal(dossier.payload.vehicle.status, "فروخته و بسته‌شده");
+    assert.equal(Number(dossier.payload.vehicle.sold), 1);
     assert.equal(dossier.payload.finance.transactions.length, 3);
+
+    const forbiddenArchive = await callApi(env, alirezaToken, "POST", `/api/vehicles/${vehicleId}/archive`, { plateTransferStatus: "انجام‌شده" });
+    assert.equal(forbiddenArchive.status, 403);
 
     const alirezaDossier = await callApi(env, alirezaToken, "GET", `/api/vehicles/${vehicleId}/dossier`);
     assert.equal(alirezaDossier.status, 200, JSON.stringify(alirezaDossier.payload));
@@ -202,6 +231,8 @@ test("five disposable vehicles persist canonical Worker/API effects through hand
   }
 
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM vehicles WHERE id LIKE 'E2E-API-%'").get().c, 5);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM vehicle_closures WHERE vehicle_id LIKE 'E2E-API-%'").get().c, 5);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM vehicles WHERE id LIKE 'E2E-API-%' AND sold=1 AND lifecycle_stage='بایگانی'").get().c, 5);
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM daily_events WHERE vehicle_id LIKE 'E2E-API-%'").get().c, 5);
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM tasks WHERE vehicle_id LIKE 'E2E-API-%'").get().c, 5);
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM inventory_movements WHERE vehicle_id LIKE 'E2E-API-%'").get().c, 10);
