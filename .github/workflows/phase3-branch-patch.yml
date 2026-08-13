@@ -1,0 +1,8 @@
+name: Retired Phase 3 Branch Patch Helper
+
+# This one-shot helper is retained as audit evidence of the exact branch-only patch.
+# It has no triggers, no write permission, and no executable jobs.
+on: {}
+permissions:
+  contents: read
+jobs: {}
