@@ -4,6 +4,19 @@ All material changes to Parsacar Cartable are recorded here.
 
 ## [Unreleased]
 
+### Changed
+
+- Updated the repository handoff documentation to the verified 20.0.0 Production state and current CI evidence.
+- Retired seven completed one-time backup, migration, and release workflows from the active workflow set; the reusable CI and owner-approved manual Production deployment remain.
+- Added explicit repository ownership and a private vulnerability-reporting policy.
+
+### Security
+
+- Added weekly Dependabot version-update checks for npm dependencies.
+- Added a read-only GitHub Actions audit that rejects high or critical vulnerabilities in Production dependencies without running package lifecycle scripts.
+
+## [20.0.0] - 2026-08-12
+
 ### Added
 
 - Added a fully isolated five-vehicle lifecycle archive with synthetic people, bank, warehouse, documents, costs, inventory movements, employee performance, closed cases, bank reconciliation, and per-vehicle profit/loss evidence.
@@ -106,5 +119,6 @@ All material changes to Parsacar Cartable are recorded here.
 - Removed seeded password hashes, salts, and personal email addresses from the authentication migration.
 - Kept account activation interactive so plaintext credentials are never stored in the repository.
 
-[Unreleased]: https://github.com/MD21250/parsacar-cartable/compare/v19.1.1...HEAD
+[Unreleased]: https://github.com/MD21250/parsacar-cartable/compare/470bec418a0017395a59e46f5a378768261890f5...HEAD
+[20.0.0]: https://github.com/MD21250/parsacar-cartable/commit/470bec418a0017395a59e46f5a378768261890f5
 [19.1.1]: https://github.com/MD21250/parsacar-cartable/releases/tag/v19.1.1
