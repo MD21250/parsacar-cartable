@@ -1,0 +1,236 @@
+name: Production Backup and DR Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/production-backup-dr.yml
+  schedule:
+    - cron: "30 19 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parsacar-production
+  cancel-in-progress: false
+
+env:
+  D1_DATABASE: parsacar-cartable-db
+  R2_BUCKET: parsacar-cartable-files
+  R2_BACKUP_BUCKET: parsacar-cartable-backups
+  WRANGLER_LOG_PATH: .deploy-runtime/wrangler.log
+
+jobs:
+  backup:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    name: Export, restore-test, and preserve Production
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+    steps:
+      - name: Check out approved main
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.13.0
+          package-manager-cache: false
+
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+
+      - name: Verify Cloudflare bindings and existing private backup bucket
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${CLOUDFLARE_ACCOUNT_ID}"
+          test -n "${CLOUDFLARE_API_TOKEN}"
+          npx wrangler whoami >/dev/null
+          npx wrangler d1 info "${D1_DATABASE}" --config wrangler.release.jsonc >/dev/null
+          npx wrangler r2 bucket list > .deploy-runtime-r2-buckets.txt
+          grep -Fq "${R2_BUCKET}" .deploy-runtime-r2-buckets.txt
+          grep -Fq "${R2_BACKUP_BUCKET}" .deploy-runtime-r2-buckets.txt
+          rm -f .deploy-runtime-r2-buckets.txt
+
+      - name: Export D1 and prove isolated local restore
+        id: d1
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir=".deploy-runtime/dr-backup"
+          mkdir -p "${run_dir}"
+          stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
+          d1_sql="${run_dir}/d1-production.sql"
+          restore_db="${run_dir}/restore-test.sqlite"
+
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA quick_check;" > "${run_dir}/remote-quick.json"
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA foreign_key_check;" > "${run_dir}/remote-foreign.json"
+
+          npx wrangler d1 export DB --remote --config wrangler.release.jsonc --output="${d1_sql}"
+          test -s "${d1_sql}"
+          test "$(wc -c < "${d1_sql}")" -gt 1024
+          grep -q "CREATE TABLE" "${d1_sql}"
+
+          sqlite3 "${restore_db}" < "${d1_sql}"
+          sqlite3 "${restore_db}" "PRAGMA quick_check;" > "${run_dir}/restore-quick.txt"
+          test "$(tr -d '\r\n' < "${run_dir}/restore-quick.txt")" = "ok"
+          sqlite3 "${restore_db}" "PRAGMA foreign_key_check;" > "${run_dir}/restore-foreign.txt"
+          test ! -s "${run_dir}/restore-foreign.txt"
+          sqlite3 "${restore_db}" ".schema" > "${run_dir}/schema.sql"
+
+          RUN_DIR="${run_dir}" node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const read = (name) => JSON.parse(fs.readFileSync(`${process.env.RUN_DIR}/${name}`, "utf8"));
+          const rows = (value) => (Array.isArray(value) ? value : [value]).flatMap((entry) => entry?.results || []);
+          const quick = rows(read("remote-quick.json"));
+          if (!quick.some((row) => Object.values(row).some((value) => String(value).toLowerCase() === "ok"))) {
+            throw new Error("Remote D1 quick_check failed");
+          }
+          const foreign = rows(read("remote-foreign.json"));
+          if (foreign.length) throw new Error(`Remote D1 has ${foreign.length} foreign-key violation(s)`);
+          NODE
+
+          table_count="$(sqlite3 "${restore_db}" "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%';")"
+          view_count="$(sqlite3 "${restore_db}" "SELECT COUNT(*) FROM sqlite_schema WHERE type='view';")"
+          test "${table_count}" -gt 0
+          test "${view_count}" -ge 0
+
+          d1_sha256="$(sha256sum "${d1_sql}" | awk '{print $1}')"
+          echo "stamp=${stamp}" >> "${GITHUB_OUTPUT}"
+          echo "run_dir=${run_dir}" >> "${GITHUB_OUTPUT}"
+          echo "restore_db=${restore_db}" >> "${GITHUB_OUTPUT}"
+          echo "d1_sha256=${d1_sha256}" >> "${GITHUB_OUTPUT}"
+          echo "table_count=${table_count}" >> "${GITHUB_OUTPUT}"
+          echo "view_count=${view_count}" >> "${GITHUB_OUTPUT}"
+
+      - name: Capture every R2 object referenced by restored D1
+        id: r2
+        shell: bash
+        env:
+          RUN_DIR: ${{ steps.d1.outputs.run_dir }}
+          RESTORE_DB: ${{ steps.d1.outputs.restore_db }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUN_DIR}/r2-objects"
+          : > "${RUN_DIR}/object-keys.hex"
+          : > "${RUN_DIR}/r2-manifest.jsonl"
+
+          collect_column() {
+            local table="$1" column="$2"
+            if [ "$(sqlite3 "${RESTORE_DB}" "SELECT COUNT(*) FROM pragma_table_info('${table}') WHERE name='${column}'")" = "1" ]; then
+              sqlite3 "${RESTORE_DB}" "SELECT DISTINCT hex(CAST(\"${column}\" AS BLOB)) FROM \"${table}\" WHERE \"${column}\" IS NOT NULL AND trim(\"${column}\")<>''"
+            fi
+          }
+
+          {
+            collect_column attachments object_key
+            collect_column voice_notes object_key
+            collect_column master_import_batches source_object_key
+          } | sed '/^$/d' | sort -u > "${RUN_DIR}/object-keys.hex"
+
+          object_count=0
+          while IFS= read -r key_hex; do
+            test -n "${key_hex}" || continue
+            key="$(printf '%s' "${key_hex}" | xxd -r -p)"
+            object_id="$(printf '%s' "${key}" | sha256sum | awk '{print $1}')"
+            object_file="${RUN_DIR}/r2-objects/${object_id}"
+            npx wrangler r2 object get "${R2_BUCKET}/${key}" --remote --config wrangler.release.jsonc --file="${object_file}" >/dev/null
+            test -f "${object_file}"
+            object_sha256="$(sha256sum "${object_file}" | awk '{print $1}')"
+            object_size="$(wc -c < "${object_file}")"
+            KEY_HEX="${key_hex}" OBJECT_ID="${object_id}" OBJECT_SHA256="${object_sha256}" OBJECT_SIZE="${object_size}" MANIFEST="${RUN_DIR}/r2-manifest.jsonl" \
+              node --input-type=module -e 'import fs from "node:fs"; fs.appendFileSync(process.env.MANIFEST, JSON.stringify({ keyHex: process.env.KEY_HEX, file: process.env.OBJECT_ID, sha256: process.env.OBJECT_SHA256, sizeBytes: Number(process.env.OBJECT_SIZE) }) + "\n")'
+            object_count=$((object_count + 1))
+          done < "${RUN_DIR}/object-keys.hex"
+
+          echo "object_count=${object_count}" >> "${GITHUB_OUTPUT}"
+
+      - name: Package backup in dedicated private R2 bucket and verify round trip
+        id: store
+        shell: bash
+        env:
+          RUN_DIR: ${{ steps.d1.outputs.run_dir }}
+          STAMP: ${{ steps.d1.outputs.stamp }}
+          D1_SHA256: ${{ steps.d1.outputs.d1_sha256 }}
+          TABLE_COUNT: ${{ steps.d1.outputs.table_count }}
+          VIEW_COUNT: ${{ steps.d1.outputs.view_count }}
+          R2_OBJECT_COUNT: ${{ steps.r2.outputs.object_count }}
+        run: |
+          set -euo pipefail
+          bundle_name="parsacar-full-production-${STAMP}-${GITHUB_SHA::12}.tar.gz"
+          bundle="${RUN_DIR}/${bundle_name}"
+          tar -czf "${bundle}" -C "${RUN_DIR}" \
+            d1-production.sql schema.sql restore-quick.txt restore-foreign.txt \
+            remote-quick.json remote-foreign.json r2-manifest.jsonl r2-objects
+          test -s "${bundle}"
+
+          bundle_sha256="$(sha256sum "${bundle}" | awk '{print $1}')"
+          backup_key="system-backups/full/${bundle_name}"
+          verify_file="${RUN_DIR}/verify-${bundle_name}"
+
+          npx wrangler r2 object put "${R2_BACKUP_BUCKET}/${backup_key}" --remote --file="${bundle}" --content-type="application/gzip" >/dev/null
+          npx wrangler r2 object get "${R2_BACKUP_BUCKET}/${backup_key}" --remote --file="${verify_file}" >/dev/null
+          printf '%s  %s\n' "${bundle_sha256}" "${verify_file}" | sha256sum --check --strict
+
+          RECEIPT="${RUN_DIR}/backup-receipt.json" BACKUP_KEY="${backup_key}" BUNDLE_SHA256="${bundle_sha256}" BUNDLE_SIZE="$(wc -c < "${bundle}")" node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const receipt = {
+            purpose: "periodic-production-backup-and-dr-validation",
+            repositoryCommit: process.env.GITHUB_SHA,
+            createdAt: new Date().toISOString(),
+            backupBucket: process.env.R2_BACKUP_BUCKET,
+            backupKey: process.env.BACKUP_KEY,
+            bundleSha256: process.env.BUNDLE_SHA256,
+            bundleSizeBytes: Number(process.env.BUNDLE_SIZE),
+            d1Sha256: process.env.D1_SHA256,
+            referencedR2ObjectCount: Number(process.env.R2_OBJECT_COUNT),
+            restoredTableCount: Number(process.env.TABLE_COUNT),
+            restoredViewCount: Number(process.env.VIEW_COUNT),
+            productionMutationPerformed: false,
+            checks: {
+              remoteQuickCheck: "ok",
+              remoteForeignKeyViolations: 0,
+              isolatedRestoreQuickCheck: "ok",
+              isolatedRestoreForeignKeyViolations: 0,
+              privateR2RoundTripChecksum: "ok"
+            }
+          };
+          fs.writeFileSync(process.env.RECEIPT, JSON.stringify(receipt, null, 2) + "\n");
+          NODE
+
+          receipt_key="${backup_key%.tar.gz}.receipt.json"
+          npx wrangler r2 object put "${R2_BACKUP_BUCKET}/${receipt_key}" --remote --file="${RUN_DIR}/backup-receipt.json" --content-type="application/json" >/dev/null
+
+          fs_summary="${GITHUB_STEP_SUMMARY}"
+          {
+            echo "## Production backup + DR validation"
+            echo
+            echo "- D1 export: verified"
+            echo "- isolated restore quick_check: ok"
+            echo "- isolated restore FK violations: 0"
+            echo "- referenced R2 objects captured: ${R2_OBJECT_COUNT}"
+            echo "- private backup round-trip checksum: ok"
+            echo "- Production mutation: none"
+          } >> "${fs_summary}"
+
+      - name: Publish non-sensitive backup receipt only
+        uses: actions/upload-artifact@v4
+        with:
+          name: parsacar-production-backup-dr-receipt
+          path: .deploy-runtime/dr-backup/backup-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove all runner backup copies
+        if: always()
+        shell: bash
+        run: rm -rf .deploy-runtime/dr-backup .deploy-runtime-r2-buckets.txt
