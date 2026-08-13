@@ -196,10 +196,10 @@ function sanitizeFormPayload(formType, input) {
     else if (FORM_NUMBER_FIELDS.has(field)) payload[field] = numberOrNull(source[field]);
     else payload[field] = cleanText(source[field], field === "description" || field === "workDone" || field === "obligations" || field === "bodyCondition" || field === "lineItems" ? 4000 : 1200);
   }
-  if (payload.amountToman != null) payload.amountRial = Math.round(payload.amountToman * 10);
-  if (payload.totalPriceToman != null) payload.totalPriceRial = Math.round(payload.totalPriceToman * 10);
-  if (payload.depositToman != null) payload.depositRial = Math.round(payload.depositToman * 10);
-  if (payload.commissionToman != null) payload.commissionRial = Math.round(payload.commissionToman * 10);
+  payload.amountRial = payload.amountToman == null ? null : Math.round(payload.amountToman * 10);
+  payload.totalPriceRial = payload.totalPriceToman == null ? null : Math.round(payload.totalPriceToman * 10);
+  payload.depositRial = payload.depositToman == null ? null : Math.round(payload.depositToman * 10);
+  payload.commissionRial = payload.commissionToman == null ? null : Math.round(payload.commissionToman * 10);
   if (formType === "manager_transaction") payload.bankStatus = "نیازمند تطبیق";
   if (formType === "daily_almanac") {
     payload.dayStatus ||= "روز کاری";

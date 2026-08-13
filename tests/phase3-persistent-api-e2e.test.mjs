@@ -182,7 +182,7 @@ test("five disposable vehicles persist canonical Worker/API effects through hand
       assert.equal(confirmed.status, 200, JSON.stringify(confirmed.payload));
       assert.equal(confirmed.payload.transaction.bank_status, "قطعی طبق بانک");
       const reconciled = assertCreated(await callApi(env, managerToken, "POST", "/api/finance/reconciliations", { transactionId, sourceEntityType, sourceEntityId, appliedAmountRial: amount, reason: "تطبیق آزمایشی مسیر API" }), `reconciliation ${index}`);
-      assert.equal(reconciled.reconciliation.matchState, "تطبیق کامل");
+      assert.equal(reconciled.reconciliation.matchState, "تأییدشده");
     }
 
     const dossier = await callApi(env, managerToken, "GET", `/api/vehicles/${vehicleId}/dossier`);
