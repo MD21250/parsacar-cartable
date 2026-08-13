@@ -1,0 +1,116 @@
+name: Production Health Read-Only
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/production-health-readonly.yml
+  schedule:
+    - cron: "23 2 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parsacar-production
+  cancel-in-progress: false
+
+jobs:
+  health:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    name: Verify Production D1 without writes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      D1_DATABASE: parsacar-cartable-db
+      WRANGLER_LOG_PATH: .deploy-runtime/wrangler.log
+
+    steps:
+      - name: Check out approved main
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.13.0
+          package-manager-cache: false
+
+      - name: Install locked dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+
+      - name: Verify read-only Cloudflare access
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${CLOUDFLARE_ACCOUNT_ID}"
+          test -n "${CLOUDFLARE_API_TOKEN}"
+          npx wrangler whoami >/dev/null
+          npx wrangler d1 info "${D1_DATABASE}" --config wrangler.release.jsonc >/dev/null
+
+      - name: Query read-only D1 integrity signals
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir=".deploy-runtime/production-health"
+          mkdir -p "${run_dir}"
+
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA quick_check;" > "${run_dir}/quick.json"
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA foreign_key_check;" > "${run_dir}/foreign.json"
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "SELECT COUNT(*) AS table_count FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%';" > "${run_dir}/tables.json"
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "SELECT COUNT(*) AS view_count FROM sqlite_schema WHERE type='view';" > "${run_dir}/views.json"
+
+          RUN_DIR="${run_dir}" node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const dir = process.env.RUN_DIR;
+          const read = (name) => JSON.parse(fs.readFileSync(`${dir}/${name}`, "utf8"));
+          const rows = (value) => (Array.isArray(value) ? value : [value]).flatMap((entry) => entry?.results || []);
+
+          const quickRows = rows(read("quick.json"));
+          const quickOk = quickRows.some((row) => Object.values(row).some((value) => String(value).toLowerCase() === "ok"));
+          if (!quickOk) throw new Error("Production D1 quick_check did not return ok");
+
+          const foreignRows = rows(read("foreign.json"));
+          if (foreignRows.length !== 0) throw new Error(`Production D1 foreign_key_check returned ${foreignRows.length} violation(s)`);
+
+          const tableRows = rows(read("tables.json"));
+          const viewRows = rows(read("views.json"));
+          const tableCount = Number(tableRows[0]?.table_count);
+          const viewCount = Number(viewRows[0]?.view_count);
+          if (!Number.isInteger(tableCount) || tableCount <= 0) throw new Error("Invalid Production table count");
+          if (!Number.isInteger(viewCount) || viewCount < 0) throw new Error("Invalid Production view count");
+
+          const receipt = {
+            purpose: "production-d1-read-only-health",
+            sourceCommit: process.env.GITHUB_SHA,
+            createdAt: new Date().toISOString(),
+            databaseName: process.env.D1_DATABASE,
+            mutationPerformed: false,
+            checks: {
+              quickCheck: "ok",
+              foreignKeyViolations: 0,
+              tableCount,
+              viewCount
+            }
+          };
+          fs.writeFileSync(`${dir}/production-health-receipt.json`, JSON.stringify(receipt, null, 2) + "\n");
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Production D1 read-only health\n\n- quick_check: ok\n- foreign-key violations: 0\n- tables: ${tableCount}\n- views: ${viewCount}\n- mutation: none\n`);
+          NODE
+
+      - name: Publish non-sensitive health receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: parsacar-production-health-readonly
+          path: .deploy-runtime/production-health/production-health-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove runner query copies
+        if: always()
+        shell: bash
+        run: rm -rf .deploy-runtime/production-health
