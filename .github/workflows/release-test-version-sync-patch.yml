@@ -1,0 +1,60 @@
+name: Release Test Version Sync Patch
+
+on:
+  push:
+    branches:
+      - release/v20.1.0-20260814
+    paths:
+      - .github/workflows/release-test-version-sync-patch.yml
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: release/v20.1.0-20260814
+          fetch-depth: 0
+      - name: Replace stale hard-coded v20 assertions
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          p = Path('tests/release19-completion.test.mjs')
+          t = p.read_text(encoding='utf-8')
+          old = 'match(worker, /VERSION = "20\\.0\\.0"/, "release version matches the package release");'
+          new = 'match(worker, /VERSION = "20\\.1\\.0"/, "release version matches the package release");'
+          if old not in t: raise SystemExit('release19 version assertion marker missing')
+          p.write_text(t.replace(old, new, 1), encoding='utf-8')
+
+          p = Path('tests/release24-master-relationships.test.mjs')
+          t = p.read_text(encoding='utf-8')
+          old = '''assert.match(worker,/const VERSION = "20\\.0\\.0"/);\nassert.equal(JSON.parse(pkg).version,"20.0.0");\nassert.equal(JSON.parse(lock).version,"20.0.0");'''
+          new = '''const packageVersion=JSON.parse(pkg).version;\nassert.equal(packageVersion,"20.1.0");\nassert.match(worker,new RegExp(`const VERSION = "${packageVersion.replace(/\\./g,"\\\\.")}"`));\nassert.equal(JSON.parse(lock).version,packageVersion);'''
+          if old not in t: raise SystemExit('release24 version assertion marker missing')
+          p.write_text(t.replace(old, new, 1), encoding='utf-8')
+
+          p = Path('tests/release25-master-review-center.test.mjs')
+          t = p.read_text(encoding='utf-8')
+          old = 'assert.match(worker,/const VERSION = "20\\.0\\.0"/);'
+          new = 'assert.match(worker,/const VERSION = "20\\.1\\.0"/);'
+          if old not in t: raise SystemExit('release25 version assertion marker missing')
+          p.write_text(t.replace(old, new, 1), encoding='utf-8')
+          PY
+          rm .github/workflows/release-test-version-sync-patch.yml
+          git diff --check
+      - name: Commit test updates and remove helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "parsacar-release-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git commit -m "test: align legacy release assertions with v20.1.0"
+          git push origin HEAD:release/v20.1.0-20260814
