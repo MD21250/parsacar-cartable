@@ -69,7 +69,7 @@ jobs:
             headers=".uat-preflight/${path}.headers"
             status="$(curl --silent --show-error --connect-timeout 10 --max-time 30 -D "${headers}" -o /dev/null -w '%{http_code}' "${base}/${path}")"
             tr -d '\r' < "${headers}" > "${headers}.clean"
-            location="$(awk -F': *' 'tolower($1)=="location"{print $2}' "${headers}.clean" | tail -n 1)"
+            location="$(awk 'BEGIN{IGNORECASE=1} /^location:/{sub(/^[^:]*:[[:space:]]*/,"");print}' "${headers}.clean" | tail -n 1)"
             echo "unauthenticated /${path}: status=${status} location=${location}"
             test "${status}" = "302"
             LOCATION="${location}" node --input-type=module -e 'const value=process.env.LOCATION||""; if(!value) throw new Error("Missing redirect location"); const url=new URL(value); if(url.pathname!=="/") throw new Error(`Unexpected unauthenticated redirect: ${url.pathname}`);'
