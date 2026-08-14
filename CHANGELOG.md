@@ -4,6 +4,16 @@ All material changes to Parsacar Cartable are recorded here.
 
 ## [Unreleased]
 
+### Changed
+
+- Retired the completed, version-specific v20.1 release and finalizer workflows after preserving their immutable run and artifact receipts; reusable CI, backup/DR, health and protected Production workflows remain.
+- Added a canonical Production baseline and an accounting-workbook delta audit documenting exact artifact hashes, v11/v12 differences and the frozen-import boundary.
+
+### Security
+
+- Hardened the recurring Production D1 backup workflow so Wrangler export output is captured on the runner and URL-shaped values are redacted before any failure log is emitted.
+- Kept all 2,318 uncertain master-review rows outside repository maintenance: no automatic resolution, merge, deletion, re-import or canonicalization.
+
 ## [20.1.0] - 2026-08-14
 
 ### Added
@@ -29,7 +39,6 @@ All material changes to Parsacar Cartable are recorded here.
 ### Changed
 
 - Updated repository handoff/release documentation from the old 20.0.0 baseline to the verified 20.1.0 Production evidence while keeping the deployed Worker source SHA distinct from later `main` governance/documentation commits.
-- Retired completed one-time helper workflows that produced misleading checks; reusable CI, health, backup/DR and protected Production controls remain auditable.
 - Added explicit repository ownership and a private vulnerability-reporting policy.
 
 ### Security
