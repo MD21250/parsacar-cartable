@@ -9,9 +9,10 @@ const [worker,migration,client,manager,finance,operations,pkg,lock]=await Promis
   read("src/worker-v18.js"),read("drizzle/0023_master_relationship_graph.sql"),read("public/master-data-v19.js"),read("public/manager-v18.js"),read("public/finance-v18.js"),read("public/operations-v18.js"),read("package.json"),read("package-lock.json")
 ]);
 
-assert.match(worker,/const VERSION = "20\.0\.0"/);
-assert.equal(JSON.parse(pkg).version,"20.0.0");
-assert.equal(JSON.parse(lock).version,"20.0.0");
+const packageVersion=JSON.parse(pkg).version;
+assert.equal(packageVersion,"20.1.0");
+assert.match(worker,new RegExp(`const VERSION = "${packageVersion.replace(/\./g,"\\.")}"`));
+assert.equal(JSON.parse(lock).version,packageVersion);
 for(const table of ["master_vehicle_registry","master_operational_events","master_event_people","master_event_parts"]) assert.ok(migration.includes(`CREATE TABLE IF NOT EXISTS \`${table}\``));
 assert.match(migration,/FOREIGN KEY \(`canonical_vehicle_id`\) REFERENCES `vehicles`/);
 assert.match(migration,/UNIQUE \(`batch_id`,`source_hash`\)/);

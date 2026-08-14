@@ -2,7 +2,7 @@ import legacyWorker from "./legacy-core.js";
 import { formDraftsFromVoiceText } from "./voice-parser-v18.js";
 import { handleSalesCloseGuard, handleVehicleClosure } from "./vehicle-closure-v20.js";
 
-const VERSION = "20.0.0";
+const VERSION = "20.1.0";
 const MANAGERS = new Set(["pejman", "mobin"]);
 const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
 const FINANCE = new Set(["pejman", "mobin", "zahra"]);
