@@ -11,6 +11,7 @@ All material changes to Parsacar Cartable are recorded here.
 - Added recurring read-only Production D1 health evidence and a daily private D1/R2 backup with isolated restore and checksum validation.
 - Added a persistent five-vehicle Worker/API integration test covering canonical forms, inventory, bank confirmation, reconciliation and role-gated dossiers.
 - Added a manager-only canonical sold-vehicle closure/archive gate with immutable `vehicle_closures` evidence.
+- Added a read-only machine UAT preflight for live release/security headers, unauthenticated role boundaries, D1 integrity and non-sensitive readiness of the nine expected active accounts.
 
 ### Fixed
 
@@ -19,19 +20,23 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Operations
 
-- Production migration `0027_vehicle_closure_archive.sql` is additive and requires the release backup/preflight gate before application.
+- Production migration `0027_vehicle_closure_archive.sql` was applied after a fresh full D1/referenced-R2 backup, isolated restore, SHA-256 round-trip and preflight integrity checks.
+- Production Worker `20.1.0` was deployed from source commit `a3b155094229211bf671dd28717e02d87b358706`; Cloudflare Worker Version ID is `9be0395e-8a90-4b69-a3b4-c6d7ddbca96e`.
+- Final read-only release verification passed in run `31791200616`; release receipt artifact ID `9215535218` has digest `sha256:8fbfa69473cbe9c324c6b895cf2292d7df9de608672aaf8b6aada97f8432e362`.
+- Machine UAT preflight passed in run `31793302283` without Production business-data mutation; artifact ID `9216357733` has digest `sha256:a9af305c5f8e8527618484ba60dc073b6a0f3041ac71873e419f88413d9fc0dd`.
 - RPO target is 24 hours and RTO target is 4 hours; the RTO remains a target until a timed disposable-environment recovery rehearsal is evidenced.
 
 ### Changed
 
-- Updated the repository handoff documentation to the verified 20.0.0 Production state and current CI evidence.
-- Retired seven completed one-time backup, migration, and release workflows from the active workflow set; the reusable CI and owner-approved manual Production deployment remain.
+- Updated repository handoff/release documentation from the old 20.0.0 baseline to the verified 20.1.0 Production evidence while keeping the deployed Worker source SHA distinct from later `main` governance/documentation commits.
+- Retired completed one-time helper workflows that produced misleading checks; reusable CI, health, backup/DR and protected Production controls remain auditable.
 - Added explicit repository ownership and a private vulnerability-reporting policy.
 
 ### Security
 
 - Added weekly Dependabot version-update checks for npm dependencies.
 - Added a read-only GitHub Actions audit that rejects high or critical vulnerabilities in Production dependencies without running package lifecycle scripts.
+- Machine UAT evidence deliberately excludes password hashes, credentials, session tokens and secrets.
 
 ## [20.0.0] - 2026-08-12
 
@@ -137,6 +142,7 @@ All material changes to Parsacar Cartable are recorded here.
 - Removed seeded password hashes, salts, and personal email addresses from the authentication migration.
 - Kept account activation interactive so plaintext credentials are never stored in the repository.
 
-[Unreleased]: https://github.com/MD21250/parsacar-cartable/compare/470bec418a0017395a59e46f5a378768261890f5...HEAD
+[Unreleased]: https://github.com/MD21250/parsacar-cartable/compare/a3b155094229211bf671dd28717e02d87b358706...HEAD
+[20.1.0]: https://github.com/MD21250/parsacar-cartable/commit/a3b155094229211bf671dd28717e02d87b358706
 [20.0.0]: https://github.com/MD21250/parsacar-cartable/commit/470bec418a0017395a59e46f5a378768261890f5
 [19.1.1]: https://github.com/MD21250/parsacar-cartable/releases/tag/v19.1.1
