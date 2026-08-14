@@ -56,11 +56,12 @@ jobs:
           release_header="$(awk -F': *' 'tolower($1)=="x-parsacar-release"{print $2}' .uat-preflight/root.headers.clean | tail -n 1)"
           cache_header="$(awk -F': *' 'tolower($1)=="cache-control"{print $2}' .uat-preflight/root.headers.clean | tail -n 1)"
           frame_header="$(awk -F': *' 'tolower($1)=="x-frame-options"{print $2}' .uat-preflight/root.headers.clean | tail -n 1)"
-          csp_header="$(awk -F': *' 'tolower($1)=="content-security-policy"{sub(/^[^:]*:[[:space:]]*/,"");print}' .uat-preflight/root.headers.clean | tail -n 1)"
+          csp_header="$(awk 'BEGIN{IGNORECASE=1} /^content-security-policy:/{sub(/^[^:]*:[[:space:]]*/,"");print}' .uat-preflight/root.headers.clean | tail -n 1)"
+          echo "root: release=${release_header} cache=${cache_header} frame=${frame_header}"
           test "${release_header}" = "${TARGET_VERSION}"
           printf '%s' "${cache_header}" | grep -qi 'no-store'
           test "${frame_header}" = "DENY"
-          printf '%s' "${csp_header}" | grep -qi "frame-ancestors 'none'"
+          printf '%s' "${csp_header}" | grep -Fqi "frame-ancestors 'none'"
           test -s .uat-preflight/root.html
 
           : > .uat-preflight/route-results.tsv
@@ -69,12 +70,19 @@ jobs:
             status="$(curl --silent --show-error --connect-timeout 10 --max-time 30 -D "${headers}" -o /dev/null -w '%{http_code}' "${base}/${path}")"
             tr -d '\r' < "${headers}" > "${headers}.clean"
             location="$(awk -F': *' 'tolower($1)=="location"{print $2}' "${headers}.clean" | tail -n 1)"
+            echo "unauthenticated /${path}: status=${status} location=${location}"
             test "${status}" = "302"
-            printf '%s' "${location}" | grep -Eq '/$|/index\.html$|^https://[^/]+/$'
-            printf '%s\t%s\t%s\n' "${path}" "${status}" "redirected" >> .uat-preflight/route-results.tsv
+            LOCATION="${location}" node --input-type=module <<'NODE'
+            const value = process.env.LOCATION || '';
+            if (!value) throw new Error('Missing redirect location');
+            const url = new URL(value);
+            if (url.pathname !== '/') throw new Error(`Unexpected unauthenticated redirect: ${url.pathname}`);
+            NODE
+            printf '%s\t%s\t%s\n' "${path}" "${status}" "redirected-to-login" >> .uat-preflight/route-results.tsv
           done
 
-          api_status="$(curl --silent --show-error --connect-timeout 10 --max-time 30 -o .uat-preflight/api-no-session.json -w '%{http_code}' "${base}/api/uat-no-session-probe")"
+          api_status="$(curl --silent --show-error --connect-timeout 10 --max-time 30 -o .uat-preflight/api-no-session.json -w '%{http_code}' "${base}/api/session")"
+          echo "unauthenticated /api/session: status=${api_status}"
           test "${api_status}" = "401"
           test -s .uat-preflight/api-no-session.json
 
@@ -88,6 +96,7 @@ jobs:
             productionVersion: process.env.ROOT_RELEASE,
             cacheControl: process.env.ROOT_CACHE,
             xFrameOptions: process.env.ROOT_FRAME,
+            noSessionApiRoute: '/api/session',
             noSessionApiStatus: Number(process.env.API_STATUS),
             unauthenticatedRoleRoutes: routeRows
           }, null, 2) + '\n');
