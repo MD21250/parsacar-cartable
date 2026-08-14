@@ -52,10 +52,12 @@ jobs:
 
       - name: Verify release invariants
         shell: bash
+        env:
+          RELEASE_CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           set -euo pipefail
           test "${GITHUB_REF}" = "refs/heads/main"
-          test "${{ inputs.confirmation }}" = "RELEASE_20_1_0"
+          test "${RELEASE_CONFIRMATION}" = "RELEASE_20_1_0"
           test -n "${CLOUDFLARE_ACCOUNT_ID}"
           test -n "${CLOUDFLARE_API_TOKEN}"
           case "${PARSACAR_PRODUCTION_URL}" in https://*) ;; *) echo "Production URL must use HTTPS" >&2; exit 1 ;; esac
@@ -219,9 +221,10 @@ jobs:
           BACKUP_KEY: ${{ steps.backup.outputs.backup_key }}
           BACKUP_SHA256: ${{ steps.backup.outputs.backup_sha256 }}
           R2_OBJECT_COUNT: ${{ steps.backup.outputs.r2_object_count }}
+          RELEASE_NOTE: ${{ inputs.release_note }}
         run: |
           set -euo pipefail
-          RECEIPT="${RUN_DIR}/release-receipt.json" RELEASE_NOTE="${{ inputs.release_note }}" node --input-type=module <<'NODE'
+          RECEIPT="${RUN_DIR}/release-receipt.json" node --input-type=module <<'NODE'
           import fs from "node:fs";
           const migrationSha = fs.readFileSync(`${process.env.RUN_DIR}/migration-0027.sha256`, "utf8").trim().split(/\s+/)[0];
           const receipt = {
