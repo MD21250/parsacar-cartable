@@ -1,0 +1,167 @@
+name: Production UAT Preflight v20.1.0
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/uat-production-preflight-v20.1.0.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parsacar-production-uat-preflight
+  cancel-in-progress: false
+
+env:
+  TARGET_VERSION: 20.1.0
+  D1_DATABASE: parsacar-cartable-db
+
+jobs:
+  preflight:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    name: Read-only live acceptance preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      PARSACAR_PRODUCTION_URL: ${{ vars.PARSACAR_PRODUCTION_URL }}
+
+    steps:
+      - name: Check out current controls
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.13.0
+          package-manager-cache: false
+
+      - name: Verify live version, security headers, and unauthenticated boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .uat-preflight
+          base="${PARSACAR_PRODUCTION_URL%/}"
+          test -n "${base}"
+
+          curl --fail --silent --show-error --connect-timeout 10 --max-time 30 \
+            -D .uat-preflight/root.headers "${base}/" -o .uat-preflight/root.html
+          tr -d '\r' < .uat-preflight/root.headers > .uat-preflight/root.headers.clean
+          release_header="$(awk -F': *' 'tolower($1)=="x-parsacar-release"{print $2}' .uat-preflight/root.headers.clean | tail -n 1)"
+          cache_header="$(awk -F': *' 'tolower($1)=="cache-control"{print $2}' .uat-preflight/root.headers.clean | tail -n 1)"
+          frame_header="$(awk -F': *' 'tolower($1)=="x-frame-options"{print $2}' .uat-preflight/root.headers.clean | tail -n 1)"
+          csp_header="$(awk -F': *' 'tolower($1)=="content-security-policy"{sub(/^[^:]*:[[:space:]]*/,"");print}' .uat-preflight/root.headers.clean | tail -n 1)"
+          test "${release_header}" = "${TARGET_VERSION}"
+          printf '%s' "${cache_header}" | grep -qi 'no-store'
+          test "${frame_header}" = "DENY"
+          printf '%s' "${csp_header}" | grep -qi "frame-ancestors 'none'"
+          test -s .uat-preflight/root.html
+
+          : > .uat-preflight/route-results.tsv
+          for path in manager-v18 finance-v18 alireza-v18 employee-v18 technical-v19; do
+            headers=".uat-preflight/${path}.headers"
+            status="$(curl --silent --show-error --connect-timeout 10 --max-time 30 -D "${headers}" -o /dev/null -w '%{http_code}' "${base}/${path}")"
+            tr -d '\r' < "${headers}" > "${headers}.clean"
+            location="$(awk -F': *' 'tolower($1)=="location"{print $2}' "${headers}.clean" | tail -n 1)"
+            test "${status}" = "302"
+            printf '%s' "${location}" | grep -Eq '/$|/index\.html$|^https://[^/]+/$'
+            printf '%s\t%s\t%s\n' "${path}" "${status}" "redirected" >> .uat-preflight/route-results.tsv
+          done
+
+          api_status="$(curl --silent --show-error --connect-timeout 10 --max-time 30 -o .uat-preflight/api-no-session.json -w '%{http_code}' "${base}/api/uat-no-session-probe")"
+          test "${api_status}" = "401"
+          test -s .uat-preflight/api-no-session.json
+
+          ROOT_RELEASE="${release_header}" ROOT_CACHE="${cache_header}" ROOT_FRAME="${frame_header}" API_STATUS="${api_status}" node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const routeRows = fs.readFileSync('.uat-preflight/route-results.tsv','utf8').trim().split(/\n+/).filter(Boolean).map(line => {
+            const [path,status,result] = line.split('\t');
+            return {path:`/${path}`,status:Number(status),result};
+          });
+          fs.writeFileSync('.uat-preflight/http-summary.json', JSON.stringify({
+            productionVersion: process.env.ROOT_RELEASE,
+            cacheControl: process.env.ROOT_CACHE,
+            xFrameOptions: process.env.ROOT_FRAME,
+            noSessionApiStatus: Number(process.env.API_STATUS),
+            unauthenticatedRoleRoutes: routeRows
+          }, null, 2) + '\n');
+          NODE
+
+      - name: Verify Production D1 and expected account readiness read-only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "${CLOUDFLARE_ACCOUNT_ID}"
+          test -n "${CLOUDFLARE_API_TOKEN}"
+          npm ci --ignore-scripts >/dev/null
+          query() { npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "$1"; }
+
+          query "PRAGMA quick_check;" > .uat-preflight/d1-quick.json
+          query "PRAGMA foreign_key_check;" > .uat-preflight/d1-fk.json
+          query "SELECT p.id,p.full_name,p.role,p.access_level,p.active AS person_active,(SELECT COUNT(*) FROM auth_users a WHERE a.person_id=p.id AND a.active=1) AS active_auth_count FROM people p WHERE p.id IN ('pejman','mobin','alireza','zahra','amir','dariush','abolfazl','yousef','moslem') ORDER BY p.id;" > .uat-preflight/account-readiness.json
+          query "SELECT COUNT(*) AS closure_table FROM sqlite_schema WHERE type='table' AND name='vehicle_closures';" > .uat-preflight/closure-table.json
+
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const rows = value => (Array.isArray(value) ? value : [value]).flatMap(x => x?.results || []);
+          const read = name => JSON.parse(fs.readFileSync(`.uat-preflight/${name}`, 'utf8'));
+          const quick = rows(read('d1-quick.json'));
+          const fk = rows(read('d1-fk.json'));
+          const accounts = rows(read('account-readiness.json'));
+          const closure = rows(read('closure-table.json'));
+          if (!quick.some(row => Object.values(row).some(v => String(v).toLowerCase() === 'ok'))) throw new Error('Production quick_check failed');
+          if (fk.length) throw new Error(`Production FK violations: ${fk.length}`);
+          if (Number(closure[0]?.closure_table) !== 1) throw new Error('vehicle_closures table missing');
+          const expected = new Set(['pejman','mobin','alireza','zahra','amir','dariush','abolfazl','yousef','moslem']);
+          if (accounts.length !== expected.size) throw new Error(`Expected ${expected.size} people, got ${accounts.length}`);
+          for (const account of accounts) {
+            if (!expected.has(String(account.id))) throw new Error(`Unexpected account ${account.id}`);
+            if (Number(account.person_active) !== 1) throw new Error(`Inactive person ${account.id}`);
+            if (Number(account.active_auth_count) < 1) throw new Error(`No active auth account for ${account.id}`);
+          }
+          const nonSensitiveAccounts = accounts.map(({id,full_name,role,access_level,person_active,active_auth_count}) => ({id,fullName:full_name,role,accessLevel:access_level,personActive:Number(person_active),activeAuthCount:Number(active_auth_count)}));
+          fs.writeFileSync('.uat-preflight/d1-summary.json', JSON.stringify({quickCheck:'ok',foreignKeyViolations:0,vehicleClosuresTable:true,expectedAccounts:nonSensitiveAccounts}, null, 2) + '\n');
+          NODE
+
+      - name: Build non-sensitive machine UAT preflight receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const http = JSON.parse(fs.readFileSync('.uat-preflight/http-summary.json','utf8'));
+          const d1 = JSON.parse(fs.readFileSync('.uat-preflight/d1-summary.json','utf8'));
+          const receipt = {
+            purpose: 'production-v20.1.0-machine-uat-preflight',
+            version: '20.1.0',
+            checkedAt: new Date().toISOString(),
+            repositoryCommit: process.env.GITHUB_SHA,
+            http,
+            d1,
+            productionMutationPerformed: false,
+            humanDeviceUatStillRequired: true,
+            issue: 64,
+            parentAcceptanceIssue: 53
+          };
+          fs.writeFileSync('.uat-preflight/uat-machine-preflight-receipt.json', JSON.stringify(receipt,null,2) + '\n');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## v20.1.0 machine UAT preflight\n\n- live release: ${http.productionVersion}\n- no-session API: ${http.noSessionApiStatus}\n- unauthenticated role homes redirected: ${http.unauthenticatedRoleRoutes.length}\n- D1 quick_check: ${d1.quickCheck}\n- D1 FK violations: ${d1.foreignKeyViolations}\n- expected active people/auth readiness: ${d1.expectedAccounts.length}/9\n- Production mutation: none\n- human/device UAT: still required\n`);
+          NODE
+
+      - name: Publish machine UAT preflight receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: parsacar-v20.1.0-machine-uat-preflight
+          path: .uat-preflight/uat-machine-preflight-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove runner copies
+        if: always()
+        shell: bash
+        run: rm -rf .uat-preflight
