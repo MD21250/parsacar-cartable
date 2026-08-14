@@ -1,18 +1,26 @@
 # کارتابل اداری پارساکار — Release 20.1.0
 
-این مخزن مرجع اصلی سورس کارتابل اداری پارساکار است. نسخهٔ ۲۰ در تاریخ ۲۰۲۶-۰۸-۱۲ پس از پشتیبان‌گیری کامل D1، اجرای migrationهای افزایشی، آزمون یکپارچگی و smoke test روی Cloudflare Workers منتشر شد.
+این مخزن مرجع اصلی سورس کارتابل اداری پارساکار است. نسخهٔ `20.1.0` در تاریخ ۲۰۲۶-۰۸-۱۴ پس از پشتیبان‌گیری کامل Production، Restore آزمایشی، اجرای migration افزایشی `0027`، کنترل یکپارچگی D1، انتشار Worker و راستی‌آزمایی نهایی روی Cloudflare Workers تأیید شد.
 
 ## وضعیت نسخهٔ فعلی
 
-- نسخهٔ کد آماده انتشار و هدر هدف: `20.1.0`
-- Production تأییدشده پیش از این انتشار: `20.0.0` روی commit `470bec418a0017395a59e46f5a378768261890f5`
-- شاخهٔ مرجع: `main`
-- آخرین انتشار تأییدشده: [Production Release v20](https://github.com/MD21250/parsacar-cartable/actions/runs/31646221160)
-- آخرین CI نسخهٔ منتشرشده: [CI #75](https://github.com/MD21250/parsacar-cartable/actions/runs/31646221044)
-- نتیجهٔ کنترل خودکار: ۲۷ تست موفق، صفر شکست و ۲۳۸ کنترل Static موفق
+- نسخهٔ تأییدشدهٔ Production: `20.1.0`
+- Source commit منتشرشدهٔ Worker: `a3b155094229211bf671dd28717e02d87b358706`
+- Cloudflare Worker Version ID: `9be0395e-8a90-4b69-a3b4-c6d7ddbca96e`
+- شاخهٔ مرجع توسعه: `main`
+- Run اصلی انتشار: GitHub Actions `31789105515`
+- Run نهایی Read-only تأیید انتشار: `31791200616`
+- Release receipt نهایی: artifact `9215535218` با digest `sha256:8fbfa69473cbe9c324c6b895cf2292d7df9de608672aaf8b6aada97f8432e362`
+- Machine UAT Preflight: run `31793302283` — موفق، بدون هیچ تغییر در دادهٔ Production
+- Machine UAT receipt: artifact `9216357733` با digest `sha256:a9af305c5f8e8527618484ba60dc073b6a0f3041ac71873e419f88413d9fc0dd`
+- نتیجهٔ suite زمان انتشار: ۲۸ تست موفق، صفر شکست و ۲۳۸ کنترل Static موفق
 - محیط عملیاتی: [parsacar-cartable.pejmanaghmian.workers.dev](https://parsacar-cartable.pejmanaghmian.workers.dev)
 
-کانال موقت و یک‌بارمصرف ورود داده پس از تکمیل انتشار حذف شده است. API دوباره فقط از Session معتبر استفاده می‌کند و ابزار ورود مدیران نیز به احراز هویت و مجوز سمت Worker وابسته است.
+`main` بعد از Source commit منتشرشده شامل تغییرهای مستندسازی، کنترل Release و UAT نیز شده است؛ بنابراین SHA فعلی `main` را نباید بدون Release receipt جدید معادل Source commit فعال Worker دانست.
+
+Machine UAT تأیید کرده است که هدر نسخهٔ زنده `20.1.0` است، صفحات نقش‌محور بدون Session به Login برمی‌گردند، `/api/session` بدون Session پاسخ `401` می‌دهد، `quick_check=ok` و FK=0 است، جدول `vehicle_closures` وجود دارد و ۹ شخص/حساب مورد انتظار برای UAT فعال و آماده‌اند. این کنترل ماشینی جای UAT واقعی انسان/دستگاه، Push و Voice را نمی‌گیرد.
+
+کانال موقت و یک‌بارمصرف ورود داده پس از تکمیل Import حذف شده است. API فقط از Session معتبر استفاده می‌کند و ابزارهای مدیریتی به احراز هویت و مجوز سمت Worker وابسته‌اند.
 
 ## شروع سریع
 
@@ -44,8 +52,13 @@ npm test
 - پیش از هر migration روی Production باید Backup کامل ایجاد و بازیابی آن کنترل شود.
 - ردیف‌های نامطمئن دادهٔ مادر فقط در مرکز بازبینی باقی می‌مانند و هیچ عملیات نگهداری مخزن آن‌ها را تأیید، رد، ادغام یا حذف نمی‌کند.
 - انتشار Production فقط از `main` و از مسیر Workflow دستی محافظت‌شده مجاز است.
+- CI سبز یا جلوتر بودن `main` به‌تنهایی مدرک انتشار Production نیست؛ Release receipt مبنای ادعای انتشار است.
 
 راهنمای کامل: [انتشار Production](docs/PRODUCTION-DEPLOYMENT.md)
+
+## UAT و پذیرش عملیاتی
+
+Machine Preflight انجام شده است. پذیرش نهایی هنوز به شواهد واقعی برای Login/Permission و یک عملیات محدود هر نقش، iPhone Safari، Android Chrome، Windows Desktop، Push، Voice با میکروفن واقعی و یک پروندهٔ واقعی محدود خودرو نیاز دارد. چک‌لیست اجرایی در [UAT v20.1.0](docs/UAT_V20_1_0_LIVE_ACCEPTANCE_20260814.md) نگهداری می‌شود و Issue #53 تا تکمیل این شواهد باز می‌ماند.
 
 ## توسعه و همکاری
 
