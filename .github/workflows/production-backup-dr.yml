@@ -75,7 +75,12 @@ jobs:
           npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA quick_check;" > "${run_dir}/remote-quick.json"
           npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA foreign_key_check;" > "${run_dir}/remote-foreign.json"
 
-          npx wrangler d1 export DB --remote --config wrangler.release.jsonc --output="${d1_sql}"
+          export_log="${run_dir}/d1-export.log"
+          if ! npx wrangler d1 export DB --remote --config wrangler.release.jsonc --output="${d1_sql}" >"${export_log}" 2>&1; then
+            sed -E 's#https://[^[:space:]]+#<redacted-url>#g' "${export_log}" >&2
+            exit 1
+          fi
+          rm -f "${export_log}"
           test -s "${d1_sql}"
           test "$(wc -c < "${d1_sql}")" -gt 1024
           grep -q "CREATE TABLE" "${d1_sql}"
