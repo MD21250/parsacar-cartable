@@ -4,6 +4,24 @@ All material changes to Parsacar Cartable are recorded here.
 
 ## [Unreleased]
 
+## [20.1.0] - 2026-08-14
+
+### Added
+
+- Added recurring read-only Production D1 health evidence and a daily private D1/R2 backup with isolated restore and checksum validation.
+- Added a persistent five-vehicle Worker/API integration test covering canonical forms, inventory, bank confirmation, reconciliation and role-gated dossiers.
+- Added a manager-only canonical sold-vehicle closure/archive gate with immutable `vehicle_closures` evidence.
+
+### Fixed
+
+- Optional form money fields now bind as explicit `null` rather than `undefined`, preventing D1 binding failures when optional commission/deposit/amount fields are omitted.
+- Final vehicle closure can no longer bypass confirmed bank collection, customer handover, legal/deal obligations or plate-transfer resolution through the legacy sales-status route.
+
+### Operations
+
+- Production migration `0027_vehicle_closure_archive.sql` is additive and requires the release backup/preflight gate before application.
+- RPO target is 24 hours and RTO target is 4 hours; the RTO remains a target until a timed disposable-environment recovery rehearsal is evidenced.
+
 ### Changed
 
 - Updated the repository handoff documentation to the verified 20.0.0 Production state and current CI evidence.
