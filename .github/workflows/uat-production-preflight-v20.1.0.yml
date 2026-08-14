@@ -72,12 +72,7 @@ jobs:
             location="$(awk -F': *' 'tolower($1)=="location"{print $2}' "${headers}.clean" | tail -n 1)"
             echo "unauthenticated /${path}: status=${status} location=${location}"
             test "${status}" = "302"
-            LOCATION="${location}" node --input-type=module <<'NODE'
-            const value = process.env.LOCATION || '';
-            if (!value) throw new Error('Missing redirect location');
-            const url = new URL(value);
-            if (url.pathname !== '/') throw new Error(`Unexpected unauthenticated redirect: ${url.pathname}`);
-            NODE
+            LOCATION="${location}" node --input-type=module -e 'const value=process.env.LOCATION||""; if(!value) throw new Error("Missing redirect location"); const url=new URL(value); if(url.pathname!=="/") throw new Error(`Unexpected unauthenticated redirect: ${url.pathname}`);'
             printf '%s\t%s\t%s\n' "${path}" "${status}" "redirected-to-login" >> .uat-preflight/route-results.tsv
           done
 
