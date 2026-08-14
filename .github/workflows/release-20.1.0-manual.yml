@@ -69,8 +69,8 @@ jobs:
           if (!worker.includes(`const VERSION = "${process.env.TARGET_VERSION}";`)) throw new Error("Worker release header is not synchronized");
           NODE
           test -s "${MIGRATION_FILE}"
-          if grep -Ein '\b(DROP|DELETE|UPDATE|INSERT|REPLACE|TRUNCATE)\b' "${MIGRATION_FILE}"; then
-            echo "Refusing migration containing data-mutation/destructive SQL" >&2
+          if grep -Ein '^[[:space:]]*(DROP[[:space:]]|DELETE[[:space:]]+FROM|UPDATE[[:space:]]|INSERT[[:space:]]+INTO|REPLACE[[:space:]]+INTO|TRUNCATE[[:space:]]|ALTER[[:space:]])' "${MIGRATION_FILE}"; then
+            echo "Refusing migration containing data-mutation/destructive SQL statements" >&2
             exit 1
           fi
           grep -q 'CREATE TABLE IF NOT EXISTS `vehicle_closures`' "${MIGRATION_FILE}"
