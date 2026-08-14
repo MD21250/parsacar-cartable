@@ -1,0 +1,257 @@
+name: Manual Production Release v20.1.0
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "برای انتشار دقیقاً RELEASE_20_1_0 را وارد کنید"
+        required: true
+        type: string
+      release_note:
+        description: "یادداشت کوتاه انتشار"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parsacar-production
+  cancel-in-progress: false
+
+env:
+  D1_DATABASE: parsacar-cartable-db
+  R2_FILES_BUCKET: parsacar-cartable-files
+  R2_BACKUP_BUCKET: parsacar-cartable-backups
+  TARGET_VERSION: 20.1.0
+  MIGRATION_FILE: drizzle/0027_vehicle_closure_archive.sql
+  WRANGLER_LOG_PATH: .deploy-runtime/wrangler.log
+
+jobs:
+  release:
+    if: ${{ github.ref == 'refs/heads/main' && inputs.confirmation == 'RELEASE_20_1_0' }}
+    name: Backup, migrate 0027, prove, deploy 20.1.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment:
+      name: production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      PARSACAR_PRODUCTION_URL: ${{ vars.PARSACAR_PRODUCTION_URL }}
+
+    steps:
+      - name: Check out exact approved main
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.13.0
+          package-manager-cache: false
+
+      - name: Verify release invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF}" = "refs/heads/main"
+          test "${{ inputs.confirmation }}" = "RELEASE_20_1_0"
+          test -n "${CLOUDFLARE_ACCOUNT_ID}"
+          test -n "${CLOUDFLARE_API_TOKEN}"
+          case "${PARSACAR_PRODUCTION_URL}" in https://*) ;; *) echo "Production URL must use HTTPS" >&2; exit 1 ;; esac
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          if (pkg.version !== process.env.TARGET_VERSION) throw new Error(`Expected package ${process.env.TARGET_VERSION}, got ${pkg.version}`);
+          const worker = fs.readFileSync("src/worker-v18.js", "utf8");
+          if (!worker.includes(`const VERSION = "${process.env.TARGET_VERSION}";`)) throw new Error("Worker release header is not synchronized");
+          NODE
+          test -s "${MIGRATION_FILE}"
+          if grep -Ein '\b(DROP|DELETE|UPDATE|INSERT|REPLACE|TRUNCATE)\b' "${MIGRATION_FILE}"; then
+            echo "Refusing migration containing data-mutation/destructive SQL" >&2
+            exit 1
+          fi
+          grep -q 'CREATE TABLE IF NOT EXISTS `vehicle_closures`' "${MIGRATION_FILE}"
+
+      - name: Install, build, and run full regression suite
+        run: npm ci && npm test
+
+      - name: Verify Cloudflare target and dry-run Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx wrangler whoami >/dev/null
+          npx wrangler d1 info "${D1_DATABASE}" --config wrangler.release.jsonc >/dev/null
+          npx wrangler r2 bucket list > .release-r2-buckets.txt
+          grep -Fq "${R2_FILES_BUCKET}" .release-r2-buckets.txt
+          grep -Fq "${R2_BACKUP_BUCKET}" .release-r2-buckets.txt
+          rm -f .release-r2-buckets.txt
+          npx wrangler deploy --dry-run --config wrangler.release.jsonc --outdir .deploy-runtime/dry-run >/dev/null
+
+      - name: Create fresh full Production backup and prove isolated restore
+        id: backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir=".deploy-runtime/release-20.1.0"
+          mkdir -p "${run_dir}/r2-objects"
+          stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
+          d1_sql="${run_dir}/d1-production.sql"
+          restore_db="${run_dir}/restore.sqlite"
+
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA quick_check;" > "${run_dir}/pre-quick.json"
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "PRAGMA foreign_key_check;" > "${run_dir}/pre-fk.json"
+          npx wrangler d1 export DB --remote --config wrangler.release.jsonc --output="${d1_sql}"
+          test -s "${d1_sql}"
+          test "$(wc -c < "${d1_sql}")" -gt 1024
+          grep -q "CREATE TABLE" "${d1_sql}"
+
+          sqlite3 "${restore_db}" < "${d1_sql}"
+          test "$(sqlite3 "${restore_db}" 'PRAGMA quick_check;')" = "ok"
+          test -z "$(sqlite3 "${restore_db}" 'PRAGMA foreign_key_check;')"
+          sqlite3 "${restore_db}" ".schema" > "${run_dir}/schema.sql"
+
+          RUN_DIR="${run_dir}" node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const rows = value => (Array.isArray(value) ? value : [value]).flatMap(x => x?.results || []);
+          const read = name => JSON.parse(fs.readFileSync(`${process.env.RUN_DIR}/${name}`, "utf8"));
+          if (!rows(read("pre-quick.json")).some(row => Object.values(row).some(v => String(v).toLowerCase() === "ok"))) throw new Error("Pre-release Production quick_check failed");
+          if (rows(read("pre-fk.json")).length) throw new Error("Pre-release Production foreign-key violations found");
+          NODE
+
+          : > "${run_dir}/object-keys.hex"
+          : > "${run_dir}/r2-manifest.jsonl"
+          collect_column() {
+            local table="$1" column="$2"
+            if [ "$(sqlite3 "${restore_db}" "SELECT COUNT(*) FROM pragma_table_info('${table}') WHERE name='${column}'")" = "1" ]; then
+              sqlite3 "${restore_db}" "SELECT DISTINCT hex(CAST(\"${column}\" AS BLOB)) FROM \"${table}\" WHERE \"${column}\" IS NOT NULL AND trim(\"${column}\")<>''"
+            fi
+          }
+          {
+            collect_column attachments object_key
+            collect_column voice_notes object_key
+            collect_column master_import_batches source_object_key
+          } | sed '/^$/d' | sort -u > "${run_dir}/object-keys.hex"
+
+          object_count=0
+          while IFS= read -r key_hex; do
+            test -n "${key_hex}" || continue
+            key="$(printf '%s' "${key_hex}" | xxd -r -p)"
+            object_id="$(printf '%s' "${key}" | sha256sum | awk '{print $1}')"
+            object_file="${run_dir}/r2-objects/${object_id}"
+            npx wrangler r2 object get "${R2_FILES_BUCKET}/${key}" --remote --config wrangler.release.jsonc --file="${object_file}" >/dev/null
+            test -f "${object_file}"
+            object_sha="$(sha256sum "${object_file}" | awk '{print $1}')"
+            object_size="$(wc -c < "${object_file}")"
+            KEY_HEX="${key_hex}" OBJECT_ID="${object_id}" OBJECT_SHA="${object_sha}" OBJECT_SIZE="${object_size}" MANIFEST="${run_dir}/r2-manifest.jsonl" node --input-type=module -e 'import fs from "node:fs"; fs.appendFileSync(process.env.MANIFEST, JSON.stringify({keyHex:process.env.KEY_HEX,file:process.env.OBJECT_ID,sha256:process.env.OBJECT_SHA,sizeBytes:Number(process.env.OBJECT_SIZE)})+"\n")'
+            object_count=$((object_count + 1))
+          done < "${run_dir}/object-keys.hex"
+
+          bundle_name="parsacar-immediate-pre-v20.1.0-${stamp}-${GITHUB_SHA::12}.tar.gz"
+          bundle="${run_dir}/${bundle_name}"
+          tar -czf "${bundle}" -C "${run_dir}" d1-production.sql schema.sql pre-quick.json pre-fk.json r2-manifest.jsonl r2-objects
+          bundle_sha="$(sha256sum "${bundle}" | awk '{print $1}')"
+          backup_key="system-backups/full/${bundle_name}"
+          verify_file="${run_dir}/verify-${bundle_name}"
+          npx wrangler r2 object put "${R2_BACKUP_BUCKET}/${backup_key}" --remote --file="${bundle}" --content-type="application/gzip" >/dev/null
+          npx wrangler r2 object get "${R2_BACKUP_BUCKET}/${backup_key}" --remote --file="${verify_file}" >/dev/null
+          printf '%s  %s\n' "${bundle_sha}" "${verify_file}" | sha256sum --check --strict
+
+          echo "run_dir=${run_dir}" >> "${GITHUB_OUTPUT}"
+          echo "backup_key=${backup_key}" >> "${GITHUB_OUTPUT}"
+          echo "backup_sha256=${bundle_sha}" >> "${GITHUB_OUTPUT}"
+          echo "r2_object_count=${object_count}" >> "${GITHUB_OUTPUT}"
+
+      - name: Apply only additive migration 0027
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="${{ steps.backup.outputs.run_dir }}"
+          sha256sum "${MIGRATION_FILE}" > "${run_dir}/migration-0027.sha256"
+          npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --file="${MIGRATION_FILE}"
+
+      - name: Prove post-migration D1 integrity and closure schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="${{ steps.backup.outputs.run_dir }}"
+          query() { npx wrangler d1 execute DB --remote --config wrangler.release.jsonc --json --command "$1"; }
+          query "PRAGMA quick_check;" > "${run_dir}/post-quick.json"
+          query "PRAGMA foreign_key_check;" > "${run_dir}/post-fk.json"
+          query "SELECT COUNT(*) AS table_count FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%';" > "${run_dir}/post-tables.json"
+          query "SELECT COUNT(*) AS closure_table FROM sqlite_schema WHERE type='table' AND name='vehicle_closures';" > "${run_dir}/closure-table.json"
+          query "SELECT COUNT(*) AS closure_rows FROM vehicle_closures;" > "${run_dir}/closure-rows.json"
+          RUN_DIR="${run_dir}" node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const rows = value => (Array.isArray(value) ? value : [value]).flatMap(x => x?.results || []);
+          const read = name => JSON.parse(fs.readFileSync(`${process.env.RUN_DIR}/${name}`, "utf8"));
+          if (!rows(read("post-quick.json")).some(row => Object.values(row).some(v => String(v).toLowerCase() === "ok"))) throw new Error("Post-migration quick_check failed");
+          if (rows(read("post-fk.json")).length) throw new Error("Post-migration foreign-key violations found");
+          if (Number(rows(read("closure-table.json"))[0]?.closure_table) !== 1) throw new Error("vehicle_closures table missing");
+          if (Number(rows(read("closure-rows.json"))[0]?.closure_rows) !== 0) throw new Error("Unexpected live vehicle closure rows exist before application deploy");
+          const count = Number(rows(read("post-tables.json"))[0]?.table_count);
+          if (!Number.isInteger(count) || count < 96) throw new Error(`Unexpected post-migration table count: ${count}`);
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## D1 migration 0027\n\n- quick_check: ok\n- foreign-key violations: 0\n- vehicle_closures table: present\n- pre-existing closure rows: 0\n- application tables: ${count}\n`);
+          NODE
+
+      - name: Deploy exact tested v20.1.0 Worker
+        run: npx wrangler deploy --config wrangler.release.jsonc
+
+      - name: Smoke-test Production release and safety headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_dir="${{ steps.backup.outputs.run_dir }}"
+          base="${PARSACAR_PRODUCTION_URL%/}"
+          curl --fail --silent --show-error --location --retry 6 --retry-all-errors --retry-delay 5 -D "${run_dir}/headers.txt" "${base}/" -o "${run_dir}/index.html"
+          grep -Eqi '^x-parsacar-release: 20\.1\.0\r?$' "${run_dir}/headers.txt"
+          grep -Eqi '^cache-control: .*no-store' "${run_dir}/headers.txt"
+          grep -Eqi '^x-frame-options: DENY' "${run_dir}/headers.txt"
+          for path in manager-v18.html finance-v18.html operations-v18.html forms-v18.html; do
+            curl --fail --silent --show-error --location --retry 4 --retry-delay 4 "${base}/${path}" -o "${run_dir}/${path}"
+            test -s "${run_dir}/${path}"
+          done
+
+      - name: Store non-sensitive release receipt
+        shell: bash
+        env:
+          RUN_DIR: ${{ steps.backup.outputs.run_dir }}
+          BACKUP_KEY: ${{ steps.backup.outputs.backup_key }}
+          BACKUP_SHA256: ${{ steps.backup.outputs.backup_sha256 }}
+          R2_OBJECT_COUNT: ${{ steps.backup.outputs.r2_object_count }}
+        run: |
+          set -euo pipefail
+          RECEIPT="${RUN_DIR}/release-receipt.json" RELEASE_NOTE="${{ inputs.release_note }}" node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const migrationSha = fs.readFileSync(`${process.env.RUN_DIR}/migration-0027.sha256`, "utf8").trim().split(/\s+/)[0];
+          const receipt = {
+            purpose: "production-release-v20.1.0",
+            commit: process.env.GITHUB_SHA,
+            version: process.env.TARGET_VERSION,
+            releaseNote: process.env.RELEASE_NOTE,
+            migration: "0027_vehicle_closure_archive.sql",
+            migrationSha256: migrationSha,
+            backupKey: process.env.BACKUP_KEY,
+            backupSha256: process.env.BACKUP_SHA256,
+            referencedR2ObjectCount: Number(process.env.R2_OBJECT_COUNT),
+            checks: { preQuick:"ok", preFkViolations:0, isolatedRestore:"ok", backupRoundTrip:"ok", postQuick:"ok", postFkViolations:0, closureRowsBeforeDeploy:0, productionHeader:"20.1.0" },
+            releasedAt: new Date().toISOString()
+          };
+          fs.writeFileSync(process.env.RECEIPT, JSON.stringify(receipt, null, 2) + "\n");
+          NODE
+          receipt_key="system-receipts/releases/v20.1.0-${GITHUB_SHA}.json"
+          npx wrangler r2 object put "${R2_BACKUP_BUCKET}/${receipt_key}" --remote --config wrangler.release.jsonc --file="${RUN_DIR}/release-receipt.json" --content-type="application/json" >/dev/null
+          cat "${RUN_DIR}/release-receipt.json" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Publish non-sensitive release receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: parsacar-production-v20.1.0-receipt
+          path: .deploy-runtime/release-20.1.0/release-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove runner backup and query copies
+        if: always()
+        shell: bash
+        run: rm -rf .deploy-runtime/release-20.1.0 .deploy-runtime/dry-run .release-r2-buckets.txt
