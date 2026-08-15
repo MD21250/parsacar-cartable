@@ -56,6 +56,8 @@ npm test
 
 راهنمای کامل: [انتشار Production](docs/PRODUCTION-DEPLOYMENT.md)
 
+مدارک راهبری این نسخه در [خط مبنای Production v20.1.0](docs/PRODUCTION_BASELINE_V20_1_0_20260814.md) و [ممیزی اختلاف دفترکار حسابداری](docs/ACCOUNTING_WORKBOOK_DELTA_20260814.md) ثبت شده‌اند. بستهٔ واردشده منجمد است؛ هیچ بازواردسازی یا تصمیم خودکاری دربارهٔ ۲٬۳۱۸ ردیف نامطمئن مجاز نیست.
+
 ## UAT و پذیرش عملیاتی
 
 Machine Preflight انجام شده است. پذیرش نهایی هنوز به شواهد واقعی برای Login/Permission و یک عملیات محدود هر نقش، iPhone Safari، Android Chrome، Windows Desktop، Push، Voice با میکروفن واقعی و یک پروندهٔ واقعی محدود خودرو نیاز دارد. چک‌لیست اجرایی در [UAT v20.1.0](docs/UAT_V20_1_0_LIVE_ACCEPTANCE_20260814.md) نگهداری می‌شود و Issue #53 تا تکمیل این شواهد باز می‌ماند.
