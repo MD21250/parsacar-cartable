@@ -16,7 +16,7 @@
 - نتیجهٔ suite زمان انتشار: ۲۸ تست موفق، صفر شکست و ۲۳۸ کنترل Static موفق
 - محیط عملیاتی: [parsacar-cartable.pejmanaghmian.workers.dev](https://parsacar-cartable.pejmanaghmian.workers.dev)
 
-`main` بعد از Source commit منتشرشده شامل تغییرهای مستندسازی، کنترل Release و UAT نیز شده است؛ بنابراین SHA فعلی `main` را نباید بدون Release receipt جدید معادل Source commit فعال Worker دانست.
+`main` بعد از Source commit منتشرشده شامل تغییرهای منتشرنشدهٔ مستندسازی، کنترل Release/UAT و اصلاحات بعدی است؛ بنابراین SHA فعلی `main` را نباید بدون Release receipt جدید معادل Source commit فعال Worker دانست.
 
 Machine UAT تأیید کرده است که هدر نسخهٔ زنده `20.1.0` است، صفحات نقش‌محور بدون Session به Login برمی‌گردند، `/api/session` بدون Session پاسخ `401` می‌دهد، `quick_check=ok` و FK=0 است، جدول `vehicle_closures` وجود دارد و ۹ شخص/حساب مورد انتظار برای UAT فعال و آماده‌اند. این کنترل ماشینی جای UAT واقعی انسان/دستگاه، Push و Voice را نمی‌گیرد.
 
