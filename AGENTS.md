@@ -9,6 +9,12 @@
 - The production stack is Cloudflare Workers with D1, R2, Workers AI, and static assets.
 - The supported runtime is Node.js 22.13.0 or newer.
 
+## Product context bridge
+
+- For product, workflow, UI/UX, domain-model, RBAC, finance, inventory, search/reporting, AI/voice, or reusable-deployment work, read `docs/context/START_HERE_FOR_AI.md` and the relevant files under `docs/context/` before changing behavior.
+- `docs/context/` captures long-lived business intent and product decisions; it does not override the current repository/runtime state. Verify current schema, migrations, APIs, branches, and Production before making current-state claims.
+- When an approved product/architecture decision changes a documented non-negotiable, update the relevant context file in the same pull request so future agents do not depend on private chat history.
+
 ## Required validation
 
 - Run `npm ci` after a fresh clone or a lockfile change.
