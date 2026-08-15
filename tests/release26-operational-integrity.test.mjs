@@ -6,7 +6,7 @@ import worker, { bankReconciliationSummary } from "../src/worker-v18.js";
 import { formDraftsFromVoiceText } from "../src/voice-parser-v18.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const [migration, workerSource, legacySource, formsSource, voiceSource, managerSource, financeSource, alirezaSource] = await Promise.all([
+const [migration, workerSource, legacySource, formsSource, voiceSource, managerSource, financeSource, bankPrintSource, alirezaSource] = await Promise.all([
   readFile(path.join(root, "drizzle", "0025_operational_integrity.sql"), "utf8"),
   readFile(path.join(root, "src", "worker-v18.js"), "utf8"),
   readFile(path.join(root, "src", "legacy-core.js"), "utf8"),
@@ -14,6 +14,7 @@ const [migration, workerSource, legacySource, formsSource, voiceSource, managerS
   readFile(path.join(root, "public", "voice-v18.js"), "utf8"),
   readFile(path.join(root, "public", "manager-v18.js"), "utf8"),
   readFile(path.join(root, "public", "finance-v18.js"), "utf8"),
+  readFile(path.join(root, "public", "bank-print-v20.js"), "utf8"),
   readFile(path.join(root, "public", "alireza-v18.js"), "utf8"),
 ]);
 
@@ -30,8 +31,11 @@ assert.match(workerSource, /bank_transaction_fingerprints/);
 assert.match(workerSource, /مبلغ تخصیص از مانده تراکنش بانکی بیشتر است/);
 assert.match(workerSource, /لغو غیرحذفی تطبیق مالی/);
 assert.match(workerSource, /unallocated_amount_rial/);
+assert.match(workerSource, /link\.match_state!==["']لغوشده["']/);
 assert.match(financeSource, /مانده بانکی تخصیص‌نیافته/);
 assert.match(financeSource, /تطبیق بانکی:/);
+assert.match(bankPrintSource, /مانده تخصیص‌نیافته/);
+assert.match(bankPrintSource, /بیش‌تخصیص/);
 assert.match(legacySource, /confirmedBankTransactions/);
 assert.match(legacySource, /provisionalVehicleProfit/);
 assert.match(formsSource, /روز کاری.*تعطیل رسمی.*تعطیل مجموعه/);
