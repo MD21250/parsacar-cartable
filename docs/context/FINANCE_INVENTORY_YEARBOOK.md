@@ -1,0 +1,89 @@
+# Finance, Inventory and Yearbook
+
+## Finance — source of truth
+
+اصل قطعی پروژه:
+
+> **وقوع واقعی پول از شواهد بانکی/مالی معتبر می‌آید؛ قرارداد، یادداشت، Voice یا فرم به‌تنهایی پرداخت/دریافت قطعی نمی‌سازد.**
+
+### بانک
+
+پارساکار در بسته بانکی فعلی خود 12 حساب بانکی شناخته‌شده داشته است. Context Bridge شماره حساب/کارت/شبا را نگهداری نمی‌کند؛ Master account identity باید از Production/config جاری خوانده شود.
+
+قواعد:
+- Internal transfer بین حساب‌های خودمان درآمد/هزینه نیست.
+- تراکنش بانکی می‌تواند Unallocated، Partially allocated، Matched، Ambiguous، Reversed یا Duplicate candidate باشد.
+- تخصیص به Vehicle باید در صورت اقتصادی بودن به Ownership Cycle درست برسد.
+- Third-party payer باید Party/authorization/link صریح داشته باشد؛ متن توضیح کافی نیست.
+- مبلغ/بانک/تاریخ/طرف حساب ناسازگار باید Reconciliation failure بسازد.
+
+### چک، قسط و تعهد
+
+مدل هدف باید چند چک، وصول، برگشت، ارائه مجدد، جایگزینی، ضامن، پرداخت ثالث و Settlement جزئی را به‌صورت First-class پشتیبانی کند؛ Free-text payment plan کافی نیست.
+
+### سپیدار
+
+خروجی سپیدار فقط از داده تأییدشده و Mapping کنترل‌شده ساخته شود. Export باید traceable، قابل Re-run و در صورت طراحی idempotent باشد. هیچ قرارداد یا Claim بدون Evidence مالی نباید سند قطعی بانکی/حسابداری تلقی شود.
+
+## Inventory / Parts
+
+اصل:
+
+> هیچ مصرف قطعه‌ای بدون منشأ معتبر نباید ظاهر شود.
+
+مدل هدف باید این زنجیره‌ها را پشتیبانی کند:
+- Purchase / source
+- Receipt / lot
+- Reservation
+- Issue / withdrawal
+- Installation
+- Removal
+- Return
+- Supplier return
+- Warranty replacement
+- Transfer
+- Scrap / salvage
+- Custody
+
+هر Movement باید Actor، source/destination، item/SKU، quantity/unit، تاریخ و در صورت لزوم Vehicle + Ownership Cycle داشته باشد.
+
+موجودی منفی بدون Workflow مجاز نیست. Concurrent issue باید در سطح دیتابیس/Transaction ایمن باشد.
+
+فاکتور تأمین‌کننده، Receipt و مصرف خودرو باید قابلیت Trace به یکدیگر داشته باشند.
+
+## پیمانکار/تأمین‌کننده
+
+طرف‌حساب باید Canonical Party باشد. Role او (تأمین‌کننده قطعه، مکانیک، صافکار، نقاش، برق‌کار، سپرساز، تودوز، شیشه، کارواش و...) می‌تواند متعدد/زمانی باشد.
+
+Invoice، Advance، Partial payment، Credit، Return، Discount، Warranty/Rework و Ending balance باید از Factهای واقعی قابل بازسازی باشند.
+
+## Yearbook / سالنامه
+
+سالنامه «دفتر متن آزاد» نیست؛ Timeline عملیاتی روزانه مجموعه است.
+
+هر رویداد سالنامه در صورت مرتبط بودن باید به این مفاهیم Link شود:
+- Vehicle / Ownership Cycle
+- Task / Work order
+- Performer
+- External party / contractor
+- Part / inventory movement
+- Expense / supplier invoice / payment claim
+- Handover / vehicle location/status
+- Attachment/photo
+- Follow-up / pending action
+
+### Actor semantics
+
+`توسط X` معمولاً Performer/Runner است، نه Payer. پرداخت باید فیلد/رکورد مالی جدا داشته باشد.
+
+### تاریخ
+
+گزارش تاریخی اگر دیرتر وارد شد باید در گزارش روز و عملکرد بر اساس `event_date` دیده شود، نه صرفاً `created_at`.
+
+### تعطیلی و ساعات
+
+برای Simulation آینده، جمعه و تعطیل رسمی تعطیل‌اند و پنجشنبه‌ها کار عادی تا 15:00 است؛ رویداد تعطیل باید Emergency/approved باشد یا به روز کاری موکول شود. این Rule باید Configurable باشد تا Installation مشتری دیگر بتواند تقویم متفاوت داشته باشد.
+
+## عملکرد کارکنان
+
+Performance dashboard نباید صرفاً تعداد فرم ثبت‌شده توسط Creator را بشمارد. Performer، Task outcome، due/on-time، approval/rework و Business event date باید جدا باشند. تاریخچه Legacy/imported نباید به‌اشتباه عملکرد جاری شخص را زیاد کند.
