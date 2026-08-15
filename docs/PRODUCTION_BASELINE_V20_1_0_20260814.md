@@ -17,7 +17,7 @@ Status: engineering release verified; operational acceptance remains **Condition
 | Machine UAT preflight | Actions run `31793302283` |
 | Machine UAT receipt | Artifact `9216357733`; digest `sha256:a9af305c5f8e8527618484ba60dc073b6a0f3041ac71873e419f88413d9fc0dd` |
 
-The deployed source commit is the release identity. Later governance, evidence and UAT commits on `main` are not deployed application code unless a new Production receipt proves otherwise.
+The deployed source commit is the release identity. Later governance, evidence, UAT and unreleased-fix commits on `main` are not Production application code unless a new Production receipt proves otherwise.
 
 ## What the release evidence proves
 
