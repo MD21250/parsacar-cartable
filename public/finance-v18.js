@@ -52,6 +52,7 @@ function readiness(transaction) {
   if (transaction.review_status !== "تأییدشده") blockers.push("کنترل نشده");
   if (transaction.transaction_type === "انتقال داخلی") blockers.push("انتقال داخلی");
   if (!transaction.economic_purpose) blockers.push("هدف اقتصادی نامشخص");
+  if (!transaction.fully_reconciled) blockers.push("مانده بانکی تخصیص‌نیافته");
   return blockers;
 }
 
@@ -73,6 +74,11 @@ function renderMetrics() {
 function transactionRow(transaction, { compact = false } = {}) {
   const files = state.attachments.filter((file) => String(file.entity_id) === String(transaction.id));
   const controls = readiness(transaction);
+  const allocatedRial = Number(transaction.allocated_amount_rial || 0);
+  const unallocatedRial = Number(transaction.unallocated_amount_rial ?? transaction.amount_rial ?? 0);
+  const overallocatedRial = Number(transaction.overallocated_amount_rial || 0);
+  const reconciliationStatus = transaction.reconciliation_status || "تخصیص‌نیافته";
+  const reconciliationTone = overallocatedRial > 0 ? "red" : transaction.fully_reconciled ? "green" : "orange";
   return `<article class="row finance-row" data-transaction="${transaction.id}">
     <div class="row-main">
       <div class="row-title"><b>${esc(transaction.transaction_type)} · ${toman(transaction.amount_rial)}</b><span>#${Number(transaction.id).toLocaleString("fa-IR")}</span></div>
@@ -80,7 +86,8 @@ function transactionRow(transaction, { compact = false } = {}) {
       ${compact ? "" : `<small>${esc(transaction.source_account || "مبدأ نامشخص")} ← ${esc(transaction.destination_account || "مقصد نامشخص")}${transaction.tracking_ref ? ` · پیگیری ${esc(transaction.tracking_ref)}` : ""}</small>`}
       ${transaction.description ? `<p class="row-description">${esc(transaction.description)}</p>` : ""}
       ${transaction.economic_purpose ? `<small><b>هدف:</b> ${esc(transaction.economic_purpose)}${transaction.service_category ? ` · ${esc(transaction.service_category)}` : ""}${transaction.settlement_period ? ` · دوره ${esc(transaction.settlement_period)}` : ""}</small>` : ""}
-      <div class="badges">${badge(transaction.bank_status, bankTone(transaction.bank_status))} ${badge(transaction.review_status)} ${badge(transaction.document_status || "بدون سند")} ${badge(transaction.source_type)} ${badge(`ثبت: ${transaction.created_by}`)} ${controls.length ? badge("مانع سپیدار", "orange") : badge("آماده کنترل سپیدار", "green")}</div>
+      ${compact ? "" : `<small><b>تطبیق بانکی:</b> ${toman(allocatedRial)} تخصیص · ${toman(unallocatedRial)} مانده${overallocatedRial > 0 ? ` · ${toman(overallocatedRial)} بیش‌تخصیص` : ""}</small>`}
+      <div class="badges">${badge(transaction.bank_status, bankTone(transaction.bank_status))} ${badge(transaction.review_status)} ${badge(reconciliationStatus, reconciliationTone)} ${badge(transaction.document_status || "بدون سند")} ${badge(transaction.source_type)} ${badge(`ثبت: ${transaction.created_by}`)} ${controls.length ? badge("مانع سپیدار", "orange") : badge("آماده کنترل سپیدار", "green")}</div>
       ${files.length ? `<div class="filelist">${files.map((file) => `<a target="_blank" rel="noopener" href="/api/files/${encodeURIComponent(file.id)}">📎 ${esc(file.file_name)}</a>`).join(" · ")}</div>` : ""}
     </div>
     ${compact ? "" : `<div class="row-actions"><select data-bank="${transaction.id}" aria-label="وضعیت بانکی">${["نیازمند تطبیق", "قطعی طبق بانک", "تعهد/ثبت موقت", "لغوشده"].map((value) => `<option ${value === transaction.bank_status ? "selected" : ""}>${value}</option>`).join("")}</select><select data-review="${transaction.id}" aria-label="وضعیت بررسی">${["نیازمند بررسی", "تأییدشده", "ردشده"].map((value) => `<option ${value === transaction.review_status ? "selected" : ""}>${value}</option>`).join("")}</select><button type="button" data-details="${transaction.id}">تکمیل جزئیات و سند</button><button type="button" data-ask="${transaction.id}">پرسش از ثبت‌کننده</button></div>`}
