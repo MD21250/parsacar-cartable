@@ -21,6 +21,53 @@ async function selectOwnershipCycle(env, vehicleId, requestedCycleId = null) {
     LIMIT 1`).bind(vehicleId).first();
 }
 
+async function ensureCompatibilityCycle(env, vehicle, profile) {
+  const existing = await selectOwnershipCycle(env, vehicle.id);
+  if (existing) return existing;
+
+  const cycleId = `RUNTIME-COMPAT-${vehicle.id}`;
+  const openedOn = String(vehicle.created_at || new Date().toISOString()).slice(0, 10);
+  const now = new Date().toISOString();
+  const statements = [
+    env.DB.prepare(`INSERT OR IGNORE INTO vehicle_ownership_cycles
+      (id,vehicle_id,cycle_number,cycle_type,opened_on,status,notes,created_by_user_id,created_by)
+      VALUES (?,?,1,'میراثی',?,'فعال','Compatibility cycle created for a pre-v21 runtime vehicle',?,?)`)
+      .bind(cycleId, vehicle.id, openedOn, profile.id, profile.fullName),
+    env.DB.prepare(`INSERT OR IGNORE INTO vehicle_deal_cycles (deal_id,ownership_cycle_id)
+      SELECT id,? FROM vehicle_deals WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO vehicle_expense_cycles (expense_id,ownership_cycle_id)
+      SELECT id,? FROM vehicle_expenses WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO supplier_invoice_cycles (invoice_id,ownership_cycle_id)
+      SELECT id,? FROM supplier_invoices WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO inventory_movement_cycles (movement_id,ownership_cycle_id)
+      SELECT id,? FROM inventory_movements WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO financial_claim_cycles (claim_id,ownership_cycle_id)
+      SELECT id,? FROM financial_claims WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO domain_record_cycles (domain_record_id,ownership_cycle_id)
+      SELECT id,? FROM domain_records WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO vehicle_movement_cycles (movement_id,ownership_cycle_id)
+      SELECT id,? FROM vehicle_movements WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO task_cycles (task_id,ownership_cycle_id)
+      SELECT id,? FROM tasks WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO legal_obligation_cycles (legal_obligation_id,ownership_cycle_id)
+      SELECT id,? FROM legal_obligations WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT OR IGNORE INTO sales_operation_cycles (sales_operation_id,ownership_cycle_id)
+      SELECT id,? FROM sales_operations WHERE vehicle_id=?`).bind(cycleId, vehicle.id),
+    env.DB.prepare(`INSERT INTO audit_logs
+      (actor,action,entity_type,entity_id,after_json,requires_approval,approved_by)
+      VALUES (?,?,?,?,?,0,?)`).bind(
+        profile.fullName,
+        "ایجاد Compatibility Cycle برای رکورد Legacy",
+        "vehicle_ownership_cycle",
+        cycleId,
+        JSON.stringify({ vehicleId: vehicle.id, openedOn, reason: "runtime-pre-v21-write-path", createdAt: now }),
+        profile.fullName,
+      ),
+  ];
+  await env.DB.batch(statements);
+  return selectOwnershipCycle(env, vehicle.id, cycleId);
+}
+
 async function loadClosureState(env, vehicleId, requestedCycleId = null) {
   const vehicle = await env.DB.prepare("SELECT * FROM vehicles WHERE id=?").bind(vehicleId).first();
   if (!vehicle) return { vehicle: null };
@@ -148,8 +195,12 @@ export async function handleVehicleClosure(request, env, profile) {
     try { payload = await request.json(); } catch { return jsonError("بدنه درخواست معتبر نیست", 400); }
   }
   const requestedCycleId = cleanText(action === "archive" ? payload.ownershipCycleId : url.searchParams.get("ownershipCycleId"), 120) || null;
-  const state = await loadClosureState(env, vehicleId, requestedCycleId);
+  let state = await loadClosureState(env, vehicleId, requestedCycleId);
   if (!state.vehicle) return jsonError("خودرو پیدا نشد", 404);
+  if (!state.ownershipCycle && action === "archive" && !requestedCycleId) {
+    await ensureCompatibilityCycle(env, state.vehicle, profile);
+    state = await loadClosureState(env, vehicleId, null);
+  }
   if (!state.ownershipCycle) return jsonError("چرخه مالکیت/امانی برای خودرو پیدا نشد", 409);
   if (state.existingClosure) {
     return Response.json({ closure: state.existingClosure, readiness: readinessPayload(state), duplicatePrevented: true }, { headers: { "cache-control": "no-store" } });
@@ -224,10 +275,10 @@ export async function handleVehicleClosure(request, env, profile) {
   if (plateTransferStatus === "انجام‌شده") {
     statements.push(env.DB.prepare(`UPDATE vehicle_plate_assignments
       SET valid_to=COALESCE(valid_to,?),status='فک‌شده'
-      WHERE ownership_cycle_id=? AND valid_to IS NULL AND status='فعال'`).bind(closedOn, state.ownershipCycle.id));
+      WHERE ownership_cycle_id=? AND valid_to IS NULL AND status='فعال'`).bind(now, state.ownershipCycle.id));
     statements.push(env.DB.prepare(`UPDATE vehicle_operational_aliases
       SET valid_to=COALESCE(valid_to,?),status='پایان‌یافته'
-      WHERE ownership_cycle_id=? AND valid_to IS NULL AND status='فعال'`).bind(closedOn, state.ownershipCycle.id));
+      WHERE ownership_cycle_id=? AND valid_to IS NULL AND status='فعال'`).bind(now, state.ownershipCycle.id));
   }
   statements.push(env.DB.prepare("UPDATE vehicle_deals SET delivery_status='بسته‌شده' WHERE id=?").bind(state.saleDeal.id));
   if (state.salesOperation?.id) {
@@ -235,7 +286,6 @@ export async function handleVehicleClosure(request, env, profile) {
       SET status='بسته‌شده',plate_transfer_status=?,delivery_status='تحویل‌شده',next_follow_up_at=NULL,updated_by=?,updated_at=? WHERE id=?`)
       .bind(plateTransferStatus, profile.fullName, now, Number(state.salesOperation.id)));
   }
-  // Compatibility cache only. Opening a later cycle must explicitly reactivate/reset these legacy fields.
   statements.push(env.DB.prepare(`UPDATE vehicles
     SET lifecycle_stage='بایگانی',status='فروخته و چرخه بسته‌شده',status_tone='green',sold=1,current_responsible=NULL,
       open_action='چرخه فعلی بسته؛ Asset برای سابقه و ورود مجدد محفوظ است',follow_up_at=NULL,updated_at=? WHERE id=?`).bind(now, vehicleId));
