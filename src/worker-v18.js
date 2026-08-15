@@ -1104,13 +1104,18 @@ async function handleFinance(request, env, ctx, profile) {
     const rows=transactions.map((row)=>{
       const sourceMatch=normalizeBankIdentifier(row.source_account)===normalized; const destinationMatch=normalizeBankIdentifier(row.destination_account)===normalized;
       const direction=sourceMatch&&destinationMatch?"انتقال درون همان شناسه":destinationMatch?"ورود":"خروج";
-      return {...row,direction,allocations:allocations.filter((link)=>Number(link.finance_transaction_id)===Number(row.id))};
+      const rowAllocations=allocations.filter((link)=>Number(link.finance_transaction_id)===Number(row.id));
+      const activeAllocatedRial=rowAllocations.filter((link)=>link.match_state!=="لغوشده").reduce((sum,link)=>sum+Number(link.applied_amount_rial||0),0);
+      return {...row,direction,allocations:rowAllocations,...bankReconciliationSummary(row.amount_rial,activeAllocatedRial)};
     });
     const incomingRial=rows.filter((row)=>row.direction==="ورود").reduce((sum,row)=>sum+Number(row.amount_rial||0),0);
     const outgoingRial=rows.filter((row)=>row.direction==="خروج").reduce((sum,row)=>sum+Number(row.amount_rial||0),0);
+    const allocatedRial=rows.reduce((sum,row)=>sum+Number(row.allocated_amount_rial||0),0);
+    const unallocatedRial=rows.reduce((sum,row)=>sum+Number(row.unallocated_amount_rial||0),0);
+    const overallocatedRial=rows.reduce((sum,row)=>sum+Number(row.overallocated_amount_rial||0),0);
     return Response.json({
       identifier:{requested,normalized,type:directory[0]?.identifier_type||null,value:directory[0]?.identifier_value||requested,bankName:directory[0]?.bank_name||null,resolvedOwnerName:ownerNames.length===1?ownerNames[0]:null,ownerStatus:ownerNames.length===0?"فاقد نام":ownerNames.length===1?"تطبیق یکتای دفترچه":"تعارض مالک؛ اتصال خودکار متوقف",ownerCandidates:ownerNames,evidence:directory},
-      rows,totals:{rowCount:rows.length,incomingRial,outgoingRial,netRial:incomingRial-outgoingRial,allocatedRial:allocations.reduce((sum,row)=>sum+Number(row.applied_amount_rial||0),0)},printedAt:new Date().toISOString(),
+      rows,totals:{rowCount:rows.length,incomingRial,outgoingRial,netRial:incomingRial-outgoingRial,allocatedRial,unallocatedRial,overallocatedRial},printedAt:new Date().toISOString(),
     },{headers:{"cache-control":"private, no-store"}});
   }
   if (url.pathname === "/api/finance/bootstrap" && request.method === "GET") {
