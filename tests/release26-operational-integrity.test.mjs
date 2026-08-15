@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import worker from "../src/worker-v18.js";
+import worker, { bankReconciliationSummary } from "../src/worker-v18.js";
 import { formDraftsFromVoiceText } from "../src/voice-parser-v18.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const [migration, workerSource, legacySource, formsSource, voiceSource, managerSource, financeSource, alirezaSource] = await Promise.all([
+const [migration, workerSource, legacySource, formsSource, voiceSource, managerSource, financeSource, bankPrintSource, alirezaSource] = await Promise.all([
   readFile(path.join(root, "drizzle", "0025_operational_integrity.sql"), "utf8"),
   readFile(path.join(root, "src", "worker-v18.js"), "utf8"),
   readFile(path.join(root, "src", "legacy-core.js"), "utf8"),
@@ -14,6 +14,7 @@ const [migration, workerSource, legacySource, formsSource, voiceSource, managerS
   readFile(path.join(root, "public", "voice-v18.js"), "utf8"),
   readFile(path.join(root, "public", "manager-v18.js"), "utf8"),
   readFile(path.join(root, "public", "finance-v18.js"), "utf8"),
+  readFile(path.join(root, "public", "bank-print-v20.js"), "utf8"),
   readFile(path.join(root, "public", "alireza-v18.js"), "utf8"),
 ]);
 
@@ -29,6 +30,12 @@ assert.match(workerSource, /تأیید بانکی فقط برای ردیف صو�
 assert.match(workerSource, /bank_transaction_fingerprints/);
 assert.match(workerSource, /مبلغ تخصیص از مانده تراکنش بانکی بیشتر است/);
 assert.match(workerSource, /لغو غیرحذفی تطبیق مالی/);
+assert.match(workerSource, /unallocated_amount_rial/);
+assert.match(workerSource, /link\.match_state!==["']لغوشده["']/);
+assert.match(financeSource, /مانده بانکی تخصیص‌نیافته/);
+assert.match(financeSource, /تطبیق بانکی:/);
+assert.match(bankPrintSource, /مانده تخصیص‌نیافته/);
+assert.match(bankPrintSource, /بیش‌تخصیص/);
 assert.match(legacySource, /confirmedBankTransactions/);
 assert.match(legacySource, /provisionalVehicleProfit/);
 assert.match(formsSource, /روز کاری.*تعطیل رسمی.*تعطیل مجموعه/);
@@ -41,6 +48,19 @@ for (const dossierSource of [managerSource, financeSource, alirezaSource]) {
   assert.match(dossierSource, /شماره شاسی/);
   assert.match(dossierSource, /شماره موتور/);
 }
+
+const partialBankAllocation = bankReconciliationSummary(1_005_000, 1_000_000);
+assert.deepEqual(partialBankAllocation, {
+  allocated_amount_rial: 1_000_000,
+  unallocated_amount_rial: 5_000,
+  overallocated_amount_rial: 0,
+  fully_reconciled: false,
+  reconciliation_status: "تطبیق بخشی؛ مانده نیازمند بررسی",
+});
+const exactBankAllocation = bankReconciliationSummary(1_005_000, 1_005_000);
+assert.equal(exactBankAllocation.unallocated_amount_rial, 0);
+assert.equal(exactBankAllocation.fully_reconciled, true);
+assert.equal(exactBankAllocation.reconciliation_status, "تطبیق کامل");
 
 const transcript = "امروز داریوش پیکاپ با شناسه خودرو VEH-31666 را برای تعویض روغن برد؛ قطعه فیلتر روغن تعداد دو عدد برای نصب خروج شد؛ فاکتور از فروشگاه میلاد به مبلغ پنج میلیون تومان؛ تراکنش پرداخت به شهبازی مبلغ دو میلیون تومان؛ قولنامه فروش خودرو شناسه خودرو VEH-31666 به حسین مبلغ سه میلیارد تومان؛ تحویل خودرو شناسه خودرو VEH-31666 به مشتری حسین";
 const drafts = formDraftsFromVoiceText(transcript);

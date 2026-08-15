@@ -4,6 +4,11 @@ All material changes to Parsacar Cartable are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve the authoritative gross bank movement while exposing allocated, unallocated and inconsistent amounts separately; any residual now remains review-required and blocks the “ready for Sepidar control” state until the full bank amount is accounted for.
+- Add a synthetic regression fixture for an economic payment with a small residual, without modifying any historical bank or master-review row.
+
 ### Changed
 
 - Retired the completed, version-specific v20.1 release and finalizer workflows after preserving their immutable run and artifact receipts; reusable CI, backup/DR, health and protected Production workflows remain.
