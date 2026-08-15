@@ -16,17 +16,20 @@
 2. `docs/context/START_HERE_FOR_AI.md`
 3. `docs/context/PRODUCT_CONTEXT.md`
 4. `docs/context/DECISIONS_AND_NON_NEGOTIABLES.md`
-5. فایل تخصصی مرتبط با Task جاری
-6. Issue/PR مرتبط
-7. سورس، Migration و Testهای واقعی
+5. `docs/context/ARCHITECTURE_V2.md`
+6. فایل تخصصی مرتبط با Task جاری
+7. Issue/PR مرتبط
+8. سورس، Migration و Testهای واقعی
 
 ## فایل‌ها
 
 - `PRODUCT_CONTEXT.md` — مأموریت، دامنه و مدل ذهنی محصول
+- `ARCHITECTURE_V2.md` — معماری ماژولار هدف و ترتیب مهاجرت
 - `BUSINESS_RULES.md` — قواعد عمومی کسب‌وکار و پیوستگی داده
 - `VEHICLE_IDENTITY_AND_LIFECYCLE.md` — VIN، پلاک، شناسه کارکنان و دوره‌های مالکیت
 - `PEOPLE_ROLES_AND_ACCESS.md` — افراد، سمت‌ها، Capability، واگذاری و دسترسی
 - `FINANCE_INVENTORY_YEARBOOK.md` — بانک، مالی، سپیدار، انبار، سالنامه و عملکرد
+- `PARTNERSHIP_AND_WORKFLOWS.md` — خودروی شراکتی و Workflowهای Position-based
 - `UI_UX_AND_FORMS.md` — Design System، داشبورد، فرم‌ها و واژگان UI
 - `SEARCH_REPORTING_AND_AI.md` — جست‌وجو، گزارش، فایل‌ها، AI و Voice
 - `PRODUCTIZATION_AND_OPERATIONS.md` — نصب مستقل مشتریان، GitHub/Cloudflare، Ops Console و انتشار
@@ -34,9 +37,23 @@
 - `GLOSSARY.md` — واژگان ثابت پروژه
 - `START_HERE_FOR_AI.md` — قرارداد شروع کار برای Pro/Codex/Agent جدید
 
+## منابع اولیه این Bridge
+
+این نسخه از Context Bridge از سه لایه اطلاعات ساخته شده است:
+1. تصمیم‌ها و نیازهای تثبیت‌شده پروژه و پروژه حسابداری/سالنامه پارساکار؛
+2. کتابچه‌ها، گزارش‌های Audit و تاریخچه پروژه که در اکانت اصلی نگهداری شده‌اند؛
+3. `AGENTS.md`، Issueهای معماری و وضعیت Repository.
+
+Context Bridge جای منابع Evidence را نمی‌گیرد؛ آنها را به قواعد کوتاه و قابل مصرف تبدیل می‌کند.
+
 ## اصل نگهداری
 
 این اسناد باید کوتاه، دقیق و قابل به‌روزرسانی بمانند. وضعیت‌های متغیر مثل شماره نسخه، آخرین SHA، تعداد رکورد Production یا آخرین Backup را اینجا به‌عنوان حقیقت دائمی ثبت نکن؛ روش بررسی آنها را ثبت کن.
+
+هر تصمیم کسب‌وکاری/معماری جدید که یکی از Non-negotiableها را تغییر می‌دهد باید در همان PR:
+- فایل تخصصی مرتبط را اصلاح کند؛
+- `DECISIONS_AND_NON_NEGOTIABLES.md` را در صورت نیاز اصلاح کند؛
+- Issue/PR دلیل تغییر را ذکر کند.
 
 ## اطلاعات حساس
 
