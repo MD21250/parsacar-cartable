@@ -49,7 +49,7 @@ test("0028 backfills legacy vehicles without promoting chassis to VIN", () => {
   assert.equal(plate.plate_display, "11 ایران 111 الف 11");
 });
 
-test("full VIN is unique while the same physical asset supports three ownership cycles", () => {
+test("full VIN is case-insensitively unique while the same physical asset supports three ownership cycles", () => {
   const db = databaseBefore0028();
   db.exec(sql("0028_vehicle_identity_cycles.sql"));
   vehicleInsert(db, "VEH-CYCLE-A", "پیکاپ چرخه‌ای", "11 ایران 345 الف 11");
@@ -75,7 +75,12 @@ test("full VIN is unique while the same physical asset supports three ownership 
   assert.throws(() => db.prepare(`INSERT INTO vehicle_asset_identities
     (vehicle_id,full_vin,vin_last9,identity_status,identity_source)
     VALUES (?,?,?,?,?)`)
-    .run("VEH-OTHER", "TESTVIN0000000001", "000000001", "تأییدشده", "test"), /UNIQUE/);
+    .run("VEH-OTHER", "testvin0000000001", "000000001", "تأییدشده", "test"), /UNIQUE/);
+
+  assert.throws(() => db.prepare(`INSERT INTO vehicle_ownership_cycles
+    (id,vehicle_id,cycle_number,cycle_type,opened_on,status,created_by)
+    VALUES (?,?,?,?,?,'فعال',?)`)
+    .run("CYCLE-A-4", "VEH-CYCLE-A", 4, "مالکیتی", "2026-08-01", "test"), /UNIQUE/);
 });
 
 test("one plate can move between different vehicles in non-overlapping time windows", () => {
@@ -136,12 +141,29 @@ test("staff aliases are temporal and ambiguity is surfaced instead of auto-mergi
   assert.match(conflict.vehicle_ids, /VEH-ALIAS-C/);
 });
 
+test("one physical vehicle can close multiple ownership cycles without a second vehicle row", () => {
+  const db = databaseBefore0028();
+  db.exec(sql("0028_vehicle_identity_cycles.sql"));
+  vehicleInsert(db, "VEH-REPEAT-CLOSE", "پیکاپ برگشتی", "TEMP-CLOSE");
+  for (const [n, opened, closed] of [[1, "2026-03-21", "2026-04-21"], [2, "2026-06-01", "2026-07-01"]]) {
+    db.prepare(`INSERT INTO vehicle_ownership_cycles
+      (id,vehicle_id,cycle_number,cycle_type,opened_on,closed_on,status,created_by)
+      VALUES (?,?,?,?,?,?,'بسته',?)`).run(`CYCLE-CLOSE-${n}`, "VEH-REPEAT-CLOSE", n, "مالکیتی", opened, closed, "test");
+    db.prepare(`INSERT INTO vehicle_cycle_closures_v21
+      (id,vehicle_id,ownership_cycle_id,sale_price_rial,reconciled_rial,plate_transfer_status,close_reason,snapshot_json,closed_by,closed_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`).run(`CLOSE-${n}`, "VEH-REPEAT-CLOSE", `CYCLE-CLOSE-${n}`, 4_000_000_000 + n, 4_000_000_000 + n, "انجام‌شده", "فروش", "{}", "پژمان آقمیان", `${closed}T12:00:00Z`);
+  }
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM vehicles WHERE id='VEH-REPEAT-CLOSE'").get().c, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM vehicle_cycle_closures_v21 WHERE vehicle_id='VEH-REPEAT-CLOSE'").get().c, 2);
+  assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
 test("legacy global plate uniqueness is removed only after temporal identity tables exist", () => {
   const db = databaseBefore0028();
   assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='vehicles_plate_unique'").get());
   db.exec(sql("0028_vehicle_identity_cycles.sql"));
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='vehicles_plate_unique'").get(), undefined);
-  for (const table of ["vehicle_asset_identities", "vehicle_ownership_cycles", "vehicle_plate_assignments", "vehicle_operational_aliases", "vehicle_deal_cycles", "vehicle_closure_cycles"]) {
+  for (const table of ["vehicle_asset_identities", "vehicle_ownership_cycles", "vehicle_plate_assignments", "vehicle_operational_aliases", "vehicle_deal_cycles", "vehicle_closure_cycles", "vehicle_cycle_closures_v21"]) {
     assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table), table);
   }
   assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
