@@ -73,18 +73,18 @@ test("Iranian plate parser normalizes Persian digits and both display orders", (
 });
 
 test("VIN normalization is strict enough for canonical identity", () => {
-  assert.equal(normalizeVin("test-vin-0000000001"), "TESTVIN0000000001");
-  assert.equal(validFullVin("TESTVIN0000000001"), true);
+  assert.equal(normalizeVin("jn1-cpud22-z0123456"), "JN1CPUD22Z0123456");
+  assert.equal(validFullVin("JN1CPUD22Z0123456"), true);
   assert.equal(validFullVin("TOO-SHORT"), false);
-  assert.equal(validFullVin("TESTVIO0000000001"), false);
+  assert.equal(validFullVin("JN1CPUI22Z0123456"), false);
 });
 
 test("resolver maps a recycled exact plate to the correct vehicle by event date", async () => {
   const sqlite = fullDb();
   insertVehicle(sqlite, "VEH-A");
   insertVehicle(sqlite, "VEH-B");
-  insertIdentity(sqlite, "VEH-A", "TESTVIN0000000011");
-  insertIdentity(sqlite, "VEH-B", "TESTVIN0000000012");
+  insertIdentity(sqlite, "VEH-A", "JN1CPUD22Z0123456");
+  insertIdentity(sqlite, "VEH-B", "JN1CPUD22Z0654321");
   insertCycle(sqlite, "CYCLE-A", "VEH-A", "2026-03-24");
   insertCycle(sqlite, "CYCLE-B", "VEH-B", "2026-04-25");
 
@@ -106,9 +106,9 @@ test("resolver maps a recycled exact plate to the correct vehicle by event date"
 test("resolver finds the same asset by full VIN regardless of plate history", async () => {
   const sqlite = fullDb();
   insertVehicle(sqlite, "VEH-VIN");
-  insertIdentity(sqlite, "VEH-VIN", "TESTVIN0000000021");
+  insertIdentity(sqlite, "VEH-VIN", "JNKCP01D7PT100001");
   insertCycle(sqlite, "CYCLE-VIN", "VEH-VIN", "2026-03-21");
-  const result = await resolveVehicleReference(d1Adapter(sqlite), { reference: "test-vin-0000000021", occurredOn: "2026-05-01" });
+  const result = await resolveVehicleReference(d1Adapter(sqlite), { reference: "jnk-cp01d7-pt100001", occurredOn: "2026-05-01" });
   assert.equal(result.status, "resolved");
   assert.equal(result.vehicleId, "VEH-VIN");
   assert.equal(result.matchedBy, "full_vin");
