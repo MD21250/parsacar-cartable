@@ -16,12 +16,14 @@ CREATE TABLE IF NOT EXISTS `vehicle_asset_identities` (
   `created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
   `updated_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
   FOREIGN KEY (`vehicle_id`) REFERENCES `vehicles`(`id`) ON DELETE RESTRICT,
-  FOREIGN KEY (`confirmed_by_user_id`) REFERENCES `people`(`id`) ON DELETE RESTRICT
+  FOREIGN KEY (`confirmed_by_user_id`) REFERENCES `people`(`id`) ON DELETE RESTRICT,
+  CHECK (`full_vin` IS NULL OR (length(trim(`full_vin`))=17 AND instr(trim(`full_vin`),' ')=0)),
+  CHECK (`vin_last9` IS NULL OR length(trim(`vin_last9`))=9)
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS `vehicle_asset_identities_full_vin_unique`
-ON `vehicle_asset_identities` (`full_vin`)
-WHERE `full_vin` IS NOT NULL AND length(trim(`full_vin`)) = 17;
+ON `vehicle_asset_identities` (upper(trim(`full_vin`)))
+WHERE `full_vin` IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS `vehicle_asset_identities_vin_last9_idx`
 ON `vehicle_asset_identities` (`vin_last9`);
@@ -45,11 +47,15 @@ CREATE TABLE IF NOT EXISTS `vehicle_ownership_cycles` (
   FOREIGN KEY (`vehicle_id`) REFERENCES `vehicles`(`id`) ON DELETE RESTRICT,
   FOREIGN KEY (`entry_party_id`) REFERENCES `contact_entities`(`id`) ON DELETE RESTRICT,
   FOREIGN KEY (`exit_party_id`) REFERENCES `contact_entities`(`id`) ON DELETE RESTRICT,
-  FOREIGN KEY (`created_by_user_id`) REFERENCES `people`(`id`) ON DELETE RESTRICT
+  FOREIGN KEY (`created_by_user_id`) REFERENCES `people`(`id`) ON DELETE RESTRICT,
+  CHECK (`closed_on` IS NULL OR `closed_on` >= `opened_on`)
 );
 
 CREATE INDEX IF NOT EXISTS `vehicle_ownership_cycles_vehicle_time_idx`
 ON `vehicle_ownership_cycles` (`vehicle_id`,`opened_on`,`closed_on`);
+CREATE UNIQUE INDEX IF NOT EXISTS `vehicle_ownership_cycles_one_active_idx`
+ON `vehicle_ownership_cycles` (`vehicle_id`)
+WHERE `closed_on` IS NULL AND `status`='فعال';
 
 CREATE TABLE IF NOT EXISTS `vehicle_plate_assignments` (
   `id` text PRIMARY KEY NOT NULL,
@@ -117,6 +123,7 @@ CREATE TABLE IF NOT EXISTS `vehicle_deal_cycles` (
 CREATE INDEX IF NOT EXISTS `vehicle_deal_cycles_cycle_idx`
 ON `vehicle_deal_cycles` (`ownership_cycle_id`,`deal_id`);
 
+-- Compatibility bridge for the old one-closure-per-vehicle table.
 CREATE TABLE IF NOT EXISTS `vehicle_closure_cycles` (
   `closure_id` text PRIMARY KEY NOT NULL,
   `ownership_cycle_id` text NOT NULL UNIQUE,
@@ -124,6 +131,37 @@ CREATE TABLE IF NOT EXISTS `vehicle_closure_cycles` (
   FOREIGN KEY (`closure_id`) REFERENCES `vehicle_closures`(`id`) ON DELETE RESTRICT,
   FOREIGN KEY (`ownership_cycle_id`) REFERENCES `vehicle_ownership_cycles`(`id`) ON DELETE RESTRICT
 );
+
+-- Canonical v21 closure: terminal state belongs to an ownership cycle, not to the physical asset.
+CREATE TABLE IF NOT EXISTS `vehicle_cycle_closures_v21` (
+  `id` text PRIMARY KEY NOT NULL,
+  `vehicle_id` text NOT NULL,
+  `ownership_cycle_id` text NOT NULL UNIQUE,
+  `sale_deal_id` text UNIQUE,
+  `sales_operation_id` integer,
+  `handover_movement_id` integer,
+  `sale_price_rial` integer DEFAULT 0 NOT NULL,
+  `reconciled_rial` integer DEFAULT 0 NOT NULL,
+  `plate_transfer_status` text NOT NULL,
+  `legal_obligation_open_count` integer DEFAULT 0 NOT NULL,
+  `deal_obligation_open_count` integer DEFAULT 0 NOT NULL,
+  `close_reason` text DEFAULT 'فروش' NOT NULL,
+  `closure_note` text,
+  `snapshot_json` text NOT NULL,
+  `closed_by_user_id` text,
+  `closed_by` text NOT NULL,
+  `closed_at` text NOT NULL,
+  `created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  FOREIGN KEY (`vehicle_id`) REFERENCES `vehicles`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`ownership_cycle_id`) REFERENCES `vehicle_ownership_cycles`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`sale_deal_id`) REFERENCES `vehicle_deals`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`sales_operation_id`) REFERENCES `sales_operations`(`id`) ON DELETE SET NULL,
+  FOREIGN KEY (`handover_movement_id`) REFERENCES `vehicle_movements`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`closed_by_user_id`) REFERENCES `people`(`id`) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS `vehicle_cycle_closures_v21_vehicle_idx`
+ON `vehicle_cycle_closures_v21` (`vehicle_id`,`closed_at`);
 
 -- Existing vehicles receive a legacy identity shell. Chassis is evidence only and is NOT promoted to VIN.
 INSERT OR IGNORE INTO `vehicle_asset_identities`
@@ -178,6 +216,12 @@ SELECT c.id,'LEGACY-CYCLE-' || c.vehicle_id
 FROM vehicle_closures c
 JOIN vehicle_ownership_cycles oc ON oc.id='LEGACY-CYCLE-' || c.vehicle_id;
 
+INSERT OR IGNORE INTO `vehicle_cycle_closures_v21`
+  (`id`,`vehicle_id`,`ownership_cycle_id`,`sale_deal_id`,`sales_operation_id`,`handover_movement_id`,`sale_price_rial`,`reconciled_rial`,`plate_transfer_status`,`legal_obligation_open_count`,`deal_obligation_open_count`,`close_reason`,`closure_note`,`snapshot_json`,`closed_by_user_id`,`closed_by`,`closed_at`,`created_at`)
+SELECT 'V21-' || c.id,c.vehicle_id,'LEGACY-CYCLE-' || c.vehicle_id,c.sale_deal_id,c.sales_operation_id,c.handover_movement_id,c.sale_price_rial,c.reconciled_rial,c.plate_transfer_status,c.legal_obligation_open_count,c.deal_obligation_open_count,'فروش',c.closure_note,c.snapshot_json,c.closed_by_user_id,c.closed_by,c.closed_at,c.created_at
+FROM vehicle_closures c
+JOIN vehicle_ownership_cycles oc ON oc.id='LEGACY-CYCLE-' || c.vehicle_id;
+
 -- Conflicts are surfaced explicitly instead of guessed/merged.
 CREATE VIEW IF NOT EXISTS `vehicle_active_plate_conflicts_v21` AS
 SELECT normalized_plate,COUNT(*) AS active_assignment_count,GROUP_CONCAT(vehicle_id) AS vehicle_ids
@@ -192,6 +236,13 @@ FROM vehicle_operational_aliases
 WHERE valid_to IS NULL AND status='فعال'
 GROUP BY alias
 HAVING COUNT(DISTINCT vehicle_id)>1;
+
+CREATE VIEW IF NOT EXISTS `vehicle_active_cycle_conflicts_v21` AS
+SELECT vehicle_id,COUNT(*) AS active_cycle_count,GROUP_CONCAT(id) AS cycle_ids
+FROM vehicle_ownership_cycles
+WHERE closed_on IS NULL AND status='فعال'
+GROUP BY vehicle_id
+HAVING COUNT(*)>1;
 
 CREATE VIEW IF NOT EXISTS `vehicle_identity_timeline_v21` AS
 SELECT
