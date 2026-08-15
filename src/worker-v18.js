@@ -103,6 +103,32 @@ function numberOrNull(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+export function bankReconciliationSummary(amountRial, appliedAmountRial) {
+  const normalizeRial = (value) => {
+    const number = Number(value);
+    return Number.isSafeInteger(number) && number > 0 ? number : 0;
+  };
+  const grossAmountRial = normalizeRial(amountRial);
+  const allocatedAmountRial = normalizeRial(appliedAmountRial);
+  const unallocatedAmountRial = Math.max(grossAmountRial - allocatedAmountRial, 0);
+  const overallocatedAmountRial = Math.max(allocatedAmountRial - grossAmountRial, 0);
+  const fullyReconciled = grossAmountRial > 0 && allocatedAmountRial === grossAmountRial;
+  const reconciliationStatus = overallocatedAmountRial > 0
+    ? "ناسازگاری تخصیص؛ نیازمند بررسی"
+    : fullyReconciled
+      ? "تطبیق کامل"
+      : allocatedAmountRial > 0
+        ? "تطبیق بخشی؛ مانده نیازمند بررسی"
+        : "تخصیص‌نیافته";
+  return {
+    allocated_amount_rial: allocatedAmountRial,
+    unallocated_amount_rial: unallocatedAmountRial,
+    overallocated_amount_rial: overallocatedAmountRial,
+    fully_reconciled: fullyReconciled,
+    reconciliation_status: reconciliationStatus,
+  };
+}
+
 function profileFor(userId) {
   if (!userId) return null;
   return {
@@ -1092,7 +1118,7 @@ async function handleFinance(request, env, ctx, profile) {
     const inquiryScope = profile.isManager
       ? env.DB.prepare("SELECT i.*,p.full_name AS asker_name,v.name AS vehicle_name,v.plate FROM finance_inquiries i LEFT JOIN people p ON p.id=i.asked_by LEFT JOIN vehicles v ON v.id=i.vehicle_id ORDER BY CASE WHEN i.status='پیش‌نویس' THEN 1 WHEN i.status='مختومه' THEN 2 ELSE 0 END,i.updated_at DESC LIMIT 500").all()
       : env.DB.prepare("SELECT DISTINCT i.*,p.full_name AS asker_name,v.name AS vehicle_name,v.plate FROM finance_inquiries i LEFT JOIN people p ON p.id=i.asked_by LEFT JOIN vehicles v ON v.id=i.vehicle_id LEFT JOIN finance_inquiry_recipients r ON r.inquiry_id=i.id WHERE i.asked_by=? OR r.user_id=? ORDER BY CASE WHEN i.status='پیش‌نویس' THEN 1 WHEN i.status='مختومه' THEN 2 ELSE 0 END,i.updated_at DESC LIMIT 500").bind(profile.id, profile.id).all();
-    const [transactions, vehicles, contacts, attachments, questions, recorders, inquiries, inquiryRecipients, inquiryMessages, inquiryAttachments, supplierInvoices, vehicleDeals, reconciliations, masterSuppliers, bankDirectory] = await Promise.all([
+    const [transactions, vehicles, contacts, attachments, questions, recorders, inquiries, inquiryRecipients, inquiryMessages, inquiryAttachments, supplierInvoices, vehicleDeals, reconciliations, reconciliationTotals, masterSuppliers, bankDirectory] = await Promise.all([
       env.DB.prepare("SELECT f.*,v.name AS vehicle_name,v.plate,d.economic_purpose,d.service_category,d.settlement_period,d.payment_method,d.document_status,d.supplier_message_ref,d.sepidar_account_code,d.sepidar_party_code,d.raw_description FROM finance_transactions f LEFT JOIN vehicles v ON v.id=f.vehicle_id LEFT JOIN finance_transaction_details d ON d.transaction_id=f.id ORDER BY f.occurred_at DESC,f.id DESC LIMIT 1000").all(),
       env.DB.prepare("SELECT id,name,plate,model_year,color,lifecycle_stage,status,current_location,current_responsible,open_action,follow_up_at,insurance_expires_at,sold,updated_at FROM vehicles ORDER BY sold ASC,updated_at DESC").all(),
       env.DB.prepare("SELECT id,display_name,entity_group,mobile FROM contact_entities WHERE active=1 ORDER BY display_name LIMIT 800").all(),
@@ -1106,6 +1132,7 @@ async function handleFinance(request, env, ctx, profile) {
       env.DB.prepare("SELECT i.id,i.supplier_name,i.invoice_number,i.invoice_date,i.total_amount_rial,i.settlement_status,i.vehicle_id,v.name AS vehicle_name FROM supplier_invoices i LEFT JOIN vehicles v ON v.id=i.vehicle_id ORDER BY i.invoice_date DESC,i.created_at DESC LIMIT 1000").all(),
       env.DB.prepare("SELECT d.id,d.vehicle_id,d.deal_kind,d.counterparty,d.total_price_rial,d.deal_date,v.name AS vehicle_name,v.plate FROM vehicle_deals d JOIN vehicles v ON v.id=d.vehicle_id WHERE d.deal_kind IN ('خرید خودرو','فروش خودرو') ORDER BY d.deal_date DESC,d.created_at DESC LIMIT 1000").all(),
       env.DB.prepare("SELECT l.*,t.transaction_type,t.amount_rial AS transaction_amount_rial,t.occurred_at,t.tracking_ref FROM financial_reconciliation_links l JOIN finance_transactions t ON t.id=l.finance_transaction_id ORDER BY l.created_at DESC LIMIT 2000").all(),
+      env.DB.prepare("SELECT finance_transaction_id,COALESCE(SUM(applied_amount_rial),0) AS allocated_amount_rial FROM financial_reconciliation_links WHERE match_state<>'لغوشده' GROUP BY finance_transaction_id").all(),
       env.DB.prepare("SELECT * FROM supplier_directory_v20 ORDER BY display_name LIMIT 2000").all(),
       env.DB.prepare(`SELECT normalized_identifier,MIN(identifier_value) AS identifier_value,MIN(identifier_type) AS identifier_type,MIN(bank_name) AS bank_name,
         CASE WHEN COUNT(DISTINCT COALESCE(owner_name,''))=1 THEN MIN(owner_name) ELSE NULL END AS resolved_owner_name,
@@ -1114,10 +1141,15 @@ async function handleFinance(request, env, ctx, profile) {
         WHERE batch_id=(SELECT id FROM master_import_batches WHERE status='واردشده و آماده بازبینی' ORDER BY completed_at DESC LIMIT 1)
         GROUP BY normalized_identifier ORDER BY bank_name,identifier_value LIMIT 3000`).all(),
     ]);
+    const allocationTotals = new Map(reconciliationTotals.results.map((row) => [Number(row.finance_transaction_id), Number(row.allocated_amount_rial || 0)]));
+    const financeTransactions = transactions.results.map((row) => ({
+      ...row,
+      ...bankReconciliationSummary(row.amount_rial, allocationTotals.get(Number(row.id)) || 0),
+    }));
     const visibleInquiryIds = new Set(inquiries.results.map((row) => String(row.id)));
     return Response.json({
       profile: { id: profile.id, fullName: profile.fullName, role: profile.id === "zahra" ? "کنترل و گزارش مالی" : "مدیریت" },
-      transactions: transactions.results,
+      transactions: financeTransactions,
       vehicles: vehicles.results,
       contacts: contacts.results,
       attachments: attachments.results,
@@ -1177,15 +1209,16 @@ async function handleFinance(request, env, ctx, profile) {
     if (Number(sourceApplied?.total || 0) + appliedAmountRial > sourceAmountRial) return jsonError("مبلغ تخصیص از مانده فاکتور یا معامله بیشتر است", 409);
     const id = existingPair?.id ? String(existingPair.id) : crypto.randomUUID();
     const nextSourceTotal = Number(sourceApplied?.total || 0) + appliedAmountRial;
+    const transactionReconciliation = bankReconciliationSummary(transaction.amount_rial, Number(transactionApplied?.total || 0) + appliedAmountRial);
     const statements = [
       existingPair
         ? env.DB.prepare("UPDATE financial_reconciliation_links SET applied_amount_rial=?,match_state='تأییدشده',reason=?,created_by=?,confirmed_by=?,created_at=CURRENT_TIMESTAMP WHERE id=? AND match_state='لغوشده'").bind(appliedAmountRial, reason || null, profile.fullName, profile.fullName, id)
         : env.DB.prepare("INSERT INTO financial_reconciliation_links (id,finance_transaction_id,source_entity_type,source_entity_id,applied_amount_rial,match_state,reason,created_by,confirmed_by) VALUES (?,?,?,?,?,'تأییدشده',?,?,?)").bind(id, transactionId, sourceEntityType, sourceEntityId, appliedAmountRial, reason || null, profile.fullName, profile.fullName),
-      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "تخصیص تراکنش بانکی به منبع مالی", "financial_reconciliation", id, JSON.stringify({ transactionId, sourceEntityType, sourceEntityId, appliedAmountRial, sourceAmountRial, reason:reason || null })),
+      env.DB.prepare("INSERT INTO audit_logs (actor,action,entity_type,entity_id,after_json) VALUES (?,?,?,?,?)").bind(profile.fullName, "تخصیص تراکنش بانکی به منبع مالی", "financial_reconciliation", id, JSON.stringify({ transactionId, sourceEntityType, sourceEntityId, appliedAmountRial, sourceAmountRial, transactionReconciliation, reason:reason || null })),
     ];
     if (sourceEntityType === "supplier_invoice") statements.push(env.DB.prepare("INSERT INTO supplier_invoice_controls (invoice_id,bank_reconciliation_status,allocation_status,confirmed_transaction_id,confirmed_by,confirmed_at) VALUES (?,?,'نیازمند کنترل تخصیص',?,?,CURRENT_TIMESTAMP) ON CONFLICT(invoice_id) DO UPDATE SET bank_reconciliation_status=excluded.bank_reconciliation_status,confirmed_transaction_id=excluded.confirmed_transaction_id,confirmed_by=excluded.confirmed_by,confirmed_at=CURRENT_TIMESTAMP").bind(sourceEntityId, nextSourceTotal === sourceAmountRial ? "تطبیق کامل" : "تطبیق بخشی", transactionId, profile.fullName));
     await env.DB.batch(statements);
-    return Response.json({ reconciliation:{ id, transactionId, sourceEntityType, sourceEntityId, appliedAmountRial, matchState:"تأییدشده" } }, { status:201 });
+    return Response.json({ reconciliation:{ id, transactionId, sourceEntityType, sourceEntityId, appliedAmountRial, matchState:"تأییدشده" }, transactionReconciliation }, { status:201 });
   }
 
   const reconciliationMatch = url.pathname.match(/^\/api\/finance\/reconciliations\/([^/]+)$/);
