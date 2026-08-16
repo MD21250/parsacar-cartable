@@ -18,7 +18,7 @@
 14. خروج کارمند تاریخچه را تغییر نمی‌دهد؛ فقط مسئولیت باز/آینده Reassign می‌شود.
 15. هر مشتری آینده Deployment مستقل با D1/R2/Domain/Secrets جدا دارد؛ Shared tenant DB هدف نیست.
 16. یک Codebase مشترک باید با Configuration برای مشتری دیگر قابل Provision باشد.
-17. Bank evidence مرجع وقوع واقعی پول است؛ Contract/Voice/Form/Note به‌تنهایی پرداخت قطعی نیست.
+17. Bank evidence مرجع وقوع واقعی پول است؛ Contract/Voice/Form/Note/SMS به‌تنهایی پرداخت قطعی نیست.
 18. Internal transfer درآمد/هزینه نیست.
 19. AI/Voice Proposal است تا Human مجاز تأیید کند.
 20. Creator، Performer، Payer، Approver، Assignee و Counterparty یکی فرض نمی‌شوند.
@@ -37,3 +37,22 @@
 33. Retry/Double submit نباید Duplicate effect بسازد.
 34. Current-state claims مثل version/SHA/production schema باید قبل از استفاده Verify شوند.
 35. 144-day Production simulation تا کامل‌شدن Foundationهای P0، Ops diagnostics و Backup gate متوقف است.
+36. توسعه فعلی **Web-first** است؛ Android/native feature نباید تحویل Web را عقب بیندازد.
+37. Web فقط Client است؛ Business Logic اصلی باید در Server-side canonical Domain/Application services باشد.
+38. Android آینده، Importها و Integrationها باید همان API/Core را مصرف کنند؛ Backend مستقل برای Client جدید ساخته نمی‌شود.
+39. Critical APIs باید Versioning، machine-readable errors و Contract/Regression tests داشته باشند.
+40. Authorization نباید به Browser cookie mechanics به‌عنوان Business rule وابسته شود؛ معماری باید Device session آینده را بدون بازنویسی RBAC بپذیرد.
+41. Notification intent از Delivery channel جداست؛ Web Push، Android Push یا Channel آینده Adapter هستند.
+42. Attachment/File/Photo/Voice باید از Canonical attachment service و R2 مشترک استفاده کند؛ Client آینده Storage مستقل ندارد.
+43. Writeهای مهم باید از الان Retry-safe/Idempotent باشند تا Offline/شبکه ناپایدار آینده Duplicate effect نسازد.
+44. Side effectهای قابل تأخیر باید Outbox/Job boundary داشته باشند؛ Queue implementation می‌تواند بعداً اضافه شود.
+45. ورودی خارجی (Import/SMS/AI/API) باید Source metadata و dedupe/review semantics داشته باشد و Provider-specific payload نباید Core domain را کنترل کند.
+46. SMS بانکی آینده فقط Transaction Candidate است؛ Statement/Bank Fact همچنان مرجع Reconciliation قطعی است.
+47. OTP، رمز پویا و Authentication SMS هیچ‌گاه Bank Transaction محسوب نمی‌شوند و نباید به Domain مالی ingest شوند.
+48. Timezone، Jalali display، event/created/bank/accounting dates، Rial/Toman و Persian normalization باید Shared platform concern باشند.
+49. Money با floating point ذخیره/محاسبه نمی‌شود.
+50. Featureهای مشتری و آینده از Configuration/Feature flags می‌آیند، نه Fork دائمی Core.
+51. Master data غیرفعال می‌شود، حذف تاریخچه/شکستن Historical FK مجاز نیست.
+52. Web controlled daily-use release می‌تواند قبل از تکمیل Android/Search/Reporting پیشرفته انجام شود، اگر Flowهای فعال تمام Gateهای Identity/RBAC/Integrity/Audit/UX/Backup را پاس کنند.
+53. Feature ناقص یا ناامن باید Disable/Unavailable باشد؛ وجود صفحه نیمه‌کاره نباید به‌عنوان قابلیت آماده نمایش داده شود.
+54. Android native UI، SMS collector، FCM، full offline sync، public API product و plugin marketplace فعلاً Deferred هستند؛ فقط Seam معماری آنها اکنون حفظ می‌شود.

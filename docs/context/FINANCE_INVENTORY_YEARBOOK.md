@@ -4,7 +4,7 @@
 
 اصل قطعی پروژه:
 
-> **وقوع واقعی پول از شواهد بانکی/مالی معتبر می‌آید؛ قرارداد، یادداشت، Voice یا فرم به‌تنهایی پرداخت/دریافت قطعی نمی‌سازد.**
+> **وقوع واقعی پول از شواهد بانکی/مالی معتبر می‌آید؛ قرارداد، یادداشت، Voice، فرم یا SMS به‌تنهایی پرداخت/دریافت قطعی نمی‌سازد.**
 
 ### بانک
 
@@ -17,6 +17,33 @@
 - Third-party payer باید Party/authorization/link صریح داشته باشد؛ متن توضیح کافی نیست.
 - مبلغ/بانک/تاریخ/طرف حساب ناسازگار باید Reconciliation failure بسازد.
 
+### Transaction candidate / source fact
+
+معماری مالی باید بین «اطلاع سریع/ادعا» و «Bank Fact تأییدشده» فرق بگذارد.
+
+Sourceهای محتمل:
+- `bank_statement`
+- `manual`
+- import CSV/XLSX
+- future `android_sms`
+- future external banking API
+
+Source غیرقطعی ابتدا Candidate می‌سازد و می‌تواند همان لحظه به Party، Vehicle Cycle، Expense purpose یا Note پیشنهادی وصل شود، ولی قطعیت مالی فقط طبق Reconciliation policy ایجاد می‌شود.
+
+Candidate/source record باید در صورت ارتباط این اطلاعات را داشته باشد:
+- source type
+- source/external reference
+- received_at
+- event/statement time if known
+- raw/source hash or dedupe key
+- parser/import version where relevant
+- review/reconciliation state
+- canonical account candidate
+
+Future Android SMS نباید Ruleهای مالی را در Mobile client پیاده کند؛ فقط Candidate استاندارد به API بفرستد.
+
+OTP، رمز پویا، Login code و Authentication SMS تراکنش مالی نیستند و نباید به Bank transaction pipeline وارد شوند.
+
 ### چک، قسط و تعهد
 
 مدل هدف باید چند چک، وصول، برگشت، ارائه مجدد، جایگزینی، ضامن، پرداخت ثالث و Settlement جزئی را به‌صورت First-class پشتیبانی کند؛ Free-text payment plan کافی نیست.
@@ -24,6 +51,15 @@
 ### سپیدار
 
 خروجی سپیدار فقط از داده تأییدشده و Mapping کنترل‌شده ساخته شود. Export باید traceable، قابل Re-run و در صورت طراحی idempotent باشد. هیچ قرارداد یا Claim بدون Evidence مالی نباید سند قطعی بانکی/حسابداری تلقی شود.
+
+Sepidar یک Integration adapter است؛ فیلدهای خاص Sepidar نباید بی‌دلیل Canonical finance model را تعریف کنند.
+
+## Money correctness
+
+- مبلغ با floating point نگهداری/محاسبه نشود.
+- واحد Rial/Toman باید در Contractها و Import/Exportها صریح باشد.
+- تبدیل واحد در utility مشترک و تست‌شده انجام شود.
+- Display format نباید جای canonical numeric amount را بگیرد.
 
 ## Inventory / Parts
 
@@ -79,6 +115,8 @@ Invoice، Advance، Partial payment، Credit، Return، Discount، Warranty/Rewo
 ### تاریخ
 
 گزارش تاریخی اگر دیرتر وارد شد باید در گزارش روز و عملکرد بر اساس `event_date` دیده شود، نه صرفاً `created_at`.
+
+Date/time utility مشترک باید Business timezone، Jalali display و تفاوت event/created/bank/accounting dates را برای Web و Client آینده یکسان نگه دارد.
 
 ### تعطیلی و ساعات
 
