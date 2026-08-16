@@ -16,17 +16,29 @@
 
 پارساکار یک Tenant row کنار مشتری دیگر در یک دیتابیس مشترک نیست.
 
+## Product delivery model
+
+فعلاً **Web-first** هستیم. Web responsive باید زودتر به استفاده روزانه واقعی برسد. Android و Clientهای Native بعداً به همان Core وصل می‌شوند و نباید Business Logic مستقل بسازند.
+
+این تصمیم دو هدف را همزمان حفظ می‌کند:
+1. زمان تحویل Web طولانی نشود؛
+2. اضافه‌شدن Android، SMS collector یا Integration آینده نیازمند بازنویسی Backend نباشد.
+
+جزئیات قرارداد در `FUTURE_CLIENTS_AND_INTEGRATIONS.md` و #89 است.
+
 ## Shared core vs customer configuration
 
 ### Shared/reusable
 - source code
 - migrations/schema versioning
-- domain APIs/UI components
+- canonical domain/application APIs
+- UI component/design system
 - search/reporting engine
 - Role/Capability framework
 - workflow engine
+- notification/attachment/integration abstractions
 - Developer/Ops Console code
-- tests, CI/CD templates
+- tests, API contract tests and CI/CD templates
 - provisioning tooling
 
 ### Per installation
@@ -35,10 +47,12 @@
 - bank accounts
 - warehouses/locations
 - contractors/master data
-- fiscal/numbering/calendar preferences
+- fiscal/numbering/calendar/timezone preferences
 - workflow/approval settings
 - enabled modules/features
-- notification preferences
+- notification channels
+- integration configuration
+- future Android/SMS feature enablement
 - domain, D1, R2, secrets
 
 Customer-specific behavior should use Configuration/Feature flag/Extension point، نه Fork دائمی Core.
@@ -54,8 +68,23 @@ Customer-specific behavior should use Configuration/Feature flag/Extension point
 6. configure domain
 7. load organization/install config
 8. create initial admin/roles/positions/master settings
-9. run health/integrity checks
-10. record app/schema/config/deployment receipt
+9. configure enabled modules/integration adapters
+10. run health/integrity checks
+11. record app/schema/config/deployment receipt
+
+## Integration/product extension rule
+
+Provider جدید نباید Domain model را Provider-specific کند.
+
+نمونه‌ها:
+- Sepidar
+- bank statement importer
+- future official bank API
+- future Android SMS collector
+- CSV/XLSX imports/exports
+- future webhook/export destination
+
+هرکدام Adapter/Mapping خودش را دارد و با Canonical IDs/Events کار می‌کند.
 
 ## GitHub / release safety
 
@@ -65,6 +94,7 @@ Customer-specific behavior should use Configuration/Feature flag/Extension point
 - `npm test` قبل Review/Merge.
 - Material change باید Changelog/PR impact داشته باشد.
 - Generated/runtime/backup/real-data artifacts وارد Repo نشوند.
+- تغییر API critical باید Contract/regression test داشته باشد.
 
 ## D1 / Production safety
 
@@ -83,23 +113,53 @@ Customer-specific behavior should use Configuration/Feature flag/Extension point
 - schema/migration state
 - D1 connectivity + FK/integrity summaries
 - vehicle identity/cycle gaps
-- finance allocation mismatch
+- finance allocation/reconciliation mismatch
 - inventory provenance mismatch
 - partnership validation gap
 - R2 referenced/missing/orphan summary
 - search index/read-model drift
-- notification/job backlog
+- notification/job/outbox backlog
+- ingestion/parser/integration failures
+- API error/latency summaries
+- idempotency/retry anomalies
+- device/session summary in future, without secrets
 - last verified backup receipt and age
 - simulation/test-run leftovers
 
 Developer Console نباید arbitrary Production SQL textbox یا نمایش Secret ایجاد کند.
 
+## Data lifecycle
+
+معماری باید امکان رشد چندساله داده را بدون Hard delete تاریخچه بدهد:
+- master data غیرفعال شود ولی Historical FK نشکند؛
+- Audit/financial/vehicle history حفظ شود؛
+- Attachment retention قابل Config باشد؛
+- Archive/export strategy برای داده‌های قدیمی وجود داشته باشد؛
+- تغییر Label/نام موجودیت تاریخچه را خراب نکند.
+
 ## Development environments
 
-- Chat/Work برای Requirement، architecture، audit و تصمیم محصول مناسب است.
-- Codex/Desktop/local repo برای refactor سنگین، terminal، tests، Git و Cloudflare/Wrangler مناسب‌تر است.
+- Plus Chat/Work برای Requirement، architecture، audit، UX و تصمیم محصول مناسب است.
+- Pro Codex/Desktop/local repo برای refactor سنگین، terminal، tests، Git و Cloudflare/Wrangler مناسب‌تر است.
 - Environment جدید نباید با حافظه شخصی Agent کار کند؛ ابتدا `AGENTS.md` + `docs/context/` + Issues/PRs را بخواند.
+
+## Web operational delivery
+
+نباید منتظر Android، Search/Reporting کامل یا تمام Featureهای تجاری آینده بمانیم تا Web قابل استفاده شود. یک Web release کنترل‌شده زمانی مجاز است که Flowهای فعال از نظر Canonical identity، RBAC، Audit، Integrity، UX، Backup و Smoke test امن باشند. Feature ناقص باید صریحاً Disable/Unavailable باشد.
 
 ## Simulation gate
 
 شبیه‌سازی 144 روز / 70 خودرو فقط بعد از Foundationهای P0، cross-domain validators، Test namespace/cleanup، read-only Ops diagnostics و Backup تازه اجرا شود. Seed قبل از این Gate ممنوع است.
+
+## Deferred future features
+
+فعلاً ساخته نمی‌شوند:
+- native Android UI
+- Android SMS collector
+- native push/FCM
+- full offline sync
+- public API product
+- arbitrary plugin marketplace
+- shared multi-tenant SaaS database
+
+فقط معماری لازم برای افزودن امن آنها حفظ می‌شود.
