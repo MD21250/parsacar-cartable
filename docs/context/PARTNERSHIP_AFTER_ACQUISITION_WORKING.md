@@ -269,3 +269,141 @@ Iranian Civil Code partnership provisions generally recognize shared rights in a
 - Partner current accounts / reimbursements / settlement: FOUNDATION NOW or before Finance Web Operational Gate
 - Full partner-facing portal: LATER FEATURE
 - Advanced automated valuation: LATER / AI-assisted, never automatic financial truth
+
+## 15. Early partner exit / liquidity request before vehicle sale
+
+A partner may need liquidity before the vehicle is sold. Parsacar must therefore treat **partner exit as another dated economic event**, not assume every partnership survives until vehicle sale.
+
+Core rule:
+
+> A partner asking for their money back does not automatically mean their original contribution is returned at face value, and does not by itself end the partnership. The exit method, valuation, buyer of the exiting share, settlement amount, and effective exit date must be explicit.
+
+### 15.1 Supported exit paths
+
+The system should support at least:
+
+1. **Full buyout by an existing partner** — e.g. manager repurchases all of Fereydoun's 40%.
+2. **Partial buyout** — e.g. Fereydoun sells 20% and retains 20%.
+3. **Transfer to a new third-party partner** — another person buys Fereydoun's share.
+4. **Project/partnership-funded redemption** — only if explicitly agreed and financially feasible; record the source of liquidity and its effect separately.
+5. **Temporary financing instead of exit** — partner remains owner but receives a loan/advance against expected future settlement if separately agreed. This must not masquerade as an equity exit.
+
+### 15.2 Default exit valuation rule
+
+Recommended default when a partner exits before vehicle sale:
+
+> Value the partner's share using an explicit **Exit Valuation Snapshot at the exit date**, not automatically the original amount invested.
+
+The Exit Valuation Snapshot must record:
+- effective date/time
+- valuation amount
+- basis: `as-is vehicle value` or another explicitly stated basis
+- valuation source/method
+- approvals/evidence
+- known accrued liabilities/open commitments included or excluded
+- any negotiated liquidity discount/premium
+
+### 15.3 Net equity basis
+
+Default economic calculation should use the partner's share of **net partnership equity at exit**, then reconcile partner current-account balances.
+
+Conceptually:
+
+`Net Partnership Equity = agreed current vehicle/project value + partnership cash/assets attributable to the cycle - accrued/open partnership liabilities included in the valuation basis`
+
+Then:
+
+`Gross Exit Share Value = partner ownership % × Net Partnership Equity`
+
+Then adjust for partner-specific balances:
+
+`Final Exit Settlement = Gross Exit Share Value + amounts partnership owes partner - amounts partner owes partnership ± explicit agreed adjustments`
+
+Do not double-count costs: if the agreed vehicle valuation already reflects an `as-is` condition, future optional repair costs are not automatically subtracted again; already-incurred unpaid service/part obligations are liabilities and should be treated consistently. The valuation basis must be visible.
+
+### 15.4 Example using the prior 40% partner
+
+Assume Fereydoun owns 40% and later asks to leave before sale.
+
+If current agreed net vehicle/project value at exit is 2,600m:
+- gross value of Fereydoun's 40% = 1,040m
+
+If manager had paid all 90m of post-entry expenses and Fereydoun still owes his 36m cost share:
+- gross share value = 1,040m
+- partner payable to project/manager = 36m
+- simplified net exit settlement = 1,004m
+
+If Fereydoun had already funded his 36m share, simplified settlement would remain 1,040m.
+
+If market value had fallen so net equity were only 2,300m:
+- 40% gross share value = 920m
+- partner bears the decline unless the original partnership agreement explicitly guarantees principal/buyback value.
+
+Therefore the system must **not** assume `Fereydoun paid 1,000m, therefore Fereydoun is always owed exactly 1,000m`.
+
+### 15.5 Exit request is not the same as exit completion
+
+Use an explicit lifecycle such as:
+
+- Exit Requested
+- Valuation Pending
+- Offer Proposed
+- Offer Accepted / Rejected
+- Funding Pending
+- Settlement Pending
+- Settled
+- Share Transfer Effective
+- Closed / Cancelled
+
+Until the agreed exit becomes effective, the partner normally remains economically exposed to the partnership under the existing agreement. Parsacar must not silently stop allocating costs/profit merely because somebody asked for liquidity.
+
+If the parties agree that economic exposure stops on a date before cash settlement, record:
+- effective transfer/cut-off date
+- resulting payable to exiting partner
+- settlement due date
+- financing/interest/late terms if any
+
+This separates **economic exit date** from **cash settlement date**.
+
+### 15.6 Exit policy should be captured when partnership starts
+
+To prevent disputes later, Partnership Entry should ideally capture an **Exit Policy** with configurable terms such as:
+- may partner request early exit? yes/no/conditional
+- notice period
+- existing partners' right of first refusal
+- valuation method at exit
+- who approves valuation
+- whether a liquidity discount/premium is allowed
+- whether original capital is guaranteed or explicitly not guaranteed
+- treatment of unpaid/open costs
+- treatment of already-earned but unrealized appreciation/depreciation
+- settlement deadline
+- whether a third-party transferee needs approval
+
+These terms are business/contract data, not hard-coded assumptions.
+
+### 15.7 Accounting and reporting effects of a buyout
+
+If manager personally buys Fereydoun's share:
+- this is a **share transfer / partner settlement**, not a vehicle operating expense
+- vehicle historical cost is not rewritten
+- partnership timeline changes from 60/40 to 100/0 at the effective date
+- future profits/losses/cost shares follow the new ownership schedule
+- payment bank facts reconcile to the share-transfer settlement
+
+If a new third party buys Fereydoun's share:
+- manager may remain 60%
+- Fereydoun becomes 0%
+- new partner becomes 40%
+- the original vehicle/cycle continues without restarting the cycle
+
+The system must preserve all prior partner economics and never rewrite history.
+
+### 15.8 Architecture classification
+
+- Early exit / partial exit / share transfer timeline: FOUNDATION NOW
+- Exit valuation snapshot: FOUNDATION NOW
+- Partner current-account settlement: FOUNDATION NOW
+- Exit request workflow and approval states: BEFORE PARTNERSHIP WEB WORKFLOW IS OPERATIONAL
+- Right-of-first-refusal / detailed contractual exit-policy UI: LATER FEATURE but data model should allow it now
+- Partner-facing self-service exit request: LATER FEATURE
