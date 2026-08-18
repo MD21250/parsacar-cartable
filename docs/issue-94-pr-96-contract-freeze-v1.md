@@ -1,4 +1,4 @@
-# Issue #96 — Party / Event / Money / Time Contract Freeze V1
+# Issue #94 / PR #96 — Party / Event / Money / Time Contract Freeze V1
 
 Date: 2026-08-18
 Status: Integrator decision; schema-free V1 contract
@@ -29,9 +29,9 @@ Inventory V2, Partnership, Payroll, Tax/VAT and Reporting implementation remain 
 
 ### 2. Actor roles are independent and explicit
 
-V1 roles are `creator`, `performer`, `payer`, `recipient`, `approver`, `reviewer`,
+V1 roles are `recorder`, `performer`, `payer`, `recipient`, `approver`, `reviewer`,
 `assignee`, `custodian`, and `counterparty`. Each assignment names its role and Party.
-One role does not default to another: creator is not implicitly performer or payer.
+One role does not default to another: recorder is not implicitly performer or payer.
 Multiple roles may point to the same Party only through separate explicit assignments.
 
 ### 3. Canonical Money is integer Rial
@@ -85,8 +85,11 @@ remain stable for Web and future clients.
 ## Compatibility and implementation gate
 
 Legacy strings such as `counterparty`, `supplier_name`, `performed_by` and `created_by`
-are compatibility evidence only. An adapter may preserve them alongside canonical IDs;
-it must not silently create or merge a Party. Ambiguous legacy values go to review.
+are compatibility evidence only. At the adapter/cutover boundary, legacy `created_by`
+maps to the explicit `recorder` role; it never creates a canonical `creator` role and
+never implies performer, payer or another role. An adapter may preserve legacy strings
+alongside canonical IDs; it must not silently create or merge a Party. Ambiguous legacy
+values go to review.
 
 Before an active writer adopts V1, its implementation PR must prove:
 

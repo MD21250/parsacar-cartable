@@ -29,18 +29,23 @@ test("Party identity is separate from authentication subject", () => {
   );
 });
 
-test("actor roles remain independent and do not default to creator", () => {
-  assert.ok(ACTOR_ROLES.includes("creator") && ACTOR_ROLES.includes("performer") && ACTOR_ROLES.includes("payer"));
+test("actor roles remain independent and legacy created_by maps only to recorder", () => {
+  assert.ok(ACTOR_ROLES.includes("recorder") && ACTOR_ROLES.includes("performer") && ACTOR_ROLES.includes("payer"));
+  assert.ok(!ACTOR_ROLES.includes("creator"));
   const actors = canonicalActorAssignments([
-    { role: "creator", party: { partyId: "party-staff" }, authSubjectId: "subject-staff" },
+    { role: "recorder", party: { partyId: "party-staff" }, authSubjectId: "subject-staff" },
     { role: "performer", party: { partyId: "party-contractor" } },
     { role: "payer", party: { partyId: "party-customer" } },
   ]);
   assert.deepEqual(actors.map(({ role, party }) => [role, party.partyId]), [
-    ["creator", "party-staff"],
+    ["recorder", "party-staff"],
     ["performer", "party-contractor"],
     ["payer", "party-customer"],
   ]);
+  assert.throws(
+    () => canonicalActorAssignments([{ role: "creator", party: { partyId: "party-staff" } }]),
+    violation("ACTOR_ROLE_UNSUPPORTED"),
+  );
   assert.throws(() => canonicalActorAssignments([{ party: { partyId: "party-staff" } }]), violation("ACTOR_ROLE_REQUIRED"));
 });
 

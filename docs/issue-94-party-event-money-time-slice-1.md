@@ -21,10 +21,10 @@ schema before the integration owner freezes the shared contract.
 
 | Writer / entry point | Current records and linkage | Party / actor state | Event / time state | Money / provenance state | Cutover class |
 |---|---|---|---|---|---|
-| `src/worker-v18.js` `POST /api/forms` | `business_forms` → `domain_records` → `domain_submission_routes`; type-specific projection and audit in one D1 batch | creator has user ID; performer/counterparty/supplier are usually display strings; daily performer defaults to creator | `entry_date` is copied to `occurred_on`; DB supplies `created_at`; no time-of-day/timezone contract | structured payloads use `*Rial`; manager transaction creates a claim, not bank truth; source submission ID provides limited idempotency | **Bridge-first**: best current seam; add canonical references behind an adapter without changing form semantics |
+| `src/worker-v18.js` `POST /api/forms` | `business_forms` → `domain_records` → `domain_submission_routes`; type-specific projection and audit in one D1 batch | legacy recorder (`created_by`) has user ID; performer/counterparty/supplier are usually display strings; daily performer defaults to that recorder | `entry_date` is copied to `occurred_on`; DB supplies `created_at`; no time-of-day/timezone contract | structured payloads use `*Rial`; manager transaction creates a claim, not bank truth; source submission ID provides limited idempotency | **Bridge-first**: best current seam; add canonical references behind an adapter without changing form semantics |
 | `src/legacy-core.js` direct daily report (`/api/reports`) | writes `daily_reports` and audit directly | `reporter` is a name; no independent performer ID | `report_date` and `created_at` exist, but no canonical event envelope | no common provenance row | **Redirect** to application command, then retain endpoint as adapter |
-| `src/legacy-core.js` vehicle expense | writes `vehicle_expenses` and audit directly | free-text `counterparty`; creator name | `expense_date` is optional and semantics are not declared | integer Rial, but expense is independent of shared event/source | **Quarantine then adapt**; do not promote to Finance truth |
-| `src/legacy-core.js` finance transaction create/update and voice confirmation | writes `finance_transactions`; voice path also writes `record_sources`; audit exists | counterparty/accounts/created_by are text | one `occurred_at`; received/document/accounting times absent | amount is Rial; manual/voice certainty is review-state based; provenance is inconsistent outside voice | **Finance adapter only**; broad implementation stays locked |
+| `src/legacy-core.js` vehicle expense | writes `vehicle_expenses` and audit directly | free-text `counterparty`; legacy recorder name | `expense_date` is optional and semantics are not declared | integer Rial, but expense is independent of shared event/source | **Quarantine then adapt**; do not promote to Finance truth |
+| `src/legacy-core.js` finance transaction create/update and voice confirmation | writes `finance_transactions`; voice path also writes `record_sources`; audit exists | counterparty/accounts/`created_by` are text; adapter maps `created_by` only to recorder | one `occurred_at`; received/document/accounting times absent | amount is Rial; manual/voice certainty is review-state based; provenance is inconsistent outside voice | **Finance adapter only**; broad implementation stays locked |
 | `src/legacy-core.js` inventory movement | writes `inventory_movements`, balance update, audit | `performed_by` is current profile name | only DB `created_at`; business event time absent | quantity uses numeric storage; no common source/event link | **Redirect** after Event/Actor contract; Inventory V2 remains locked |
 | `src/legacy-core.js` work order + vehicle movement | writes work order, movement, vehicle snapshot/status, audit | newer path links `contractor_contact_id`, but projections retain contractor/delivered-by names | due/return timestamps coexist without a shared event-time definition | no money; provenance is endpoint/audit specific | **Dual-read bridge**, preserving contact link while Party roles are frozen |
 | `src/legacy-core.js` vehicle intake | writes intake, identity details, vehicle state and audit | seller/current responsible are names | purchase/entry/created times are separate fields but not a common Time contract | purchase/deposit are integer Rial; no common event ID | owned by #77 for vehicle semantics; #94 only defines future Party/Event adapter needs |
@@ -47,7 +47,7 @@ Party/Event/Money contract and is intentionally excluded.
 4. structured Money columns are explicitly Rial and Toman input conversion is explicit;
 5. manager claims remain “needs reconciliation” rather than becoming bank truth;
 6. the known transitional Party/Actor gaps remain visible (free-text party fields and
-   performer defaulting to creator), so reviewers cannot mistake the current model for
+   performer defaulting to the legacy recorder), so reviewers cannot mistake the current model for
    the target contract.
 
 These are static/source contract tests, not D1 integration tests. They deliberately do
@@ -67,7 +67,8 @@ fact) references that envelope; it does not create a second independent reality.
 Use one canonical Party identity for a person or organization and contextual, temporal
 role links. Authentication identity remains separate. Creator, performer, payer,
 recipient, approver, reviewer, assignee, custodian and counterparty must be independent
-references; omission is explicit and must not silently mean “creator”. Free text may be
+references; omission is explicit and must not silently mean “recorder”. Legacy
+`created_by` maps only to recorder at the compatibility adapter boundary. Free text may be
 retained as captured evidence/display snapshot, never as canonical authority.
 
 ### Money value

@@ -54,8 +54,9 @@ test("transitional Party and Actor debt stays explicit until the shared contract
   assert.match(worker, /payload\.performedBy \|\| profile\.fullName/);
   for (const phrase of [
     "free-text party fields",
-    "performer defaulting to creator",
-    "must not silently mean “creator”",
+    "performer defaulting to the legacy recorder",
+    "must not silently mean “recorder”",
+    "`created_by` maps only to recorder",
   ]) assert.ok(audit.includes(phrase), `audit must disclose transitional debt: ${phrase}`);
 });
 

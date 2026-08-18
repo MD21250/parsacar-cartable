@@ -3,7 +3,7 @@ export const BUSINESS_TIMEZONE = "Asia/Tehran";
 export const CANONICAL_CURRENCY = "IRR";
 
 export const ACTOR_ROLES = Object.freeze([
-  "creator",
+  "recorder",
   "performer",
   "payer",
   "recipient",
