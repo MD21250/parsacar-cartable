@@ -13,7 +13,7 @@ semantics, not persistence layout. It adds no migration, performs no backfill, c
 runtime route and authorizes no Production action.
 
 V1 is intentionally narrow. Vehicle/cycle references remain owned by #77 and capability
-authorization/temporal assignment remains owned by #93. Finance V2, Provider Ledger,
+authorization/temporal assignment remains owned by #95. Finance V2, Provider Ledger,
 Inventory V2, Partnership, Payroll, Tax/VAT and Reporting implementation remain locked.
 
 ## Frozen decisions
