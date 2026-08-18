@@ -28,7 +28,7 @@ class D1Database {
 function fullDb() {
   const raw=new DatabaseSync(":memory:"); raw.exec("PRAGMA foreign_keys=ON");
   for (const file of fs.readdirSync(drizzleDir).filter((x)=>/^\d+.*\.sql$/.test(x)).sort()) raw.exec(fs.readFileSync(path.join(drizzleDir,file),"utf8").replaceAll("--> statement-breakpoint",";"));
-  raw.prepare("INSERT INTO people (id,full_name,role,access_level,active) VALUES ('pejman','پژمان آقمیان','مدیر مجموعه','full',1)").run();
+  raw.prepare("INSERT OR IGNORE INTO people (id,full_name,role,access_level,active) VALUES ('pejman','پژمان آقمیان','مدیر مجموعه','full',1)").run();
   return { raw, DB:new D1Database(raw) };
 }
 const profile={ id:"pejman", fullName:"پژمان آقمیان", isManager:true, canOperate:true, canRegisterVehicle:true };

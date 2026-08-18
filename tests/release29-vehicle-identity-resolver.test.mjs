@@ -142,9 +142,9 @@ test("ambiguous staff alias never auto-resolves", async () => {
     insertVehicle(sqlite, id);
     insertCycle(sqlite, `CYCLE-${id}`, id, "2026-03-21");
     sqlite.prepare(`INSERT INTO vehicle_operational_aliases
-      (id,vehicle_id,ownership_cycle_id,alias,alias_kind,valid_from,status,created_by)
-      VALUES (?,?,?,?,?,?,'فعال','test')`)
-      .run(`AL-${id}`, id, `CYCLE-${id}`, "345", "سه رقم وسط", "2026-03-21");
+      (id,vehicle_id,ownership_cycle_id,alias,alias_kind,valid_from,valid_to,status,created_by)
+      VALUES (?,?,?,?,?,?,?,'پایان‌یافته','test')`)
+      .run(`AL-${id}`, id, `CYCLE-${id}`, "345", "سه رقم وسط", "2026-03-21", "2026-05-01");
   }
   const result = await resolveVehicleReference(d1Adapter(sqlite), { reference: "345", occurredOn: "2026-04-10" });
   assert.equal(result.status, "ambiguous");

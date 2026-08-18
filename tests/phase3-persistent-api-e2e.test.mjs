@@ -213,7 +213,7 @@ test("five disposable vehicles persist canonical Worker/API effects through hand
     const dossier = await callApi(env, managerToken, "GET", `/api/vehicles/${vehicleId}/dossier`);
     assert.equal(dossier.status, 200, JSON.stringify(dossier.payload));
     assert.equal(dossier.payload.vehicle.lifecycle_stage, "بایگانی");
-    assert.equal(dossier.payload.vehicle.status, "فروخته و بسته‌شده");
+    assert.equal(dossier.payload.vehicle.status, "فروخته و چرخه بسته‌شده");
     assert.equal(Number(dossier.payload.vehicle.sold), 1);
     assert.equal(dossier.payload.finance.transactions.length, 3);
 
@@ -231,7 +231,7 @@ test("five disposable vehicles persist canonical Worker/API effects through hand
   }
 
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM vehicles WHERE id LIKE 'E2E-API-%'").get().c, 5);
-  assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM vehicle_closures WHERE vehicle_id LIKE 'E2E-API-%'").get().c, 5);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM vehicle_cycle_closures_v21 WHERE vehicle_id LIKE 'E2E-API-%'").get().c, 5);
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM vehicles WHERE id LIKE 'E2E-API-%' AND sold=1 AND lifecycle_stage='بایگانی'").get().c, 5);
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM daily_events WHERE vehicle_id LIKE 'E2E-API-%'").get().c, 5);
   assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM tasks WHERE vehicle_id LIKE 'E2E-API-%'").get().c, 5);

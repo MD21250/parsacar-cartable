@@ -11,7 +11,9 @@ function vehicle(d,id){d.prepare("INSERT INTO vehicles (id,name,plate,lifecycle_
 
 test("new deal, expense and task automatically attach to the one active cycle",()=>{
  const d=db();vehicle(d,"AUTO-A");
- d.prepare("INSERT INTO vehicle_deals (id,deal_kind,vehicle_id,deal_date,counterparty,total_price_rial,deposit_rial,payment_plan,delivery_status,created_by) VALUES ('D-A','خرید خودرو','AUTO-A','2026-03-21','فروشنده',1000,0,'','تحویل','test')").run();
+ d.prepare("INSERT INTO business_forms (id,form_type,entry_date,vehicle_id,title,payload_json,created_by) VALUES ('F-A','purchase_contract','2026-03-21','AUTO-A','قرارداد تست','{}','test')").run();
+ d.prepare("INSERT INTO domain_records (id,domain_type,status,vehicle_id,created_by,occurred_on) VALUES ('D-A','vehicle_deal','ثبت‌شده','AUTO-A','test','2026-03-21')").run();
+ d.prepare("INSERT INTO vehicle_deals (id,source_submission_id,deal_kind,vehicle_id,deal_date,counterparty,total_price_rial,deposit_rial,delivery_status,created_by) VALUES ('D-A','F-A','خرید خودرو','AUTO-A','2026-03-21','فروشنده',1000,0,'تحویل','test')").run();
  d.prepare("INSERT INTO vehicle_expenses (vehicle_id,title,expense_type,amount_rial,expense_date,payment_status,document_status,description,created_by) VALUES ('AUTO-A','هزینه','خدمات',100,'2026-03-22','ثبت‌شده','تستی','','test')").run();
  d.prepare("INSERT INTO tasks (title,description,vehicle_id,assignee,created_by,status) VALUES ('تست','تست','AUTO-A','داریوش سعادتی','test','جدید')").run();
  assert.equal(d.prepare("SELECT ownership_cycle_id FROM vehicle_deal_cycles WHERE deal_id='D-A'").get().ownership_cycle_id,"C-AUTO-A");
