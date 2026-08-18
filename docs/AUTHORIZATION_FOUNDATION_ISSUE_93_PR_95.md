@@ -1,4 +1,4 @@
-# Authorization Foundation — Issue #95
+# Authorization Foundation — Issue #93 / PR #95
 
 ## First reviewable milestone
 
