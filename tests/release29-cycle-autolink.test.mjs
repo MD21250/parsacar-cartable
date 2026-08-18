@@ -9,17 +9,23 @@ const drizzleDir=path.join(root,"drizzle");
 function db(){const d=new DatabaseSync(":memory:");d.exec("PRAGMA foreign_keys=ON");for(const file of fs.readdirSync(drizzleDir).filter(x=>/^\d+.*\.sql$/.test(x)).sort())d.exec(fs.readFileSync(path.join(drizzleDir,file),"utf8").replaceAll("--> statement-breakpoint",";"));return d;}
 function vehicle(d,id){d.prepare("INSERT INTO vehicles (id,name,plate,lifecycle_stage,status,status_tone,current_location,sold) VALUES (?,?,?,'ورود','موجود','green','داخل',0)").run(id,id,`TEMP-${id}`);d.prepare("INSERT INTO vehicle_ownership_cycles (id,vehicle_id,cycle_number,cycle_type,opened_on,status,created_by) VALUES (?,?,1,'مالکیتی','2026-03-21','فعال','test')").run(`C-${id}`,id);}
 
-test("new deal, expense and task automatically attach to the one active cycle",()=>{
+test("writers with explicit business dates attach to the matching cycle",()=>{
  const d=db();vehicle(d,"AUTO-A");
  d.prepare("INSERT INTO business_forms (id,form_type,entry_date,vehicle_id,title,payload_json,created_by) VALUES ('F-A','purchase_contract','2026-03-21','AUTO-A','قرارداد تست','{}','test')").run();
  d.prepare("INSERT INTO domain_records (id,domain_type,status,vehicle_id,created_by,occurred_on) VALUES ('D-A','vehicle_deal','ثبت‌شده','AUTO-A','test','2026-03-21')").run();
  d.prepare("INSERT INTO vehicle_deals (id,source_submission_id,deal_kind,vehicle_id,deal_date,counterparty,total_price_rial,deposit_rial,delivery_status,created_by) VALUES ('D-A','F-A','خرید خودرو','AUTO-A','2026-03-21','فروشنده',1000,0,'تحویل','test')").run();
  d.prepare("INSERT INTO vehicle_expenses (vehicle_id,title,expense_type,amount_rial,expense_date,payment_status,document_status,description,created_by) VALUES ('AUTO-A','هزینه','خدمات',100,'2026-03-22','ثبت‌شده','تستی','','test')").run();
  d.prepare("INSERT INTO tasks (title,description,vehicle_id,assignee,created_by,status) VALUES ('تست','تست','AUTO-A','داریوش سعادتی','test','جدید')").run();
+ d.prepare("INSERT INTO inventory_items (name,unit) VALUES ('قطعه تست','عدد')").run();
+ d.prepare("INSERT INTO inventory_movements (item_id,vehicle_id,movement_type,quantity,performed_by) VALUES (1,'AUTO-A','نصب',1,'test')").run();
  assert.equal(d.prepare("SELECT ownership_cycle_id FROM vehicle_deal_cycles WHERE deal_id='D-A'").get().ownership_cycle_id,"C-AUTO-A");
  assert.equal(d.prepare("SELECT ownership_cycle_id FROM vehicle_expense_cycles").get().ownership_cycle_id,"C-AUTO-A");
- assert.equal(d.prepare("SELECT ownership_cycle_id FROM task_cycles").get().ownership_cycle_id,"C-AUTO-A");
- assert.equal(d.prepare("SELECT COUNT(*) c FROM vehicle_cycle_link_gaps_v21").get().c,0);
+ assert.equal(d.prepare("SELECT COUNT(*) c FROM task_cycles").get().c,0);
+ assert.equal(d.prepare("SELECT COUNT(*) c FROM inventory_movement_cycles").get().c,0);
+ for (const entityType of ["task","inventory_movement"]) {
+  const gap=d.prepare("SELECT * FROM vehicle_cycle_link_gaps_v21 WHERE entity_type=?").get(entityType);
+  assert.equal(gap.vehicle_id,"AUTO-A");
+ }
  assert.equal(d.prepare("SELECT COUNT(*) c FROM vehicle_cycle_link_mismatches_v21").get().c,0);
 });
 
