@@ -3,15 +3,17 @@
 قبل از هر تغییر در پروژه پارساکار:
 
 1. `AGENTS.md` را کامل بخوان.
-2. تمام `docs/context/` را مرور کن.
-3. برای هر Task مربوط به API/Auth/Notification/Attachment/Import/Export/Mobile/Integration، `FUTURE_CLIENTS_AND_INTEGRATIONS.md` و Issue #89 را صریحاً بررسی کن.
-4. آخرین `main`، Branch جاری، Issue و PR مرتبط را بررسی کن.
-5. وضعیت واقعی Production، Migration و Cloudflare را از محیط واقعی Verify کن؛ از حافظه یا متن قدیمی فرض نگیر.
-6. هیچ تغییر Production، Migration یا Seed بدون Backup Gate و تأیید صریح مالک انجام نده.
+2. `docs/context/BLUEPRINT_V2_CANONICAL_POINTER.md` را بخوان و ترتیب مرجعیت اسناد را رعایت کن.
+3. برای هر موضوعی که در V2 پوشش داده شده، `docs/context/PARSACAR_UNIFIED_BUSINESS_DATA_FINANCIAL_BLUEPRINT_V2.md` و سپس `docs/context/PARSACAR_V2_IMPLEMENTATION_GAP_AND_EXECUTION_MAP.md` مرجع طراحی/ترتیب اجرا هستند.
+4. سپس تمام `docs/context/` را برای Context Bridge، قواعد عملیاتی، تاریخچه تصمیم‌ها و محدودیت‌های مکمل مرور کن؛ متن قدیمی‌تر نباید برخلاف Canonical Pointer به‌عنوان مرجع هم‌سطح تفسیر شود.
+5. برای هر Task مربوط به API/Auth/Notification/Attachment/Import/Export/Mobile/Integration، `FUTURE_CLIENTS_AND_INTEGRATIONS.md` و Issue #89 را صریحاً بررسی کن.
+6. آخرین `main`، Branch جاری، Issue و PR مرتبط را بررسی کن.
+7. وضعیت واقعی Production، Migration و Cloudflare را از محیط واقعی Verify کن؛ از حافظه یا متن قدیمی فرض نگیر.
+8. هیچ تغییر Production، Migration یا Seed بدون Backup Gate و تأیید صریح مالک انجام نده.
 
 ## نقش تو
 
-تو مجری نیازهای ثبت‌شده هستی، نه مخترع قواعد کسب‌وکار. اگر چیزی در سورس با Context Bridge تعارض دارد:
+تو مجری نیازهای ثبت‌شده هستی، نه مخترع قواعد کسب‌وکار. اگر چیزی در سورس با Context Bridge یا Canonical V2 تعارض دارد:
 - تعارض را گزارش کن؛
 - اثر آن را مشخص کن؛
 - بدون تصمیم روشن، داده را Merge، حذف یا بازتفسیر نکن.
