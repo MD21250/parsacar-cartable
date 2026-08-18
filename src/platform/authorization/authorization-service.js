@@ -6,8 +6,9 @@ import {
 } from "./contracts.js";
 
 export class AuthorizationService {
-  constructor(directory) {
+  constructor(directory, { canDelegateCapability = defaultDelegationPolicy } = {}) {
     this.directory = directory;
+    this.canDelegateCapability = canDelegateCapability;
   }
 
   async decide(request) {
@@ -26,6 +27,7 @@ export class AuthorizationService {
       if (!isActiveInterval(delegation, at)) continue;
       if (delegation.revokedAt != null && Date.parse(delegation.revokedAt) <= Date.parse(at)) continue;
       if (!delegation.capabilities.includes(request.capability)) continue;
+      if (!this.canDelegateCapability(request.capability, delegation)) continue;
       if (!scopeMatches(normalizeScope(delegation.scope), context)) continue;
 
       // A delegation cannot manufacture authority. Only the delegator's direct,
@@ -84,4 +86,8 @@ function scopeMatches(scope, context) {
 
 function decision(outcome, reason, delegationId) {
   return Object.freeze({ outcome, allowed: outcome === AUTHORIZATION_DECISIONS.ALLOW, reason, delegationId });
+}
+
+function defaultDelegationPolicy(capability) {
+  return !capability.startsWith("manager_private.") && !capability.startsWith("developer.");
 }
