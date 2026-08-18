@@ -114,3 +114,13 @@ test("D1 guard rejects overlapping temporal plate assignments even if applicatio
   raw.prepare("INSERT INTO vehicle_plate_assignments (id,vehicle_id,plate_display,normalized_plate,valid_from,status,created_by) VALUES ('RAW-PA','RAW-A','55 ایران 555 ج 55','55ایران555ج55','2026-05-01T00:00:00Z','فعال','test')").run();
   assert.throws(()=>raw.prepare("INSERT INTO vehicle_plate_assignments (id,vehicle_id,plate_display,normalized_plate,valid_from,status,created_by) VALUES ('RAW-PB','RAW-B','55 ایران 555 ج 55','55ایران555ج55','2026-05-02T00:00:00Z','فعال','test')").run(),/overlapping plate assignment/);
 });
+
+test("date-only intake preserves explicit date precision without inventing a UTC time", async () => {
+  const { raw, DB }=fullDb();
+  const result=await payload(await createOrReopenVehicleAsset({DB},profile,{
+    vehicleId:"VEH-DATE-ONLY",name:"پیکاپ تاریخ‌دار",fullVin:"1N6AD0EV9FN700099",plate:"22 ایران 222 ب 22",entryDate:"2026-06-10"
+  }));
+  assert.equal(result.status,201);
+  assert.equal(raw.prepare("SELECT valid_from FROM vehicle_plate_assignments WHERE vehicle_id='VEH-DATE-ONLY'").get().valid_from,"2026-06-10");
+  assert.equal(raw.prepare("SELECT valid_from FROM vehicle_operational_aliases WHERE vehicle_id='VEH-DATE-ONLY'").get().valid_from,"2026-06-10");
+});

@@ -30,3 +30,14 @@ test("records on a vehicle without active cycle remain visible as integrity gaps
  const gap=d.prepare("SELECT * FROM vehicle_cycle_link_gaps_v21 WHERE entity_type='vehicle_expense'").get();
  assert.equal(gap.vehicle_id,"NO-C");
 });
+
+test("late-recorded expense resolves the cycle at its business date, never the current active cycle",()=>{
+ const d=db();
+ d.prepare("INSERT INTO vehicles (id,name,plate,lifecycle_stage,status,status_tone,current_location,sold) VALUES ('RETURN-A','خودروی بازگشتی','TEMP-RETURN-A','ورود','موجود','green','داخل',0)").run();
+ d.prepare("INSERT INTO vehicle_ownership_cycles (id,vehicle_id,cycle_number,cycle_type,opened_on,closed_on,status,created_by) VALUES ('C-RETURN-1','RETURN-A',1,'مالکیتی','2026-01-01','2026-03-31','بسته','test')").run();
+ d.prepare("INSERT INTO vehicle_ownership_cycles (id,vehicle_id,cycle_number,cycle_type,opened_on,status,created_by) VALUES ('C-RETURN-2','RETURN-A',2,'مالکیتی','2026-04-15','فعال','test')").run();
+ d.prepare("INSERT INTO vehicle_expenses (vehicle_id,title,expense_type,amount_rial,expense_date,payment_status,document_status,description,created_by) VALUES ('RETURN-A','هزینه دیرهنگام','خدمات',100,'2026-02-10','ثبت‌شده','تستی','','test')").run();
+ const link=d.prepare("SELECT ownership_cycle_id FROM vehicle_expense_cycles").get();
+ assert.equal(link.ownership_cycle_id,"C-RETURN-1");
+ assert.notEqual(link.ownership_cycle_id,"C-RETURN-2");
+});

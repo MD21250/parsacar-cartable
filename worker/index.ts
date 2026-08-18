@@ -9,9 +9,6 @@
 import parsacarWorker from "../src/worker-v18.js";
 import { handleCanonicalVehicleApi } from "../src/vehicle-intake-v21.js";
 
-const MANAGERS = new Set(["pejman", "mobin"]);
-const OPERATIONS = new Set(["pejman", "mobin", "alireza"]);
-
 async function canonicalProfile(request: Request, env: any, ctx: any) {
   const sessionUrl = new URL("/api/session", request.url);
   const sessionRequest = new Request(sessionUrl, {
@@ -27,9 +24,9 @@ async function canonicalProfile(request: Request, env: any, ctx: any) {
     ...user,
     id: String(user.id),
     fullName: String(user.fullName || user.full_name || ""),
-    isManager: MANAGERS.has(String(user.id)),
-    canOperate: OPERATIONS.has(String(user.id)),
-    canRegisterVehicle: Boolean(user.canRegisterVehicle || OPERATIONS.has(String(user.id)) || String(user.id) === "amir"),
+    isManager: Boolean(user.isManager),
+    canOperate: Boolean(user.canOperate),
+    canRegisterVehicle: Boolean(user.canRegisterVehicle),
   };
 }
 

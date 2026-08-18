@@ -42,10 +42,8 @@ test("expenses from repeated ownership cycles never leak into each other", () =>
   insertClosedCycle(db, "ECON-CYCLE-1", "VEH-ECON-A", 1, "مالکیتی", "2026-03-21", "2026-04-20");
   insertClosedCycle(db, "ECON-CYCLE-2", "VEH-ECON-A", 2, "مالکیتی", "2026-06-01", "2026-07-01");
 
-  const expense1 = insertExpense(db, "VEH-ECON-A", "هزینه دوره اول", 100_000_000, "2026-04-01");
-  const expense2 = insertExpense(db, "VEH-ECON-A", "هزینه دوره دوم", 250_000_000, "2026-06-10");
-  db.prepare("INSERT INTO vehicle_expense_cycles (expense_id,ownership_cycle_id) VALUES (?,?)").run(expense1, "ECON-CYCLE-1");
-  db.prepare("INSERT INTO vehicle_expense_cycles (expense_id,ownership_cycle_id) VALUES (?,?)").run(expense2, "ECON-CYCLE-2");
+  insertExpense(db, "VEH-ECON-A", "هزینه دوره اول", 100_000_000, "2026-04-01");
+  insertExpense(db, "VEH-ECON-A", "هزینه دوره دوم", 250_000_000, "2026-06-10");
 
   const first = db.prepare("SELECT * FROM vehicle_cycle_profit_summary_v21 WHERE ownership_cycle_id='ECON-CYCLE-1'").get();
   const second = db.prepare("SELECT * FROM vehicle_cycle_profit_summary_v21 WHERE ownership_cycle_id='ECON-CYCLE-2'").get();
@@ -60,7 +58,7 @@ test("an unlinked vehicle expense is surfaced as an integrity gap instead of sil
   const db = fullDb();
   insertVehicle(db, "VEH-GAP");
   insertClosedCycle(db, "GAP-CYCLE", "VEH-GAP", 1, "مالکیتی", "2026-03-21", "2026-04-20");
-  const expenseId = insertExpense(db, "VEH-GAP", "هزینه بدون چرخه", 90_000_000, "2026-04-01");
+  const expenseId = insertExpense(db, "VEH-GAP", "هزینه بدون چرخه", 90_000_000, "2026-05-01");
   const gap = db.prepare("SELECT * FROM vehicle_cycle_link_gaps_v21 WHERE entity_type='vehicle_expense' AND entity_id=?").get(String(expenseId));
   assert.equal(gap.vehicle_id, "VEH-GAP");
 });
@@ -69,8 +67,7 @@ test("consignment cycles do not fabricate owned-vehicle profit", () => {
   const db = fullDb();
   insertVehicle(db, "VEH-CONSIGN");
   insertClosedCycle(db, "CONSIGN-CYCLE", "VEH-CONSIGN", 1, "امانی", "2026-03-21", "2026-04-20");
-  const expenseId = insertExpense(db, "VEH-CONSIGN", "آماده‌سازی امانی", 50_000_000, "2026-04-01");
-  db.prepare("INSERT INTO vehicle_expense_cycles (expense_id,ownership_cycle_id) VALUES (?,?)").run(expenseId, "CONSIGN-CYCLE");
+  insertExpense(db, "VEH-CONSIGN", "آماده‌سازی امانی", 50_000_000, "2026-04-01");
   const row = db.prepare("SELECT * FROM vehicle_cycle_profit_summary_v21 WHERE ownership_cycle_id='CONSIGN-CYCLE'").get();
   assert.equal(row.direct_cost_rial, 50_000_000);
   assert.equal(row.provisional_profit_rial, null);
