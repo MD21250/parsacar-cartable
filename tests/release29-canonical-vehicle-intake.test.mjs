@@ -124,3 +124,13 @@ test("date-only intake preserves explicit date precision without inventing a UTC
   assert.equal(raw.prepare("SELECT valid_from FROM vehicle_plate_assignments WHERE vehicle_id='VEH-DATE-ONLY'").get().valid_from,"2026-06-10");
   assert.equal(raw.prepare("SELECT valid_from FROM vehicle_operational_aliases WHERE vehicle_id='VEH-DATE-ONLY'").get().valid_from,"2026-06-10");
 });
+
+test("canonical intake rejects a missing entry date instead of silently using current time", async () => {
+  const { raw, DB }=fullDb();
+  const result=await payload(await createOrReopenVehicleAsset({DB},profile,{
+    vehicleId:"VEH-NO-DATE",name:"پیکاپ بدون تاریخ",fullVin:"1N6AD0EV9FN700098",plate:"11 ایران 111 ب 11"
+  }));
+  assert.equal(result.status,400);
+  assert.match(result.body.error,/تاریخ\/زمان ورود/);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS c FROM vehicles WHERE id='VEH-NO-DATE'").get().c,0);
+});

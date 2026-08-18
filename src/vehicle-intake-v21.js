@@ -17,7 +17,7 @@ function jsonError(error, status = 400, extra = {}) {
 
 function normalizeInstant(value) {
   const raw = cleanText(value, 40);
-  if (!raw) return new Date().toISOString();
+  if (!raw) return null;
   if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
   const parsed = new Date(raw);
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
