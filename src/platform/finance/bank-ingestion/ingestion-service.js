@@ -87,6 +87,10 @@ function normalizeExistingFact(fact) {
     parserName: value("parserName", "parser_name"),
     parserVersion: value("parserVersion", "parser_version"),
     privacyClass: value("privacyClass", "privacy_class"),
+    recordState: value("recordState", "record_state") || "active",
+    effectiveState: value("effectiveState", "effective_state"),
+    reversalOfBankFactId: value("reversalOfBankFactId", "reversal_of_bank_fact_id"),
+    supersedesBankFactId: value("supersedesBankFactId", "supersedes_bank_fact_id"),
   });
 }
 
@@ -110,6 +114,77 @@ function indexBy(values, key) {
     result.set(itemKey, matches);
   }
   return result;
+}
+
+function sortFacts(facts) {
+  return [...facts].sort((left, right) => String(left.id).localeCompare(String(right.id)));
+}
+
+function replacementSuccessors(fact, allFacts) {
+  return sortFacts(allFacts.filter((candidate) => (
+    candidate.supersedesBankFactId === fact.id || candidate.reversalOfBankFactId === fact.id
+  )));
+}
+
+function isExplicitlyIneffective(fact) {
+  return fact.recordState === "superseded"
+    || ["superseded", "reversed", "lineage_reversal", "invalid_bank_lineage"]
+      .includes(fact.effectiveState);
+}
+
+function resolveEffectiveLineage(identityFacts, allFacts) {
+  const canonicalFacts = sortFacts(identityFacts.filter((fact) => (
+    fact.effectType === "posting" || fact.effectType === "credit"
+  )));
+  if (canonicalFacts.length === 0) {
+    return Object.freeze({ state: "not_found", fact: null, candidateBankFactIds: Object.freeze([]) });
+  }
+
+  const ambiguousIds = new Set();
+  for (const fact of canonicalFacts) {
+    const successors = replacementSuccessors(fact, allFacts);
+    if (successors.length > 1) {
+      ambiguousIds.add(fact.id);
+      for (const successor of successors) ambiguousIds.add(successor.id);
+    }
+    for (const successor of successors) {
+      if (successor.supersedesBankFactId === fact.id
+        && successor.sourceIdentityKey !== fact.sourceIdentityKey) {
+        ambiguousIds.add(fact.id);
+        ambiguousIds.add(successor.id);
+      }
+    }
+  }
+
+  const activeLeaves = canonicalFacts.filter((fact) => (
+    !isExplicitlyIneffective(fact) && replacementSuccessors(fact, allFacts).length === 0
+  ));
+  if (activeLeaves.length > 1) {
+    for (const fact of activeLeaves) ambiguousIds.add(fact.id);
+  }
+  if (ambiguousIds.size > 0) {
+    return Object.freeze({
+      state: "ambiguous",
+      fact: null,
+      candidateBankFactIds: Object.freeze([...ambiguousIds].sort()),
+    });
+  }
+  if (activeLeaves.length === 1) {
+    return Object.freeze({
+      state: "effective",
+      fact: activeLeaves[0],
+      candidateBankFactIds: Object.freeze([activeLeaves[0].id]),
+    });
+  }
+
+  const reversalMarkers = sortFacts(allFacts.filter((fact) => (
+    canonicalFacts.some((candidate) => candidate.id === fact.reversalOfBankFactId)
+  )));
+  return Object.freeze({
+    state: reversalMarkers.length > 0 ? "reversed" : "ineffective",
+    fact: null,
+    candidateBankFactIds: Object.freeze(reversalMarkers.map((fact) => fact.id)),
+  });
 }
 
 async function sourceIdentity(financialAccountId, sourceRowId) {
@@ -292,8 +367,7 @@ export async function ingestBankStatement({
   const normalizedExisting = existingFacts
     .map(normalizeExistingFact)
     .filter((fact) => fact.financialAccountId === account.financialAccountId);
-  const byIdentity = indexBy(normalizedExisting, "sourceIdentityKey");
-  const byRowKey = indexBy(normalizedExisting, "sourceRowKey");
+  const workingFacts = [...normalizedExisting];
   const queue = parsed.issues.map((issue) => Object.freeze({
     ...issue,
     artifactHash,
@@ -301,67 +375,105 @@ export async function ingestBankStatement({
   }));
   const duplicates = [];
   const mapped = [];
-  const currentByRowKey = new Map();
 
   for (const row of parsed.rows) {
     const sourceIdentityKey = await sourceIdentity(account.financialAccountId, row.sourceRowId);
     const sourceFingerprint = await canonicalRowFingerprint(account.financialAccountId, row);
-    const identityMatches = byIdentity.get(sourceIdentityKey) || [];
-    if (identityMatches.length > 1) {
-      queue.push(reviewIssue("SOURCE_IDENTITY_AMBIGUOUS", artifactHash, {
-        sourceRowKey: row.sourceRowId,
-        candidateBankFactIds: identityMatches.map((fact) => fact.id).sort(),
-      }));
-      continue;
-    }
-    const predecessor = identityMatches[0] || null;
-    if (predecessor?.sourceFingerprint === sourceFingerprint) {
+    const identityMatches = workingFacts.filter((fact) => fact.sourceIdentityKey === sourceIdentityKey);
+    const fingerprintMatches = sortFacts(identityMatches.filter(
+      (fact) => fact.sourceFingerprint === sourceFingerprint,
+    ));
+    if (fingerprintMatches.length > 0) {
+      const matchingFact = fingerprintMatches[0];
+      const historical = isExplicitlyIneffective(matchingFact)
+        || replacementSuccessors(matchingFact, workingFacts).length > 0;
       duplicates.push(Object.freeze({
         sourceRowKey: row.sourceRowId,
         sourceIdentityKey,
-        existingBankFactId: predecessor.id,
-        reason: predecessor.sourceArtifactHash === artifactHash
-          ? "exact_file_reimport"
-          : "overlapping_statement_row",
+        existingBankFactId: matchingFact.id,
+        matchingBankFactIds: Object.freeze(fingerprintMatches.map((fact) => fact.id)),
+        reason: historical
+          ? "historical_lineage_replay"
+          : (matchingFact.sourceArtifactHash === artifactHash
+            ? "exact_file_reimport"
+            : "overlapping_statement_row"),
       }));
       continue;
     }
-    if (predecessor && row.lineageAction !== "correction") {
-      queue.push(reviewIssue("SOURCE_IDENTITY_CONFLICT", artifactHash, {
+    const foreignFingerprintMatches = sortFacts(workingFacts.filter((fact) => (
+      fact.sourceFingerprint === sourceFingerprint && fact.sourceIdentityKey !== sourceIdentityKey
+    )));
+    if (foreignFingerprintMatches.length > 0) {
+      queue.push(reviewIssue("SOURCE_FINGERPRINT_CONFLICT", artifactHash, {
         sourceRowKey: row.sourceRowId,
-        existingBankFactId: predecessor.id,
+        candidateBankFactIds: foreignFingerprintMatches.map((fact) => fact.id),
       }));
       continue;
     }
-    if (!predecessor && row.lineageAction === "correction") {
-      queue.push(reviewIssue("CORRECTION_ORIGINAL_NOT_FOUND", artifactHash, {
-        sourceRowKey: row.sourceRowId,
-      }));
-      continue;
-    }
-    if (predecessor && !(predecessor.effectType === "posting" || predecessor.effectType === "credit")) {
-      queue.push(reviewIssue("CORRECTION_PREDECESSOR_INCOMPATIBLE", artifactHash, {
-        sourceRowKey: row.sourceRowId,
-        existingBankFactId: predecessor.id,
-      }));
+
+    const identityResolution = resolveEffectiveLineage(identityMatches, workingFacts);
+    let predecessor = null;
+    if (row.lineageAction === "correction") {
+      if (identityMatches.length === 0) {
+        queue.push(reviewIssue("CORRECTION_ORIGINAL_NOT_FOUND", artifactHash, {
+          sourceRowKey: row.sourceRowId,
+        }));
+        continue;
+      }
+      if (identityResolution.state === "ambiguous") {
+        queue.push(reviewIssue("SOURCE_IDENTITY_AMBIGUOUS", artifactHash, {
+          sourceRowKey: row.sourceRowId,
+          candidateBankFactIds: identityResolution.candidateBankFactIds,
+        }));
+        continue;
+      }
+      if (identityResolution.state !== "effective") {
+        queue.push(reviewIssue("CORRECTION_PREDECESSOR_INCOMPATIBLE", artifactHash, {
+          sourceRowKey: row.sourceRowId,
+          candidateBankFactIds: identityResolution.candidateBankFactIds,
+        }));
+        continue;
+      }
+      predecessor = identityResolution.fact;
+    } else if (identityMatches.length > 0) {
+      if (identityResolution.state === "ambiguous") {
+        queue.push(reviewIssue("SOURCE_IDENTITY_AMBIGUOUS", artifactHash, {
+          sourceRowKey: row.sourceRowId,
+          candidateBankFactIds: identityResolution.candidateBankFactIds,
+        }));
+      } else {
+        queue.push(reviewIssue("SOURCE_IDENTITY_CONFLICT", artifactHash, {
+          sourceRowKey: row.sourceRowId,
+          existingBankFactId: identityResolution.fact?.id || null,
+          candidateBankFactIds: identityResolution.candidateBankFactIds,
+        }));
+      }
       continue;
     }
 
     let reversalOf = null;
     if (row.lineageAction === "reversal") {
-      const related = [
-        ...(byRowKey.get(row.relatedSourceRowId) || []),
-        ...(currentByRowKey.get(row.relatedSourceRowId) || []),
-      ];
-      if (related.length !== 1) {
+      const relatedIdentityKey = await sourceIdentity(
+        account.financialAccountId,
+        row.relatedSourceRowId,
+      );
+      const related = workingFacts.filter((fact) => fact.sourceIdentityKey === relatedIdentityKey);
+      const relatedResolution = resolveEffectiveLineage(related, workingFacts);
+      if (relatedResolution.state !== "effective") {
         queue.push(reviewIssue(
-          related.length === 0 ? "REVERSAL_ORIGINAL_NOT_FOUND" : "REVERSAL_ORIGINAL_AMBIGUOUS",
+          relatedResolution.state === "ambiguous"
+            ? "REVERSAL_ORIGINAL_AMBIGUOUS"
+            : "REVERSAL_ORIGINAL_NOT_FOUND",
           artifactHash,
-          { sourceRowKey: row.sourceRowId, relatedSourceRowKey: row.relatedSourceRowId },
+          {
+            sourceRowKey: row.sourceRowId,
+            relatedSourceRowKey: row.relatedSourceRowId,
+            candidateBankFactIds: relatedResolution.candidateBankFactIds,
+          },
         ));
         continue;
       }
-      reversalOf = related[0];
+      reversalOf = relatedResolution.fact;
       if (!(reversalOf.effectType === "posting" || reversalOf.effectType === "credit")
         || reversalOf.amountRial !== row.amountRial
         || reversalOf.direction === row.direction
@@ -398,6 +510,11 @@ export async function ingestBankStatement({
           sourceRowKey: row.sourceRowId,
           candidateAccountIds: counterpartyResolution.candidateAccountIds,
         }));
+      } else {
+        queue.push(reviewIssue("COUNTERPARTY_ACCOUNT_MAPPING_MISSING", artifactHash, {
+          sourceRowKey: row.sourceRowId,
+          counterpartyIdentifierFingerprint: counterpartyFingerprint,
+        }));
       }
     }
     const factCandidate = Object.freeze({
@@ -407,7 +524,7 @@ export async function ingestBankStatement({
       counterpartyFinanceAccountId,
     });
     mapped.push(Object.freeze({ ...financeMapping, factCandidate }));
-    currentByRowKey.set(row.sourceRowId, [financeMapping.bankFact]);
+    workingFacts.push(normalizeExistingFact(financeMapping.bankFact));
   }
 
   const quality = queue.length > 0 ? "review_required" : "parsed";
@@ -431,7 +548,7 @@ export async function ingestBankStatement({
       periodEnd: parsed.statementPeriod.end,
       quality,
       parsedRowCount: parsed.rows.length,
-      queuedRowCount: parsed.issues.length,
+      queuedRowCount: queue.length,
     }),
   });
 }
@@ -448,8 +565,36 @@ export async function generateInternalTransferCandidates({
     256,
   );
   requireOffsetInstant(recordedAt, "RECORDED_AT_INVALID", "recordedAt");
-  const facts = (Array.isArray(factCandidates) ? factCandidates : [])
-    .filter((candidate) => candidate?.fact?.effectType !== "reversal")
+  const candidateByFactId = new Map();
+  for (const candidate of Array.isArray(factCandidates) ? factCandidates : []) {
+    const fact = normalizeExistingFact(candidate?.fact);
+    if (!fact.id || candidateByFactId.has(fact.id)) continue;
+    candidateByFactId.set(fact.id, Object.freeze({ candidate, fact }));
+  }
+  const normalizedCandidates = [...candidateByFactId.values()]
+    .sort((left, right) => String(left.fact.id).localeCompare(String(right.fact.id)));
+  const allFacts = normalizedCandidates.map((item) => item.fact);
+  const byIdentity = indexBy(allFacts, "sourceIdentityKey");
+  const effectiveFactIds = new Set();
+  const queue = [];
+  for (const [sourceIdentityKey, identityFacts] of [...byIdentity.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))) {
+    const resolution = resolveEffectiveLineage(identityFacts, allFacts);
+    if (resolution.state === "effective") {
+      effectiveFactIds.add(resolution.fact.id);
+    } else if (resolution.state === "ambiguous") {
+      queue.push(Object.freeze({
+        scope: "internal_transfer",
+        disposition: "review_required",
+        code: "BANK_FACT_LINEAGE_AMBIGUOUS",
+        sourceIdentityKey,
+        bankFactIds: resolution.candidateBankFactIds,
+      }));
+    }
+  }
+  const facts = normalizedCandidates
+    .filter((item) => effectiveFactIds.has(item.fact.id))
+    .map((item) => item.candidate)
     .filter((candidate) => candidate.transferLinkReference && candidate.counterpartyFinanceAccountId);
   const outflows = facts.filter((candidate) => candidate.fact.direction === "outflow");
   const inflows = facts.filter((candidate) => candidate.fact.direction === "inflow");
@@ -472,7 +617,6 @@ export async function generateInternalTransferCandidates({
       matchCount.set(id, (matchCount.get(id) || 0) + 1);
     }
   }
-  const queue = [];
   const ambiguousIds = [...matchCount.entries()]
     .filter(([, count]) => count > 1)
     .map(([id]) => id)

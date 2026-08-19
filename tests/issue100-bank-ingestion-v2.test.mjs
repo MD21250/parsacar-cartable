@@ -54,6 +54,119 @@ async function ingest(name, options = {}) {
   });
 }
 
+const syntheticHeaders = [
+  "source_row_id",
+  "posting_at",
+  "direction",
+  "amount_rial",
+  "bank_reference",
+  "description",
+  "counterparty_account_type",
+  "counterparty_account_reference",
+  "transfer_link_reference",
+  "lineage_action",
+  "related_source_row_id",
+].join(",");
+
+function syntheticStatement({
+  accountReference = "SYNTH-A-0001",
+  periodStart,
+  periodEnd = periodStart,
+  rows,
+}) {
+  return [
+    "# format=parsacar-redacted-bank-statement-v1",
+    "# account_reference_type=synthetic_account",
+    `# account_reference=${accountReference}`,
+    `# period_start=${periodStart}`,
+    `# period_end=${periodEnd}`,
+    syntheticHeaders,
+    ...rows.map((row) => [
+      row.sourceRowId,
+      row.postingAt,
+      row.direction,
+      row.amountRial,
+      row.bankReference || "",
+      row.description || "synthetic row",
+      row.counterpartyAccountReference ? "synthetic_account" : "",
+      row.counterpartyAccountReference || "",
+      row.transferLinkReference || "",
+      row.lineageAction,
+      row.relatedSourceRowId || "",
+    ].join(",")),
+    "",
+  ].join("\n");
+}
+
+async function ingestRaw(name, rawSource, options = {}) {
+  return ingestBankStatement({
+    rawSource,
+    sourceReference: `synthetic-inline:${name}`,
+    receivedAt,
+    createdBySubjectId,
+    accountMappings: options.accountMappings || await mappingDirectory(),
+    existingFacts: options.existingFacts || [],
+  });
+}
+
+async function twoCorrectionLineage() {
+  const originalRaw = syntheticStatement({
+    periodStart: "2026-07-10",
+    rows: [{
+      sourceRowId: "LINEAGE-001",
+      postingAt: "2026-07-10T09:00:00+03:30",
+      direction: "inflow",
+      amountRial: 1_000,
+      bankReference: "LINEAGE-ORIGINAL",
+      lineageAction: "posting",
+    }],
+  });
+  const correctionOneRaw = syntheticStatement({
+    periodStart: "2026-07-11",
+    rows: [{
+      sourceRowId: "LINEAGE-001",
+      postingAt: "2026-07-11T09:00:00+03:30",
+      direction: "inflow",
+      amountRial: 1_100,
+      bankReference: "LINEAGE-CORRECTION-1",
+      lineageAction: "correction",
+      relatedSourceRowId: "LINEAGE-001",
+    }],
+  });
+  const correctionTwoRaw = syntheticStatement({
+    periodStart: "2026-07-12",
+    rows: [{
+      sourceRowId: "LINEAGE-001",
+      postingAt: "2026-07-12T09:00:00+03:30",
+      direction: "inflow",
+      amountRial: 1_200,
+      bankReference: "LINEAGE-CORRECTION-2",
+      lineageAction: "correction",
+      relatedSourceRowId: "LINEAGE-001",
+    }],
+  });
+  const original = await ingestRaw("lineage-original.csv", originalRaw);
+  const correctionOne = await ingestRaw("lineage-correction-1.csv", correctionOneRaw, {
+    existingFacts: original.commands.bankFacts,
+  });
+  const correctionTwo = await ingestRaw("lineage-correction-2.csv", correctionTwoRaw, {
+    existingFacts: [...original.commands.bankFacts, ...correctionOne.commands.bankFacts],
+  });
+  return {
+    originalRaw,
+    correctionOneRaw,
+    correctionTwoRaw,
+    original,
+    correctionOne,
+    correctionTwo,
+    facts: [
+      ...original.commands.bankFacts,
+      ...correctionOne.commands.bankFacts,
+      ...correctionTwo.commands.bankFacts,
+    ],
+  };
+}
+
 function migrationSql(file) {
   return fs.readFileSync(path.join(root, "drizzle", file), "utf8")
     .replaceAll("--> statement-breakpoint", ";");
@@ -305,6 +418,156 @@ test("explicit correction and reversal lineage maps to Finance Core without dest
   db.close();
 });
 
+test("posting to correction to correction resolves one effective leaf against actual 0034", async () => {
+  const lineage = await twoCorrectionLineage();
+  const original = lineage.original.commands.bankFacts[0];
+  const correctionOne = lineage.correctionOne.commands.bankFacts[0];
+  const correctionTwo = lineage.correctionTwo.commands.bankFacts[0];
+
+  assert.equal(lineage.correctionOne.state, "ready");
+  assert.equal(lineage.correctionTwo.state, "ready");
+  assert.equal(correctionOne.supersedesBankFactId, original.id);
+  assert.equal(correctionTwo.supersedesBankFactId, correctionOne.id);
+  assert.equal(correctionTwo.sourceIdentityKey, original.sourceIdentityKey);
+
+  const db = fullDb();
+  seedFinanceAccount(db, "finance-account-synthetic-a");
+  persistIngestion(db, lineage.original);
+  persistIngestion(db, lineage.correctionOne);
+  persistIngestion(db, lineage.correctionTwo);
+  const effectiveStates = Object.fromEntries(db.prepare(`SELECT id,effective_state
+    FROM finance_bank_fact_effective_states_v2 WHERE source_identity_key=?`)
+    .all(original.sourceIdentityKey).map((row) => [row.id, row.effective_state]));
+  assert.equal(effectiveStates[original.id], "superseded");
+  assert.equal(effectiveStates[correctionOne.id], "superseded");
+  assert.equal(effectiveStates[correctionTwo.id], "active");
+  assert.equal(db.prepare("PRAGMA quick_check").get().quick_check, "ok");
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  db.close();
+});
+
+test("replaying the original after two corrections is a historical duplicate", async () => {
+  const lineage = await twoCorrectionLineage();
+  const replay = await ingestRaw("lineage-original.csv", lineage.originalRaw, {
+    existingFacts: lineage.facts,
+  });
+
+  assert.equal(replay.commands.bankFacts.length, 0);
+  assert.equal(replay.duplicates.length, 1);
+  assert.equal(replay.duplicates[0].existingBankFactId, lineage.original.commands.bankFacts[0].id);
+  assert.equal(replay.duplicates[0].reason, "historical_lineage_replay");
+});
+
+test("replaying correction one after correction two is a historical duplicate", async () => {
+  const lineage = await twoCorrectionLineage();
+  const replay = await ingestRaw("lineage-correction-1.csv", lineage.correctionOneRaw, {
+    existingFacts: lineage.facts,
+  });
+
+  assert.equal(replay.commands.bankFacts.length, 0);
+  assert.equal(replay.duplicates.length, 1);
+  assert.equal(replay.duplicates[0].existingBankFactId, lineage.correctionOne.commands.bankFacts[0].id);
+  assert.equal(replay.duplicates[0].reason, "historical_lineage_replay");
+});
+
+test("posting to two corrections can reverse the effective leaf against actual 0034", async () => {
+  const lineage = await twoCorrectionLineage();
+  const effectiveLeaf = lineage.correctionTwo.commands.bankFacts[0];
+  const reversalRaw = syntheticStatement({
+    periodStart: "2026-07-13",
+    rows: [{
+      sourceRowId: "LINEAGE-REV-001",
+      postingAt: "2026-07-13T09:00:00+03:30",
+      direction: "outflow",
+      amountRial: 1_200,
+      bankReference: "LINEAGE-REVERSAL",
+      lineageAction: "reversal",
+      relatedSourceRowId: "LINEAGE-001",
+    }],
+  });
+  const reversal = await ingestRaw("lineage-reversal.csv", reversalRaw, {
+    existingFacts: lineage.facts,
+  });
+  const reversalFact = reversal.commands.bankFacts[0];
+
+  assert.equal(reversal.state, "ready");
+  assert.equal(reversalFact.effectType, "reversal");
+  assert.equal(reversalFact.reversalOfBankFactId, effectiveLeaf.id);
+
+  const db = fullDb();
+  seedFinanceAccount(db, "finance-account-synthetic-a");
+  persistIngestion(db, lineage.original);
+  persistIngestion(db, lineage.correctionOne);
+  persistIngestion(db, lineage.correctionTwo);
+  persistIngestion(db, reversal);
+  assert.equal(db.prepare(`SELECT effective_state FROM finance_bank_fact_effective_states_v2
+    WHERE id=?`).get(effectiveLeaf.id).effective_state, "reversed");
+  assert.equal(db.prepare(`SELECT effective_state FROM finance_bank_fact_effective_states_v2
+    WHERE id=?`).get(reversalFact.id).effective_state, "lineage_reversal");
+  assert.equal(db.prepare("PRAGMA quick_check").get().quick_check, "ok");
+  assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+  db.close();
+});
+
+test("replaying a reversal after two corrections does not duplicate it", async () => {
+  const lineage = await twoCorrectionLineage();
+  const reversalRaw = syntheticStatement({
+    periodStart: "2026-07-13",
+    rows: [{
+      sourceRowId: "LINEAGE-REV-REPLAY",
+      postingAt: "2026-07-13T10:00:00+03:30",
+      direction: "outflow",
+      amountRial: 1_200,
+      bankReference: "LINEAGE-REVERSAL-REPLAY",
+      lineageAction: "reversal",
+      relatedSourceRowId: "LINEAGE-001",
+    }],
+  });
+  const reversal = await ingestRaw("lineage-reversal-replay.csv", reversalRaw, {
+    existingFacts: lineage.facts,
+  });
+  const replay = await ingestRaw("lineage-reversal-replay.csv", reversalRaw, {
+    existingFacts: [...lineage.facts, ...reversal.commands.bankFacts],
+  });
+
+  assert.equal(reversal.state, "ready");
+  assert.equal(replay.commands.bankFacts.length, 0);
+  assert.equal(replay.duplicates.length, 1);
+  assert.equal(replay.duplicates[0].existingBankFactId, reversal.commands.bankFacts[0].id);
+});
+
+test("legitimate multi-generation history does not emit SOURCE_IDENTITY_AMBIGUOUS", async () => {
+  const lineage = await twoCorrectionLineage();
+
+  assert.equal(lineage.correctionTwo.state, "ready");
+  assert.equal(lineage.correctionTwo.queue.some(
+    (item) => item.code === "SOURCE_IDENTITY_AMBIGUOUS",
+  ), false);
+});
+
+test("two truly active conflicting leaves emit SOURCE_IDENTITY_AMBIGUOUS", async () => {
+  const lineage = await twoCorrectionLineage();
+  const original = lineage.original.commands.bankFacts[0];
+  const conflictingLeaf = {
+    ...original,
+    id: "bank-fact:synthetic-conflicting-leaf",
+    sourceFingerprint: `sha256:${"f".repeat(64)}`,
+    sourceRowHash: `sha256:${"e".repeat(64)}`,
+  };
+  const result = await ingestRaw("lineage-conflicting-leaves.csv", lineage.correctionOneRaw, {
+    existingFacts: [original, conflictingLeaf],
+  });
+
+  assert.equal(result.state, "needs_review");
+  assert.equal(result.commands.bankFacts.length, 0);
+  assert.equal(result.queue.length, 1);
+  assert.equal(result.queue[0].code, "SOURCE_IDENTITY_AMBIGUOUS");
+  assert.deepEqual(
+    [...result.queue[0].candidateBankFactIds].sort(),
+    [original.id, conflictingLeaf.id].sort(),
+  );
+});
+
 test("coverage contracts expose gaps and qualify incomplete totals", async () => {
   const first = await ingest("statement-a.csv");
   const coverage = buildCoverageReport({
@@ -368,6 +631,109 @@ test("internal-transfer generation creates candidates only from explicit mutual 
     recordedAt: receivedAt,
   });
   assert.equal(noGuess.commands.internalTransferPairs.length, 0);
+});
+
+test("internal-transfer generation excludes a superseded predecessor leg", async () => {
+  const outflow = await ingest("transfer-out-a.csv");
+  const correctedOutflowRaw = syntheticStatement({
+    accountReference: "SYNTH-A-0001",
+    periodStart: "2026-07-07",
+    rows: [{
+      sourceRowId: "A-XFER-001",
+      postingAt: "2026-07-07T09:00:00+03:30",
+      direction: "outflow",
+      amountRial: 5_000_000,
+      bankReference: "REF-OUT-500-CORRECTED",
+      counterpartyAccountReference: "SYNTH-B-0001",
+      transferLinkReference: "TRACE-SYNTH-500",
+      lineageAction: "correction",
+      relatedSourceRowId: "A-XFER-001",
+    }],
+  });
+  const correctedOutflow = await ingestRaw("transfer-out-a-correction.csv", correctedOutflowRaw, {
+    existingFacts: outflow.commands.bankFacts,
+  });
+  const inflow = await ingest("transfer-in-b.csv");
+  const transfer = await generateInternalTransferCandidates({
+    factCandidates: [
+      ...outflow.factCandidates,
+      ...correctedOutflow.factCandidates,
+      ...inflow.factCandidates,
+    ],
+    createdBySubjectId,
+    recordedAt: receivedAt,
+  });
+
+  assert.equal(transfer.state, "ready");
+  assert.equal(transfer.commands.internalTransferPairs.length, 1);
+  assert.equal(
+    transfer.commands.internalTransferPairs[0].outflowBankFactId,
+    correctedOutflow.commands.bankFacts[0].id,
+  );
+  assert.notEqual(
+    transfer.commands.internalTransferPairs[0].outflowBankFactId,
+    outflow.commands.bankFacts[0].id,
+  );
+});
+
+test("internal-transfer generation excludes a reversed leg and its reversal marker", async () => {
+  const outflow = await ingest("transfer-out-a.csv");
+  const reversalRaw = syntheticStatement({
+    accountReference: "SYNTH-A-0001",
+    periodStart: "2026-07-07",
+    rows: [{
+      sourceRowId: "A-XFER-REV-001",
+      postingAt: "2026-07-07T09:00:00+03:30",
+      direction: "inflow",
+      amountRial: 5_000_000,
+      bankReference: "REF-OUT-500-REVERSAL",
+      counterpartyAccountReference: "SYNTH-B-0001",
+      transferLinkReference: "TRACE-SYNTH-500",
+      lineageAction: "reversal",
+      relatedSourceRowId: "A-XFER-001",
+    }],
+  });
+  const reversal = await ingestRaw("transfer-out-a-reversal.csv", reversalRaw, {
+    existingFacts: outflow.commands.bankFacts,
+  });
+  const inflow = await ingest("transfer-in-b.csv");
+  const transfer = await generateInternalTransferCandidates({
+    factCandidates: [
+      ...outflow.factCandidates,
+      ...reversal.factCandidates,
+      ...inflow.factCandidates,
+    ],
+    createdBySubjectId,
+    recordedAt: receivedAt,
+  });
+
+  assert.equal(reversal.state, "ready");
+  assert.equal(transfer.state, "ready");
+  assert.equal(transfer.commands.internalTransferPairs.length, 0);
+});
+
+test("service-level review outcomes are reflected in coverage queuedRowCount", async () => {
+  const raw = syntheticStatement({
+    periodStart: "2026-07-14",
+    rows: [{
+      sourceRowId: "COUNTERPARTY-UNMAPPED-001",
+      postingAt: "2026-07-14T09:00:00+03:30",
+      direction: "outflow",
+      amountRial: 2_000,
+      bankReference: "COUNTERPARTY-UNMAPPED",
+      counterpartyAccountReference: "SYNTH-UNMAPPED-0001",
+      lineageAction: "posting",
+    }],
+  });
+  const result = await ingestRaw("counterparty-unmapped.csv", raw);
+
+  assert.equal(result.state, "needs_review");
+  assert.equal(result.commands.bankFacts.length, 1);
+  assert.equal(result.queue.length, 1);
+  assert.equal(result.queue[0].code, "COUNTERPARTY_ACCOUNT_MAPPING_MISSING");
+  assert.equal(result.coverageSegment.quality, "review_required");
+  assert.equal(result.coverageSegment.parsedRowCount, 1);
+  assert.equal(result.coverageSegment.queuedRowCount, 1);
 });
 
 test("bank fact commands contain movement truth and provenance, never guessed business purpose", async () => {
