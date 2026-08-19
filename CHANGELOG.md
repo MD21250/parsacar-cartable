@@ -7,6 +7,7 @@ All material changes to Parsacar Cartable are recorded here.
 ### Added
 
 - Add the Issue #99 Finance Core V2 persistence foundation for explicit obligations/claims, financial accounts, bank facts, many-to-many allocations, residuals, open commitments, internal transfers, cycle attribution, idempotency/revision receipts, non-destructive audit, and Manager-Private storage isolation without legacy backfill or runtime cutover.
+- Add the schema-free Issue #102 Inventory V2 domain slice with immutable item/receipt/lot provenance, append-only movements and corrections, explicit vehicle ownership-cycle consumption, idempotent commands, unresolved-cost handling, and Finance-owned cost-linkage intents.
 
 ### Fixed
 
