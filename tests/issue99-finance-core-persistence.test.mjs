@@ -538,6 +538,7 @@ test("obligation, bank-fact, and commitment lineage rejects incompatible or conf
     /superseded bank fact state requires canonical successor/,
   );
   assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id='bank-lineage'").get().c, 1);
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_fact_residuals_general_v2 WHERE bank_fact_id='bank-lineage'").get().c, 1);
   assert.throws(
     () => bankFact(db, {
       id: "bank-lineage-bad-reversal",
@@ -587,15 +588,27 @@ test("obligation, bank-fact, and commitment lineage rejects incompatible or conf
     }),
     /bank fact predecessor already has canonical replacement/,
   );
-  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id IN ('bank-lineage','bank-lineage-reversal')").get().c, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id IN ('bank-lineage','bank-lineage-reversal')").get().c, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_fact_residuals_general_v2 WHERE bank_fact_id IN ('bank-lineage','bank-lineage-reversal')").get().c, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_facts_v2 WHERE id IN ('bank-lineage','bank-lineage-reversal')").get().c, 2);
 
   bankFact(db, { id: "bank-supersede-source", accountId, direction: "outflow", amount: 300_000 });
   bankFact(db, { id: "bank-supersede-successor", accountId, direction: "outflow", amount: 310_000, supersedes: "bank-supersede-source" });
   db.prepare("UPDATE finance_bank_facts_v2 SET record_state='superseded',revision=1 WHERE id='bank-supersede-source'").run();
   assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id='bank-supersede-source'").get().c, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_fact_residuals_general_v2 WHERE bank_fact_id='bank-supersede-source'").get().c, 0);
   db.prepare("UPDATE finance_bank_facts_v2 SET record_state='active',revision=2 WHERE id='bank-supersede-source'").run();
   assert.equal(db.prepare("SELECT effective_state FROM finance_bank_fact_effective_states_v2 WHERE id='bank-supersede-source'").get().effective_state, "superseded");
-  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id='bank-supersede-successor'").get().c, 1);
+  assert.deepEqual(
+    plain(db.prepare(`SELECT gross_amount_rial,allocated_amount_rial,unallocated_amount_rial,effective_state
+      FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id='bank-supersede-successor'`).get()),
+    { gross_amount_rial: 310_000, allocated_amount_rial: 0, unallocated_amount_rial: 310_000, effective_state: "active" },
+  );
+  assert.deepEqual(
+    plain(db.prepare(`SELECT gross_amount_rial,allocated_amount_rial,unallocated_amount_rial,effective_state
+      FROM finance_bank_fact_residuals_general_v2 WHERE bank_fact_id='bank-supersede-successor'`).get()),
+    { gross_amount_rial: 310_000, allocated_amount_rial: 0, unallocated_amount_rial: 310_000, effective_state: "active" },
+  );
 
   const provider = party(db, "party-lineage-provider");
   openCommitment(db, { id: "commit-lineage", amount: 400_000, partyId: provider });

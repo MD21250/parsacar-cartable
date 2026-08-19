@@ -1342,8 +1342,8 @@ JOIN finance_bank_fact_effective_states_v2 outgoing ON outgoing.id=transfer_pair
 JOIN finance_bank_fact_effective_states_v2 incoming ON incoming.id=transfer_pair.inflow_bank_fact_id
 LEFT JOIN finance_obligation_lineage_states_v2 fee ON fee.id=transfer_pair.fee_obligation_id;
 
--- Restricted/core residual. Historical allocations remain stored, but only an
--- allocation whose bank fact and obligation both remain effective contributes.
+-- Restricted/core residual. Historical facts and allocations remain stored,
+-- but residual truth contains only active bank movement with effective allocations.
 CREATE VIEW IF NOT EXISTS `finance_bank_fact_residuals_v2` AS
 SELECT
   b.id AS bank_fact_id,
@@ -1380,7 +1380,7 @@ SELECT
   b.effective_state
 FROM finance_bank_fact_effective_states_v2 b
 LEFT JOIN finance_effective_allocations_v2 a ON a.bank_fact_id=b.id
-WHERE b.effective_state<>'superseded'
+WHERE b.effective_state='active'
 GROUP BY b.id;
 
 -- General Finance never receives Manager-Private rows, even as redacted
