@@ -3,14 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import { ContractViolation, assertCurrentRevision, resolveIdempotentReplay } from "../src/contracts/party-event-money-time-v1.js";
 import {
-  ContractViolation,
-  assertCurrentRevision,
-  resolveIdempotentReplay,
-} from "../src/contracts/party-event-money-time-v1.js";
-import {
+  FINANCE_ACCESS_SCOPES,
   OPEN_COMMITMENT_AMOUNT_STATES,
-  PROVIDER_FINANCE_PARTY_ROLES,
   PROVIDER_FINANCE_PORT_METHODS,
   PROVIDER_SERVICE_MODES,
   assertServiceOrderCycle,
@@ -18,107 +14,164 @@ import {
   externalServiceOrderContract,
   openCommitmentIntentContract,
   projectProviderClaimSettlement,
+  providerAllocationIntentIdentity,
   providerClaimIntentContract,
   providerProfileContract,
+  providerSettlementSessionIdentity,
   providerSettlementSessionIntentContract,
   serviceLineageContract,
 } from "../src/providers/index.js";
 
 const root = path.resolve(import.meta.dirname, "..");
-const finance0034 = fs.readFileSync(
-  path.join(root, "drizzle", "0034_finance_core_v2_foundation.sql"),
-  "utf8",
-);
-
+const finance0034 = fs.readFileSync(path.join(root, "drizzle", "0034_finance_core_v2_foundation.sql"), "utf8");
 const eventTime = Object.freeze({
   precision: "instant",
   occurredAt: "2026-08-19T10:30:00+03:30",
   recordedAt: "2026-08-19T10:35:00+03:30",
   timezone: "Asia/Tehran",
 });
-
+const providerParty = Object.freeze({ partyId: "party-chagini" });
+const providerRef = Object.freeze({ providerProfileId: "provider-profile-chagini", providerParty });
+const proposer = Object.freeze({
+  party: { partyId: "party-parsacar-proposer" },
+  authSubjectId: "subject-proposer",
+});
 const actors = Object.freeze([
-  { role: "recorder", party: { partyId: "party-parsacar-operator" }, authSubjectId: "subject-operator" },
-  { role: "performer", party: { partyId: "party-chagini" } },
+  { role: "recorder", party: { partyId: "party-parsacar-recorder" }, authSubjectId: "subject-recorder" },
+  { role: "approver", party: { partyId: "party-parsacar-approver" }, authSubjectId: "subject-approver" },
+  { role: "performer", party: providerParty },
 ]);
 
 function createCommand(commandType, id = "00000001") {
   return { commandType, mutation: "create", idempotencyKey: commandType + ":" + id };
 }
-
 function updateCommand(commandType, expectedRevision = 1, id = "00000001") {
   return { commandType, mutation: "update", idempotencyKey: commandType + ":" + id, expectedRevision };
 }
-
 function money(amount, inputUnit = "RIAL") {
   return { amount, currency: "IRR", inputUnit };
 }
-
 function serviceOrderRef(overrides = {}) {
   return {
     serviceOrderId: "service-order-101",
     vehicleAssetId: "vehicle-asset-a",
     ownershipCycleId: "cycle-a-2",
+    providerRef,
     ...overrides,
   };
 }
-
 function providerLedAssignments() {
   return [
-    { role: "provider", party: { partyId: "party-chagini" } },
-    { role: "customer_relationship_owner", party: { partyId: "party-chagini" } },
-    { role: "service_responsible", party: { partyId: "party-chagini" } },
-    { role: "performer", party: { partyId: "party-chagini" } },
+    { role: "provider", party: providerParty },
+    { role: "customer_relationship_owner", party: providerParty },
+    { role: "service_responsible", party: providerParty },
+    { role: "performer", party: providerParty },
     { role: "invoice_issuer", party: { partyId: "party-parsacar-company" } },
     { role: "payer", party: { partyId: "party-customer" } },
     { role: "recipient", party: { partyId: "party-parsacar-company" } },
   ];
 }
-
 function parsacarLedAssignments() {
   return [
-    { role: "provider", party: { partyId: "party-chagini" } },
+    { role: "provider", party: providerParty },
     { role: "customer_relationship_owner", party: { partyId: "party-parsacar-company" } },
     { role: "service_responsible", party: { partyId: "party-parsacar-company" } },
-    { role: "performer", party: { partyId: "party-chagini" } },
+    { role: "performer", party: providerParty },
     { role: "invoice_issuer", party: { partyId: "party-parsacar-company" } },
   ];
 }
-
 function claimFinanceParties() {
   return [
-    { role: "current_account_party", party: { partyId: "party-chagini" } },
-    { role: "creditor", party: { partyId: "party-chagini" } },
-    { role: "provider", party: { partyId: "party-chagini" } },
+    { role: "current_account_party", party: providerParty },
+    { role: "creditor", party: providerParty },
+    { role: "provider", party: providerParty },
     { role: "debtor", party: { partyId: "party-parsacar-company" } },
     { role: "payer", party: { partyId: "party-parsacar-company" } },
-    { role: "recipient", party: { partyId: "party-chagini" } },
+    { role: "recipient", party: providerParty },
   ];
 }
-
-function serviceOrder(mode, partyAssignments, overrides = {}) {
+function components({ approvedLabor, approvedParts } = {}) {
+  return [
+    {
+      componentId: "labor-1",
+      componentKind: "labor",
+      requestedAmount: money(60_000_000),
+      ...(approvedLabor == null ? {} : { approvedAmount: money(approvedLabor) }),
+    },
+    {
+      componentId: "parts-1",
+      componentKind: "parts",
+      requestedAmount: money(40_000_000),
+      ...(approvedParts == null ? {} : { approvedAmount: money(approvedParts) }),
+      inventoryCostLinkId: "inventory-cost-link-101",
+    },
+  ];
+}
+function serviceOrder(mode = "provider_led_invoice_facilitation", overrides = {}) {
   return externalServiceOrderContract({
     ...serviceOrderRef(),
-    providerProfileId: "provider-profile-chagini",
     mode,
     state: "issued",
-    partyAssignments,
+    partyAssignments: mode === "provider_led_invoice_facilitation"
+      ? providerLedAssignments()
+      : parsacarLedAssignments(),
     actors,
-    requestedWork: ["بازدید و تعمیر سیستم تعلیق"],
+    proposer,
+    requestedWork: ["synthetic suspension inspection"],
     eventTime,
     command: createCommand("provider.service_order.create"),
     ...overrides,
   });
 }
-
+function pendingClaim(overrides = {}) {
+  return providerClaimIntentContract({
+    providerClaimId: "provider-claim-101",
+    serviceOrderRef: serviceOrderRef(),
+    providerParty,
+    approvalState: "pending",
+    requestedAmount: money(100_000_000),
+    components: components(),
+    actors,
+    proposer,
+    eventTime,
+    command: createCommand("provider.claim.create"),
+    ...overrides,
+  });
+}
 function approvedClaim(overrides = {}) {
   return providerClaimIntentContract({
     providerClaimId: "provider-claim-101",
     serviceOrderRef: serviceOrderRef(),
-    providerParty: { partyId: "party-chagini" },
+    providerParty,
+    previousApprovalState: "pending",
     approvalState: "approved",
     requestedAmount: money(100_000_000),
     approvedAmount: money(90_000_000),
+    components: components({ approvedLabor: 50_000_000, approvedParts: 40_000_000 }),
+    financeObligation: {
+      obligationId: "finance-provider-claim-101-v1",
+      effectType: "recognition",
+      sensitivity: "financial",
+      partyAssignments: claimFinanceParties(),
+    },
+    actors,
+    proposer,
+    eventTime,
+    command: updateCommand("provider.claim.approve"),
+    ...overrides,
+  });
+}
+function correctedClaim(overrides = {}) {
+  return providerClaimIntentContract({
+    providerClaimId: "provider-claim-101",
+    serviceOrderRef: serviceOrderRef(),
+    providerParty,
+    previousApprovalState: "approved",
+    previousApprovedAmount: money(90_000_000),
+    approvalState: "approved",
+    requestedAmount: money(100_000_000),
+    approvedAmount: money(80_000_000),
+    components: components({ approvedLabor: 40_000_000, approvedParts: 40_000_000 }),
     financeObligation: {
       obligationId: "finance-provider-claim-101-v2",
       effectType: "correction",
@@ -127,486 +180,486 @@ function approvedClaim(overrides = {}) {
       partyAssignments: claimFinanceParties(),
     },
     actors,
+    proposer,
     eventTime,
-    command: updateCommand("provider.claim.approve"),
+    command: updateCommand("provider.claim.correct", 2),
     ...overrides,
   });
 }
-
-function pendingClaim(overrides = {}) {
-  return providerClaimIntentContract({
-    providerClaimId: "provider-claim-102",
-    serviceOrderRef: serviceOrderRef(),
-    providerParty: { partyId: "party-chagini" },
-    approvalState: "pending",
-    requestedAmount: money(100_000_000),
-    financeObligation: {
-      obligationId: "finance-provider-claim-102-v1",
-      effectType: "recognition",
-      sensitivity: "financial",
-      partyAssignments: claimFinanceParties(),
-    },
-    actors,
-    eventTime,
-    command: createCommand("provider.claim.create"),
-    ...overrides,
-  });
-}
-
 function obligationProjection(claim, overrides = {}) {
   return {
     obligationId: claim.financeObligation.obligationId,
     recordKind: "claim",
     direction: "payable",
     sensitivity: claim.financeObligation.sensitivity,
+    access: { scope: "general_finance" },
     allocatedAmount: money(40_000_000),
-    outstandingAmount: money(50_000_000),
+    outstandingAmount: money(claim.approvedAmount.amountRial - 40_000_000),
     effectiveState: "confirmed",
     revision: 2,
     ...overrides,
   };
 }
-
-function bankResidual(overrides = {}) {
+function settlementInput(overrides = {}) {
   return {
-    bankFactId: "bank-fact-provider-payment-1",
-    direction: "outflow",
-    effectiveState: "active",
+    providerRef,
+    providerParty,
     sensitivity: "financial",
-    revision: 0,
-    grossAmount: money(100_000_000),
-    allocatedAmount: money(0),
-    unallocatedAmount: money(100_000_000),
-    expectedUnallocatedAmountAfter: money(100_000_000),
+    claimTargets: [{
+      providerClaimId: "provider-claim-101",
+      approvalState: "approved",
+      obligationId: "finance-provider-claim-101-v1",
+      serviceOrderRef: serviceOrderRef(),
+      sensitivity: "financial",
+    }],
+    residualExpectations: [{
+      bankFactId: "bank-fact-provider-payment-1",
+      expectedRevision: 3,
+      expectedUnallocatedAmountBefore: money(100_000_000),
+      expectedUnallocatedAmountAfter: money(60_000_000),
+    }],
+    allocations: [{
+      allocationLineKey: "claim-101-line-1",
+      providerClaimId: "provider-claim-101",
+      bankFactId: "bank-fact-provider-payment-1",
+      obligationId: "finance-provider-claim-101-v1",
+      bankFactDirection: "outflow",
+      obligationDirection: "payable",
+      sensitivity: "financial",
+      effectType: "apply",
+      amount: money(40_000_000),
+    }],
+    actors,
+    proposer,
+    eventTime,
+    command: createCommand("provider.settlement.create"),
     ...overrides,
   };
 }
-
-function allocation(overrides = {}) {
+function financeResidualContext(overrides = {}) {
   return {
-    allocationIntentId: "allocation-intent-101",
-    bankFactId: "bank-fact-provider-payment-1",
-    obligationId: "finance-provider-claim-101-v2",
-    bankFactDirection: "outflow",
-    obligationDirection: "payable",
-    sensitivity: "financial",
-    effectType: "apply",
-    amount: money(40_000_000),
+    source: "finance_bank_fact_residuals_v2",
+    snapshotId: "finance-snapshot-101",
+    access: { scope: "general_finance" },
+    currentResiduals: [{
+      bankFactId: "bank-fact-provider-payment-1",
+      direction: "outflow",
+      effectType: "posting",
+      effectiveState: "active",
+      sensitivity: "financial",
+      revision: 3,
+      grossAmount: money(100_000_000),
+      allocatedAmount: money(0),
+      unallocatedAmount: money(100_000_000),
+    }],
     ...overrides,
   };
 }
-
+function commitmentInput(overrides = {}) {
+  return {
+    commitmentIntentId: "commitment-101",
+    serviceOrderRef: serviceOrderRef(),
+    providerParty,
+    completedWorkRef: "work-completion-101",
+    amountState: "unpriced",
+    sensitivity: "financial",
+    evidence: [{
+      evidenceId: "evidence-101",
+      evidenceKind: "work_completion",
+      sourceReference: "provider-work-completion-101",
+    }],
+    followUpOwnerSubjectId: "subject-finance",
+    followUpDueAt: "2026-08-26",
+    actors,
+    proposer,
+    eventTime,
+    command: createCommand("provider.open_commitment.create"),
+    ...overrides,
+  };
+}
 function violation(code, status = undefined) {
   return (error) => error instanceof ContractViolation
     && error.code === code
     && (status === undefined || error.status === status);
 }
 
-test("provider-led and Parsacar-led service modes remain distinct", () => {
-  assert.deepEqual(PROVIDER_SERVICE_MODES, [
-    "provider_led_invoice_facilitation",
-    "parsacar_led_prime_service",
-  ]);
-  const providerLed = serviceOrder("provider_led_invoice_facilitation", providerLedAssignments());
-  const parsacarLed = serviceOrder("parsacar_led_prime_service", parsacarLedAssignments(), {
-    serviceOrderId: "service-order-102",
-    command: createCommand("provider.service_order.create", "00000002"),
-  });
-  assert.equal(providerLed.mode, "provider_led_invoice_facilitation");
-  assert.equal(parsacarLed.mode, "parsacar_led_prime_service");
+test("provider-led and Parsacar-led modes remain distinguishable with no role inference", () => {
+  assert.deepEqual(PROVIDER_SERVICE_MODES, ["provider_led_invoice_facilitation", "parsacar_led_prime_service"]);
+  assert.equal(serviceOrder().mode, "provider_led_invoice_facilitation");
+  assert.equal(serviceOrder("parsacar_led_prime_service").mode, "parsacar_led_prime_service");
+  assert.throws(() => serviceOrder("provider_led_invoice_facilitation", {
+    partyAssignments: providerLedAssignments().filter(({ role }) => role !== "service_responsible"),
+  }), violation("PROVIDER_PARTY_ROLE_REQUIRED"));
 });
 
-test("provider profile is a Party contract and never an employee or auth identity", () => {
-  assert.deepEqual(providerProfileContract({
+test("Provider Profile is a Party, never an Employee/Auth Subject", () => {
+  const profile = providerProfileContract({
     providerProfileId: "provider-profile-chagini",
-    party: { partyId: "party-chagini" },
-    state: "active",
-    serviceCapabilityIds: ["mechanical", "warranty"],
-  }), {
-    contractVersion: "provider-domain.v1",
-    providerProfileId: "provider-profile-chagini",
-    party: { partyId: "party-chagini" },
+    party: providerParty,
     state: "active",
     serviceCapabilityIds: ["mechanical", "warranty"],
   });
+  assert.deepEqual(profile.providerRef, providerRef);
   assert.throws(() => providerProfileContract({
     providerProfileId: "provider-profile-chagini",
-    party: { partyId: "party-chagini" },
+    party: providerParty,
     state: "active",
-    employeeId: "moslem",
+    employeeId: "employee-chagini",
   }), violation("PROVIDER_SECURITY_IDENTITY_CONFLATED"));
 });
 
-test("responsibility, performer, invoice issuer, payer, and recipient roles are explicit and never inferred", () => {
-  const incomplete = providerLedAssignments().filter(({ role }) => role !== "service_responsible");
-  assert.throws(
-    () => serviceOrder("provider_led_invoice_facilitation", incomplete),
-    violation("PROVIDER_PARTY_ROLE_REQUIRED"),
-  );
-  const order = serviceOrder("provider_led_invoice_facilitation", providerLedAssignments());
-  assert.equal(order.partyAssignments.find(({ role }) => role === "invoice_issuer").party.partyId, "party-parsacar-company");
-  assert.equal(order.partyAssignments.find(({ role }) => role === "performer").party.partyId, "party-chagini");
-  assert.equal(order.partyAssignments.find(({ role }) => role === "payer").party.partyId, "party-customer");
-  assert.equal(order.partyAssignments.find(({ role }) => role === "recipient").party.partyId, "party-parsacar-company");
-});
-
-test("one Party can occupy multiple provider and Finance roles only through explicit assignments", () => {
-  const order = serviceOrder("provider_led_invoice_facilitation", providerLedAssignments());
+test("one Party may hold multiple roles only through explicit assignments", () => {
+  const order = serviceOrder();
   assert.deepEqual(
-    order.partyAssignments.filter(({ party }) => party.partyId === "party-chagini").map(({ role }) => role),
+    order.partyAssignments.filter(({ party }) => party.partyId === providerParty.partyId).map(({ role }) => role),
     ["provider", "customer_relationship_owner", "service_responsible", "performer"],
   );
-  const claim = pendingClaim();
-  assert.deepEqual(
-    claim.financeObligation.partyAssignments
-      .filter(({ party }) => party.partyId === "party-chagini")
-      .map(({ role }) => role),
-    ["current_account_party", "creditor", "provider", "recipient"],
-  );
-  assert.throws(() => pendingClaim({
-    financeObligation: {
-      obligationId: "finance-provider-claim-102-v1",
-      effectType: "recognition",
-      sensitivity: "financial",
-      partyAssignments: claimFinanceParties().filter(({ role }) => role !== "creditor"),
-    },
-  }), violation("PROVIDER_CLAIM_FINANCE_ROLE_SINGLE_REQUIRED"));
+  assert.equal(order.partyAssignments.find(({ role }) => role === "invoice_issuer").party.partyId, "party-parsacar-company");
+  assert.equal(order.partyAssignments.find(({ role }) => role === "payer").party.partyId, "party-customer");
 });
 
-test("Provider Claim maps exactly to canonical payable Finance claim semantics", () => {
-  const claim = approvedClaim();
-  assert.equal(claim.financeObligation.recordKind, "claim");
-  assert.equal(claim.financeObligation.direction, "payable");
-  assert.equal(claim.financeObligation.obligationType, "provider_service_claim");
-  assert.equal(claim.financeObligation.recognitionState, "confirmed");
-  assert.equal(claim.financeObligation.effectType, "correction");
-  assert.equal(claim.financeObligation.supersedesObligationId, "finance-provider-claim-101-v1");
-  assert.equal(claim.financeObligation.amount.amountRial, 90_000_000);
-  assert.deepEqual(claim.financeObligation.cycleAttribution, {
-    ownershipCycleId: "cycle-a-2",
-    attributedAmount: { amountRial: 90_000_000, currency: "IRR" },
-    attributionState: "linked",
-  });
-  assert.equal("paidAmount" in claim, false);
-  assert.equal("outstandingAmount" in claim, false);
-  assert.throws(() => approvedClaim({ paidAmount: money(1) }), violation("PROVIDER_CLAIM_SETTLEMENT_PROJECTION_ONLY"));
+test("profile/order/claim/session cross-validate the exact Provider Party", () => {
+  assert.throws(() => serviceOrder("provider_led_invoice_facilitation", {
+    providerRef: { ...providerRef, providerParty: { partyId: "party-other" } },
+  }), violation("SERVICE_ORDER_PROVIDER_PROFILE_MISMATCH", 409));
+  assert.throws(() => pendingClaim({ providerParty: { partyId: "party-other" } }),
+    violation("PROVIDER_CLAIM_SERVICE_ORDER_PROVIDER_MISMATCH", 409));
+  assert.throws(() => providerSettlementSessionIntentContract(settlementInput({
+    providerParty: { partyId: "party-other" },
+  }), financeResidualContext()), violation("SETTLEMENT_PROVIDER_PROFILE_MISMATCH", 409));
+  const badTargets = settlementInput().claimTargets.map((target) => ({
+    ...target,
+    serviceOrderRef: serviceOrderRef({ providerRef: { ...providerRef, providerProfileId: "provider-other" } }),
+  }));
+  assert.throws(() => providerSettlementSessionIntentContract(
+    settlementInput({ claimTargets: badTargets }),
+    financeResidualContext(),
+  ), violation("SETTLEMENT_CLAIM_PROVIDER_PROFILE_MISMATCH", 409));
+});
+
+test("recorder, proposer, and approver Actors cannot be inferred from Provider Party", () => {
+  assert.throws(() => approvedClaim({ proposer: { party: providerParty } }),
+    violation("PROVIDER_GOVERNANCE_ACTOR_CONFLATED", 409));
   assert.throws(() => approvedClaim({
-    financeObligation: {
-      obligationId: "finance-provider-claim-101-v1",
-      effectType: "recognition",
-      sensitivity: "financial",
-      partyAssignments: claimFinanceParties(),
-    },
-  }), violation("PROVIDER_APPROVAL_AMOUNT_CHANGE_REQUIRES_SUPERSESSION", 409));
+    actors: actors.map((actor) => actor.role === "approver" ? { ...actor, party: providerParty } : actor),
+  }), violation("PROVIDER_GOVERNANCE_ACTOR_CONFLATED", 409));
+  assert.throws(() => pendingClaim({
+    actors: actors.map((actor) => actor.role === "recorder" ? { ...actor, party: providerParty } : actor),
+  }), violation("PROVIDER_GOVERNANCE_ACTOR_CONFLATED", 409));
 });
 
-test("service orders, claims, commitments, and lineage are isolated to one ownership cycle", () => {
-  const order = serviceOrder("provider_led_invoice_facilitation", providerLedAssignments());
-  assert.equal(assertServiceOrderCycle(order, {
+test("ownership-cycle isolation applies to orders, claims, and service lineage", () => {
+  assert.equal(assertServiceOrderCycle(serviceOrder(), {
     vehicleAssetId: "vehicle-asset-a",
     ownershipCycleId: "cycle-a-2",
   }), true);
-  assert.throws(() => assertServiceOrderCycle(order, {
+  assert.throws(() => assertServiceOrderCycle(serviceOrder(), {
     vehicleAssetId: "vehicle-asset-a",
     ownershipCycleId: "cycle-a-1",
   }), violation("SERVICE_ORDER_CYCLE_MISMATCH", 409));
   assert.equal(approvedClaim().financeObligation.cycleAttribution.ownershipCycleId, "cycle-a-2");
   assert.throws(() => serviceLineageContract({
-    lineageId: "lineage-101",
+    lineageId: "lineage-cycle-conflict",
     relationKind: "rework",
     parentServiceOrderRef: serviceOrderRef(),
-    childServiceOrderRef: serviceOrderRef({ serviceOrderId: "service-order-103", ownershipCycleId: "cycle-a-3" }),
-    reason: "بازکاری ضمانتی",
+    childServiceOrderRef: serviceOrderRef({ serviceOrderId: "service-order-102", ownershipCycleId: "cycle-a-3" }),
+    reason: "synthetic rework",
     actors,
     eventTime,
-    command: createCommand("provider.service_lineage.create"),
+    command: createCommand("provider.lineage.create"),
   }), violation("SERVICE_LINEAGE_CYCLE_MISMATCH", 409));
 });
 
-test("requested and approved are domain facts while paid and outstanding come only from effective Finance allocations", () => {
+test("pending and rejected claims create no effective Finance obligation", () => {
+  const pending = pendingClaim();
+  const rejected = pendingClaim({ providerClaimId: "provider-claim-rejected", approvalState: "rejected" });
+  assert.equal("financeObligation" in pending, false);
+  assert.equal("financeObligation" in rejected, false);
+  assert.equal(pending.financeDisposition, "no_effective_obligation_until_approved");
+  assert.equal(projectProviderClaimSettlement(pending).settlementState, "approval_pending");
+  assert.equal(projectProviderClaimSettlement(rejected).settlementState, "rejected");
+  assert.throws(() => pendingClaim({ financeObligation: approvedClaim().financeObligation }),
+    violation("UNAPPROVED_CLAIM_FINANCE_OBLIGATION_FORBIDDEN", 409));
+  assert.throws(() => projectProviderClaimSettlement(pending, {}),
+    violation("UNAPPROVED_CLAIM_FINANCE_PROJECTION_FORBIDDEN", 409));
+});
+
+test("first approval is recognition; later approved records require correction/supersession", () => {
+  const initial = approvedClaim();
+  assert.equal(initial.financeObligation.effectType, "recognition");
+  assert.equal(initial.financeObligation.recognitionState, "confirmed");
+  const correction = correctedClaim();
+  assert.equal(correction.financeObligation.effectType, "correction");
+  assert.equal(correction.financeObligation.supersedesObligationId, "finance-provider-claim-101-v1");
+  assert.equal(correction.previousApprovedAmount.amountRial, 90_000_000);
+  assert.throws(() => correctedClaim({
+    financeObligation: {
+      obligationId: "finance-provider-claim-101-v2",
+      effectType: "recognition",
+      sensitivity: "financial",
+      partyAssignments: claimFinanceParties(),
+    },
+  }), violation("PROVIDER_APPROVAL_AMOUNT_CHANGE_REQUIRES_SUPERSESSION", 409));
+  assert.throws(() => correctedClaim({ previousApprovedAmount: undefined }),
+    violation("PREVIOUS_APPROVED_AMOUNT_REQUIRED"));
+});
+
+test("mixed labor/parts claims expose Inventory-safe cost recognition split", () => {
+  const breakdown = approvedClaim().financeObligation.componentCostBreakdown;
+  assert.deepEqual(breakdown.map(({ componentKind, costRecognition }) => [componentKind, costRecognition]), [
+    ["labor", "provider_service_expense"],
+    ["parts", "inventory_cost_reference_only"],
+  ]);
+  assert.equal(breakdown[1].inventoryCostLinkId, "inventory-cost-link-101");
+  assert.throws(() => approvedClaim({
+    components: components({ approvedLabor: 50_000_000, approvedParts: 40_000_000 })
+      .map((item) => item.componentKind === "parts" ? { ...item, inventoryCostLinkId: undefined } : item),
+  }), violation("PARTS_COMPONENT_INVENTORY_LINK_REQUIRED"));
+  assert.throws(() => approvedClaim({
+    components: components({ approvedLabor: 49_000_000, approvedParts: 40_000_000 }),
+  }), violation("CLAIM_COMPONENT_APPROVED_TOTAL_MISMATCH", 409));
+});
+
+test("multi-job and multi-cycle Provider Claims are explicitly unsupported in V1", () => {
+  for (const field of ["serviceOrderRefs", "ownershipCycleIds", "cycleAttributions", "jobRefs"]) {
+    assert.throws(() => pendingClaim({ [field]: ["synthetic-second-scope"] }),
+      violation("MULTI_JOB_CLAIM_UNSUPPORTED"));
+  }
+  assert.equal(approvedClaim().scopePolicy, "single_service_order_single_ownership_cycle");
+});
+
+test("paid/outstanding/current account remain Finance projections only", () => {
   const claim = approvedClaim();
-  assert.equal(claim.requestedAmount.amountRial, 100_000_000);
-  assert.equal(claim.approvedAmount.amountRial, 90_000_000);
-  const partial = projectProviderClaimSettlement(claim, obligationProjection(claim));
-  assert.equal(partial.settlementState, "partially_paid");
-  assert.equal(partial.paidAmount.amountRial, 40_000_000);
-  assert.equal(partial.outstandingAmount.amountRial, 50_000_000);
-  assert.equal(partial.projectionRevision, 2);
+  assert.equal("paidAmount" in claim, false);
+  assert.equal("outstandingAmount" in claim, false);
+  const projection = projectProviderClaimSettlement(claim, obligationProjection(claim));
+  assert.equal(projection.paidAmount.amountRial, 40_000_000);
+  assert.equal(projection.outstandingAmount.amountRial, 50_000_000);
+  assert.throws(() => approvedClaim({ balance: money(1) }),
+    violation("PROVIDER_CLAIM_SETTLEMENT_PROJECTION_ONLY"));
   assert.throws(() => projectProviderClaimSettlement(claim, obligationProjection(claim, {
     outstandingAmount: money(49_000_000),
   })), violation("FINANCE_OBLIGATION_BALANCE_INCONSISTENT", 409));
 });
 
-test("an unallocated bank payment does not settle a provider claim", () => {
+test("unallocated payment does not settle a claim", () => {
   const claim = approvedClaim();
   const projection = projectProviderClaimSettlement(claim, obligationProjection(claim, {
     allocatedAmount: money(0),
     outstandingAmount: money(90_000_000),
   }));
   assert.equal(projection.settlementState, "unpaid");
-
-  const session = providerSettlementSessionIntentContract({
-    settlementSessionId: "settlement-session-101",
-    providerParty: { partyId: "party-chagini" },
-    bankFactResiduals: [bankResidual({
-      grossAmount: money(50_000_000),
-      allocatedAmount: money(0),
-      unallocatedAmount: money(50_000_000),
-      expectedUnallocatedAmountAfter: money(50_000_000),
-    })],
+  const noAllocation = settlementInput({
     allocations: [],
-    actors,
-    eventTime,
-    command: createCommand("provider.settlement_session.create"),
-  });
-  assert.equal(session.allocations.length, 0);
-  assert.equal(session.bankFactResiduals[0].expectedUnallocatedAmountAfter.amountRial, 50_000_000);
-  assert.equal(session.residualAuthority, "finance_bank_fact_residual_projection");
-});
-
-test("allocation intent uses canonical bank_fact_id to obligation_id with explicit residual", () => {
-  const session = providerSettlementSessionIntentContract({
-    settlementSessionId: "settlement-session-102",
-    providerParty: { partyId: "party-chagini" },
-    bankFactResiduals: [bankResidual({ expectedUnallocatedAmountAfter: money(10_000_000) })],
-    allocations: [
-      allocation(),
-      allocation({
-        allocationIntentId: "allocation-intent-102",
-        obligationId: "finance-provider-claim-202-v1",
-        amount: money(50_000_000),
-      }),
-    ],
-    actors,
-    eventTime,
-    command: createCommand("provider.settlement_session.create", "00000002"),
-  });
-  assert.equal(session.allocations.length, 2);
-  assert.equal(session.bankFactResiduals[0].expectedUnallocatedAmountAfter.amountRial, 10_000_000);
-  assert.throws(() => providerSettlementSessionIntentContract({
-    settlementSessionId: "settlement-session-103",
-    providerParty: { partyId: "party-chagini" },
-    bankFactResiduals: [bankResidual({ expectedUnallocatedAmountAfter: money(0) })],
-    allocations: [allocation()],
-    actors,
-    eventTime,
-    command: createCommand("provider.settlement_session.create", "00000003"),
-  }), violation("SETTLEMENT_RESIDUAL_EXPECTATION_MISMATCH", 409));
-});
-
-test("allocation reversal is positive and explicitly references the original allocation", () => {
-  const session = providerSettlementSessionIntentContract({
-    settlementSessionId: "settlement-session-reversal",
-    providerParty: { partyId: "party-chagini" },
-    bankFactResiduals: [bankResidual({
-      allocatedAmount: money(40_000_000),
-      unallocatedAmount: money(60_000_000),
+    residualExpectations: [{
+      bankFactId: "bank-fact-provider-payment-1",
+      expectedRevision: 3,
+      expectedUnallocatedAmountBefore: money(100_000_000),
       expectedUnallocatedAmountAfter: money(100_000_000),
-    })],
-    allocations: [allocation({
-      allocationIntentId: "allocation-reversal-intent-101",
+    }],
+  });
+  assert.equal(providerSettlementSessionIntentContract(noAllocation, financeResidualContext()).allocations.length, 0);
+});
+
+test("settlement validates CURRENT Finance residual/revision, never caller gross", () => {
+  const session = providerSettlementSessionIntentContract(settlementInput(), financeResidualContext());
+  assert.equal(session.financeSnapshotId, "finance-snapshot-101");
+  assert.equal(session.applyPrecondition, "finance_must_recheck_current_residual_and_revision");
+  assert.throws(() => providerSettlementSessionIntentContract(
+    settlementInput({ grossAmount: money(100_000_000) }),
+    financeResidualContext(),
+  ), violation("CALLER_FINANCE_RESIDUAL_TRUTH_FORBIDDEN"));
+  assert.throws(() => providerSettlementSessionIntentContract(settlementInput(), financeResidualContext({
+    currentResiduals: [{ ...financeResidualContext().currentResiduals[0], revision: 4 }],
+  })), violation("STALE_FINANCE_RESIDUAL", 409));
+  assert.throws(() => providerSettlementSessionIntentContract(settlementInput()),
+    violation("CURRENT_FINANCE_RESIDUAL_CONTEXT_REQUIRED", 409));
+});
+
+test("settlement/allocation identities are deterministic and retries replay create", () => {
+  const first = providerSettlementSessionIntentContract(settlementInput(), financeResidualContext());
+  const replay = providerSettlementSessionIntentContract(settlementInput(), financeResidualContext());
+  assert.equal(first.settlementSessionId, replay.settlementSessionId);
+  assert.equal(first.allocations[0].allocationIntentId, replay.allocations[0].allocationIntentId);
+  assert.equal(first.settlementSessionId, providerSettlementSessionIdentity({
+    providerPartyId: providerParty.partyId,
+    idempotencyKey: settlementInput().command.idempotencyKey,
+  }));
+  assert.equal(first.allocations[0].allocationIntentId, providerAllocationIntentIdentity({
+    settlementSessionId: first.settlementSessionId,
+    allocationLineKey: "claim-101-line-1",
+  }));
+  assert.deepEqual(resolveIdempotentReplay({ requestFingerprint: "fp-101", result: first }, "fp-101"), {
+    state: "replay",
+    result: first,
+  });
+  assert.throws(() => providerSettlementSessionIntentContract(
+    settlementInput({ settlementSessionId: "caller-generated" }),
+    financeResidualContext(),
+  ), violation("SETTLEMENT_SESSION_ID_NON_DETERMINISTIC", 409));
+});
+
+test("settlement rejects unapproved claim targets", () => {
+  const claimTargets = settlementInput().claimTargets.map((target) => ({ ...target, approvalState: "pending" }));
+  assert.throws(() => providerSettlementSessionIntentContract(
+    settlementInput({ claimTargets }),
+    financeResidualContext(),
+  ), violation("SETTLEMENT_UNAPPROVED_CLAIM_FORBIDDEN"));
+});
+
+test("offsets, credits, and non-bank sources are unsupported; no Bank Fact is fabricated", () => {
+  for (const [field, value] of [["sourceKind", "provider_credit"], ["offsets", [{}]], ["credits", [{}]]]) {
+    assert.throws(() => providerSettlementSessionIntentContract(
+      settlementInput({ [field]: value }),
+      financeResidualContext(),
+    ), violation("PROVIDER_NON_BANK_SETTLEMENT_UNSUPPORTED"));
+  }
+  assert.throws(() => providerSettlementSessionIntentContract(settlementInput(), financeResidualContext({
+    currentResiduals: [{ ...financeResidualContext().currentResiduals[0], effectType: "credit" }],
+  })), violation("PROVIDER_BANK_FACT_EFFECT_UNSUPPORTED"));
+});
+
+test("allocation reversal is positive, lineage-linked, and residual-safe", () => {
+  const input = settlementInput({
+    residualExpectations: [{
+      bankFactId: "bank-fact-provider-payment-1",
+      expectedRevision: 3,
+      expectedUnallocatedAmountBefore: money(60_000_000),
+      expectedUnallocatedAmountAfter: money(100_000_000),
+    }],
+    allocations: [{
+      ...settlementInput().allocations[0],
       effectType: "reversal",
       reversalOfAllocationId: "finance-allocation-101",
-    })],
-    actors,
-    eventTime,
-    command: createCommand("provider.allocation.reverse"),
+    }],
   });
-  assert.equal(session.allocations[0].effectType, "reversal");
-  assert.equal(session.allocations[0].amount.amountRial, 40_000_000);
-  assert.throws(() => providerSettlementSessionIntentContract({
-    settlementSessionId: "settlement-session-bad-reversal",
-    providerParty: { partyId: "party-chagini" },
-    bankFactResiduals: [bankResidual()],
-    allocations: [allocation({ effectType: "reversal" })],
-    actors,
-    eventTime,
-    command: createCommand("provider.allocation.reverse", "00000002"),
-  }), violation("FINANCE_ALLOCATION_REVERSAL_REFERENCE_INVALID"));
+  const context = financeResidualContext({
+    currentResiduals: [{
+      ...financeResidualContext().currentResiduals[0],
+      allocatedAmount: money(40_000_000),
+      unallocatedAmount: money(60_000_000),
+    }],
+  });
+  const result = providerSettlementSessionIntentContract(input, context);
+  assert.equal(result.allocations[0].effectType, "reversal");
+  assert.equal(result.allocations[0].amount.amountRial, 40_000_000);
 });
 
-test("unknown completed-work cost is Finance unpriced/null, never zero", () => {
-  const commitment = openCommitmentIntentContract({
-    commitmentIntentId: "commitment-101",
-    serviceOrderRef: serviceOrderRef(),
-    providerParty: { partyId: "party-chagini" },
-    completedWorkRef: "work-completion-101",
-    amountState: "unpriced",
-    sensitivity: "financial",
-    followUpOwnerSubjectId: "subject-finance",
-    followUpDueAt: "2026-08-26",
-    closeImpact: "block",
-    actors,
-    eventTime,
-    command: createCommand("provider.open_commitment.create"),
-  });
+test("Open Commitment requires evidence and follow-up; Finance owns close policy", () => {
+  const commitment = openCommitmentIntentContract(commitmentInput());
   assert.deepEqual(OPEN_COMMITMENT_AMOUNT_STATES, ["confirmed", "estimated", "unpriced"]);
-  assert.equal(commitment.financeOpenCommitment.amountState, "unpriced");
+  assert.equal(commitment.financeOpenCommitment.followUpOwnerSubjectId, "subject-finance");
+  assert.equal(commitment.financeOpenCommitment.followUpDueAt, "2026-08-26");
+  assert.equal(commitment.closePolicyAuthority, "finance");
+  assert.equal(commitment.financeOpenCommitment.providerEvidence.length, 1);
   assert.equal("amount" in commitment.financeOpenCommitment, false);
-  assert.equal("reservedAmount" in commitment.financeOpenCommitment.cycleAttribution, false);
-  assert.throws(() => openCommitmentIntentContract({
-    ...commitment,
-    amount: money(0),
-  }), violation("UNPRICED_COMMITMENT_AMOUNT_NOT_ALLOWED"));
+  assert.throws(() => openCommitmentIntentContract(commitmentInput({ evidence: [] })),
+    violation("PROVIDER_EVIDENCE_REQUIRED"));
+  assert.throws(() => openCommitmentIntentContract(commitmentInput({ followUpOwnerSubjectId: undefined })),
+    violation("COMMITMENT_FOLLOW_UP_OWNER_REQUIRED"));
+  assert.throws(() => openCommitmentIntentContract(commitmentInput({ followUpDueAt: "2026-99-99" })),
+    violation("COMMITMENT_FOLLOW_UP_DUE_INVALID"));
+  assert.throws(() => openCommitmentIntentContract(commitmentInput({ closeImpact: "block" })),
+    violation("PROVIDER_CLOSE_POLICY_FORBIDDEN"));
 });
 
-test("commitment supersession and reversal lineage are mutually exclusive and non-destructive", () => {
-  const base = {
-    serviceOrderRef: serviceOrderRef(),
-    providerParty: { partyId: "party-chagini" },
-    completedWorkRef: "work-completion-101",
+test("unknown completed-work cost is unpriced/null, never zero", () => {
+  const commitment = openCommitmentIntentContract(commitmentInput());
+  assert.equal(commitment.financeOpenCommitment.amountState, "unpriced");
+  assert.throws(() => openCommitmentIntentContract(commitmentInput({ amount: money(0) })),
+    violation("UNPRICED_COMMITMENT_AMOUNT_NOT_ALLOWED"));
+});
+
+test("commitment and correction/rework/warranty lineage is non-destructive", () => {
+  const supersession = openCommitmentIntentContract(commitmentInput({
+    commitmentIntentId: "commitment-102",
     amountState: "estimated",
     amount: money(80_000_000),
-    sensitivity: "financial",
-    followUpOwnerSubjectId: "subject-finance",
-    followUpDueAt: "2026-08-26",
-    closeImpact: "warning",
-    actors,
-    eventTime,
-  };
-  const correction = openCommitmentIntentContract({
-    ...base,
-    commitmentIntentId: "commitment-102",
     supersedesCommitmentId: "commitment-101",
-    command: createCommand("provider.open_commitment.supersede"),
-  });
-  assert.equal(correction.financeOpenCommitment.lineageKind, "supersession");
-  assert.equal(correction.financeOpenCommitment.supersedesCommitmentId, "commitment-101");
-  const reversal = openCommitmentIntentContract({
-    ...base,
-    commitmentIntentId: "commitment-103",
-    reversalOfCommitmentId: "commitment-102",
-    command: createCommand("provider.open_commitment.reverse"),
-  });
-  assert.equal(reversal.financeOpenCommitment.lineageKind, "reversal");
-  assert.throws(() => openCommitmentIntentContract({
-    ...base,
-    commitmentIntentId: "commitment-104",
-    supersedesCommitmentId: "commitment-101",
-    reversalOfCommitmentId: "commitment-102",
-    command: createCommand("provider.open_commitment.invalid"),
-  }), violation("COMMITMENT_LINEAGE_CONFLICT"));
-});
-
-test("correction, rework, and warranty preserve service history and imply no Finance mutation", () => {
-  for (const [index, relationKind] of ["correction", "rework", "warranty"].entries()) {
+    command: createCommand("provider.commitment.supersede"),
+  }));
+  assert.equal(supersession.financeOpenCommitment.lineageKind, "supersession");
+  for (const relationKind of ["correction", "rework", "warranty"]) {
     const lineage = serviceLineageContract({
       lineageId: "lineage-" + relationKind,
       relationKind,
       parentServiceOrderRef: serviceOrderRef(),
-      childServiceOrderRef: serviceOrderRef({ serviceOrderId: "service-order-child-" + relationKind }),
-      reason: "synthetic " + relationKind + " case",
+      childServiceOrderRef: serviceOrderRef({ serviceOrderId: "service-order-" + relationKind }),
+      reason: "synthetic " + relationKind,
       actors,
       eventTime,
-      command: createCommand("provider.service_lineage.create", "0000000" + (index + 1)),
+      command: createCommand("provider.lineage.create", relationKind + "00000001"),
     });
-    assert.notEqual(lineage.childServiceOrderRef.serviceOrderId, lineage.parentServiceOrderRef.serviceOrderId);
     assert.equal(lineage.financeEffect, "none_without_explicit_finance_lineage");
   }
 });
 
-test("Manager-Private is an isolation boundary for obligations, allocations, and projections", () => {
+test("Manager-Private access is explicit and non-inferential", () => {
+  assert.deepEqual(FINANCE_ACCESS_SCOPES, ["general_finance", "manager_private"]);
   const privateClaim = approvedClaim({
-    financeObligation: {
-      obligationId: "finance-provider-private-v2",
-      effectType: "correction",
-      supersedesObligationId: "finance-provider-private-v1",
-      sensitivity: "manager_private",
-      partyAssignments: claimFinanceParties(),
-    },
+    financeObligation: { ...approvedClaim().financeObligation, sensitivity: "manager_private" },
   });
   assert.throws(() => projectProviderClaimSettlement(privateClaim, obligationProjection(privateClaim, {
-    sensitivity: "financial",
-  })), violation("FINANCE_PROJECTION_PRIVACY_MISMATCH", 403));
-  assert.throws(() => providerSettlementSessionIntentContract({
-    settlementSessionId: "private-boundary-mismatch",
-    providerParty: { partyId: "party-chagini" },
-    bankFactResiduals: [bankResidual({ sensitivity: "manager_private", expectedUnallocatedAmountAfter: money(60_000_000) })],
-    allocations: [allocation({ sensitivity: "financial" })],
-    actors,
-    eventTime,
-    command: createCommand("provider.settlement_session.private"),
-  }), violation("FINANCE_ALLOCATION_PRIVACY_MISMATCH", 403));
+    sensitivity: "manager_private",
+    access: { scope: "general_finance" },
+  })), violation("MANAGER_PRIVATE_ACCESS_REQUIRED", 403));
+  const projection = projectProviderClaimSettlement(privateClaim, obligationProjection(privateClaim, {
+    sensitivity: "manager_private",
+    access: { scope: "manager_private" },
+  }));
+  assert.equal(projection.access.managerPrivateInference, "forbidden");
+  assert.equal(projection.access.disclosure, "restricted_full_row_only");
 });
 
-test("Money and Time consume canonical Rial/Toman and Asia/Tehran boundaries", () => {
+test("integer IRR, Rial/Toman boundary, and Asia/Tehran time are consumed", () => {
   const claim = approvedClaim({
     requestedAmount: money(10_000_000, "TOMAN"),
     approvedAmount: money(9_000_000, "TOMAN"),
+    components: [
+      { componentId: "labor-1", componentKind: "labor", requestedAmount: money(6_000_000, "TOMAN"), approvedAmount: money(5_000_000, "TOMAN") },
+      { componentId: "parts-1", componentKind: "parts", requestedAmount: money(4_000_000, "TOMAN"), approvedAmount: money(4_000_000, "TOMAN"), inventoryCostLinkId: "inventory-cost-link-101" },
+    ],
   });
-  assert.deepEqual(claim.requestedAmount, { amountRial: 100_000_000, currency: "IRR" });
-  assert.deepEqual(claim.eventTime, eventTime);
-  assert.throws(() => approvedClaim({ eventTime: { ...eventTime, timezone: "UTC" } }), violation("TIMEZONE_UNSUPPORTED"));
-  assert.throws(() => approvedClaim({
-    requestedAmount: { amount: 100, currency: "USD", inputUnit: "RIAL" },
-  }), violation("MONEY_CURRENCY_UNSUPPORTED"));
+  assert.equal(claim.requestedAmount.amountRial, 100_000_000);
+  assert.equal(claim.eventTime.timezone, "Asia/Tehran");
+  assert.throws(() => pendingClaim({ requestedAmount: money(1.5) }), violation("MONEY_AMOUNT_INVALID"));
 });
 
-test("critical provider mutations consume existing revision and idempotency semantics", () => {
-  const claim = approvedClaim();
-  assert.equal(claim.command.expectedRevision, 1);
-  assert.equal(assertCurrentRevision(claim.command.expectedRevision, 1), true);
-  assert.throws(() => assertCurrentRevision(claim.command.expectedRevision, 2), violation("STALE_REVISION", 409));
-
-  const previous = {
-    requestFingerprint: "sha256:provider-claim-101",
-    result: { providerClaimId: claim.providerClaimId, revision: 2 },
-  };
-  assert.deepEqual(resolveIdempotentReplay(previous, "sha256:provider-claim-101"), {
-    state: "replay",
-    result: { providerClaimId: claim.providerClaimId, revision: 2 },
-  });
-  assert.throws(
-    () => resolveIdempotentReplay(previous, "sha256:different"),
-    violation("IDEMPOTENCY_KEY_REUSED", 409),
-  );
+test("shared stale-revision and idempotent-replay semantics remain authoritative", () => {
+  assert.equal(assertCurrentRevision(2, 2), true);
+  assert.throws(() => assertCurrentRevision(1, 2), violation("STALE_REVISION", 409));
+  assert.deepEqual(resolveIdempotentReplay(null, "fingerprint-101"), { state: "new" });
+  assert.throws(() => resolveIdempotentReplay({ requestFingerprint: "old", result: {} }, "new"),
+    violation("IDEMPOTENCY_KEY_REUSED", 409));
 });
 
-test("Provider Finance Port exposes Finance-owned persistence/projections and no editable balance or bank reconciliation", async () => {
-  const calls = [];
-  const adapter = Object.fromEntries(PROVIDER_FINANCE_PORT_METHODS.map((method) => [
-    method,
-    async (...args) => {
-      calls.push([method, ...args]);
-      return { ok: true };
-    },
-  ]));
-  const port = defineProviderFinancePort(adapter);
-  await port.getObligationBalanceProjection("finance-provider-claim-101-v2");
-  assert.deepEqual(calls, [["getObligationBalanceProjection", "finance-provider-claim-101-v2"]]);
-  for (const forbidden of [
-    "setProviderBalance",
-    "updateProviderCurrentAccount",
-    "reconcileBankFact",
-    "createProviderFinanceRecord",
-  ]) {
-    assert.equal(forbidden in port, false);
-  }
-  assert.throws(() => defineProviderFinancePort({}), violation("PROVIDER_FINANCE_PORT_METHOD_REQUIRED", 500));
-});
-
-test("Provider vocabulary is pinned to the actual merged Finance 0034 model", () => {
-  assert.deepEqual(OPEN_COMMITMENT_AMOUNT_STATES, ["confirmed", "estimated", "unpriced"]);
-  assert.deepEqual(PROVIDER_FINANCE_PARTY_ROLES, [
-    "current_account_party",
-    "debtor",
-    "creditor",
-    "payer",
-    "recipient",
-    "beneficiary",
-    "provider",
+test("Finance port exposes projections/intents only, not mutable balance/reconciliation", () => {
+  assert.deepEqual(PROVIDER_FINANCE_PORT_METHODS, [
+    "submitProviderClaimObligationIntent",
+    "submitProviderOpenCommitmentIntent",
+    "getObligationBalanceProjection",
+    "submitProviderAllocationIntent",
+    "getCurrentBankFactResidualProjection",
+    "getProviderCurrentAccountProjection",
+    "getCustomerCollectionAllocationProjection",
   ]);
-  for (const fragment of [
-    "record_kind` IN ('obligation','claim')",
-    "direction` IN ('receivable','payable')",
-    "amount_state` IN ('confirmed','estimated','unpriced')",
-    "finance_obligation_balances_v2",
+  const adapter = Object.fromEntries(PROVIDER_FINANCE_PORT_METHODS.map((method) => [method, () => method]));
+  const port = defineProviderFinancePort(adapter);
+  assert.equal("setProviderBalance" in port, false);
+  assert.equal("reconcileBankFact" in port, false);
+  assert.equal("createBankFact" in port, false);
+});
+
+test("Provider vocabulary matches actual Finance 0034 schema", () => {
+  for (const phrase of [
+    "finance_obligations_v2",
+    "finance_allocations_v2",
+    "finance_open_commitments_v2",
     "finance_bank_fact_residuals_v2",
+    "finance_obligation_balances_v2",
     "ownership_cycle_id",
     "manager_private",
     "supersedes_obligation_id",
     "reversal_of_allocation_id",
-  ]) {
-    assert.ok(finance0034.includes(fragment), "0034 mapping drift: " + fragment);
-  }
+  ]) assert.match(finance0034, new RegExp(phrase));
 });

@@ -60,6 +60,13 @@ export const FINANCE_SENSITIVITY_CLASSES = Object.freeze(["financial", "manager_
 export const FINANCE_OBLIGATION_EFFECT_TYPES = Object.freeze(["recognition", "correction", "reversal"]);
 export const FINANCE_ALLOCATION_EFFECT_TYPES = Object.freeze(["apply", "reversal"]);
 export const SERVICE_LINEAGE_KINDS = Object.freeze(["correction", "rework", "warranty"]);
+export const PROVIDER_CLAIM_COMPONENT_KINDS = Object.freeze(["labor", "parts"]);
+export const PROVIDER_EVIDENCE_KINDS = Object.freeze([
+  "work_completion",
+  "provider_invoice",
+  "provider_estimate",
+]);
+export const FINANCE_ACCESS_SCOPES = Object.freeze(["general_finance", "manager_private"]);
 
 function requiredString(value, code, field) {
   const normalized = typeof value === "string" ? value.trim() : "";
@@ -97,8 +104,123 @@ function canonicalOptionalMoney(value) {
   return value == null ? undefined : canonicalMoney(value);
 }
 
-function moneyFromRial(amountRial) {
-  return canonicalMoney({ amount: amountRial, currency: "IRR", inputUnit: "RIAL" });
+function stableIdentityPart(value, code, field) {
+  return encodeURIComponent(requiredString(value, code, field));
+}
+
+function canonicalProviderRef(input, field = "providerRef") {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ContractViolation("PROVIDER_REF_REQUIRED", field + " is required", 400, { field });
+  }
+  return Object.freeze({
+    providerProfileId: requiredString(
+      input.providerProfileId,
+      "PROVIDER_PROFILE_ID_REQUIRED",
+      field + ".providerProfileId",
+    ),
+    providerParty: canonicalPartyRef(input.providerParty),
+  });
+}
+
+function assertProviderParty(expectedProviderRef, actualParty, code, field) {
+  const actual = canonicalPartyRef(actualParty);
+  if (actual.partyId !== expectedProviderRef.providerParty.partyId) {
+    throw new ContractViolation(code, field + " must reference the Provider Profile Party", 409, {
+      expectedProviderPartyId: expectedProviderRef.providerParty.partyId,
+      actualProviderPartyId: actual.partyId,
+    });
+  }
+  return actual;
+}
+
+function actorPartiesForRole(actors, role) {
+  return actors.filter((actor) => actor.role === role).map((actor) => actor.party.partyId);
+}
+
+function canonicalProposer(input, providerPartyId) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ContractViolation("PROVIDER_PROPOSER_REQUIRED", "an explicit proposer Actor is required");
+  }
+  const party = canonicalPartyRef(input.party);
+  if (party.partyId === providerPartyId) {
+    throw new ContractViolation(
+      "PROVIDER_GOVERNANCE_ACTOR_CONFLATED",
+      "proposer must remain separate from the Provider Party",
+      409,
+      { role: "proposer", providerPartyId },
+    );
+  }
+  const authSubjectId = optionalString(input.authSubjectId, "AUTH_SUBJECT_ID_INVALID", "proposer.authSubjectId");
+  return Object.freeze({
+    role: "proposer",
+    party,
+    ...(authSubjectId ? { authSubjectId } : {}),
+  });
+}
+
+function providerGovernanceActors(input, proposerInput, providerPartyId, requireApprover) {
+  const actors = canonicalActorAssignments(input);
+  for (const role of ["recorder", ...(requireApprover ? ["approver"] : [])]) {
+    const parties = actorPartiesForRole(actors, role);
+    if (parties.length !== 1) {
+      throw new ContractViolation(
+        "PROVIDER_GOVERNANCE_ACTOR_REQUIRED",
+        role + " must have exactly one explicit Actor",
+        400,
+        { role },
+      );
+    }
+    if (parties[0] === providerPartyId) {
+      throw new ContractViolation(
+        "PROVIDER_GOVERNANCE_ACTOR_CONFLATED",
+        role + " must remain separate from the Provider Party",
+        409,
+        { role, providerPartyId },
+      );
+    }
+  }
+  return Object.freeze({
+    actors,
+    proposer: canonicalProposer(proposerInput, providerPartyId),
+  });
+}
+
+export function financeAccessContract(input, sensitivity, field = "financeAccess") {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ContractViolation("FINANCE_ACCESS_CONTRACT_REQUIRED", field + " is required", 403, { field });
+  }
+  const scope = requiredEnum(
+    input.scope,
+    FINANCE_ACCESS_SCOPES,
+    "FINANCE_ACCESS_SCOPE_UNSUPPORTED",
+    field + ".scope",
+  );
+  if (sensitivity === "manager_private" && scope !== "manager_private") {
+    throw new ContractViolation(
+      "MANAGER_PRIVATE_ACCESS_REQUIRED",
+      "Manager-Private Finance records require an explicit restricted access scope",
+      403,
+    );
+  }
+  return Object.freeze({
+    scope,
+    disclosure: sensitivity === "manager_private" ? "restricted_full_row_only" : "general_finance",
+    managerPrivateInference: "forbidden",
+  });
+}
+
+export function providerSettlementSessionIdentity(input) {
+  return "provider-settlement::"
+    + stableIdentityPart(input?.providerPartyId, "PROVIDER_PARTY_ID_REQUIRED", "providerPartyId")
+    + "::"
+    + stableIdentityPart(input?.idempotencyKey, "IDEMPOTENCY_KEY_REQUIRED", "idempotencyKey");
+}
+
+export function providerAllocationIntentIdentity(input) {
+  return "provider-allocation::"
+    + stableIdentityPart(input?.settlementSessionId, "SETTLEMENT_SESSION_ID_REQUIRED", "settlementSessionId")
+    + "::"
+    + stableIdentityPart(input?.allocationLineKey, "ALLOCATION_LINE_KEY_REQUIRED", "allocationLineKey");
 }
 
 function sumRial(values, field) {
@@ -116,10 +238,12 @@ function canonicalServiceOrderRef(input, field = "serviceOrderRef") {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ContractViolation("SERVICE_ORDER_REF_REQUIRED", field + " is required", 400, { field });
   }
+  const providerRef = canonicalProviderRef(input.providerRef, field + ".providerRef");
   return Object.freeze({
     serviceOrderId: requiredString(input.serviceOrderId, "SERVICE_ORDER_ID_REQUIRED", field + ".serviceOrderId"),
     vehicleAssetId: requiredString(input.vehicleAssetId, "VEHICLE_ASSET_ID_REQUIRED", field + ".vehicleAssetId"),
     ownershipCycleId: requiredString(input.ownershipCycleId, "OWNERSHIP_CYCLE_ID_REQUIRED", field + ".ownershipCycleId"),
+    providerRef,
   });
 }
 
@@ -235,10 +359,18 @@ export function providerProfileContract(input) {
       "PROVIDER_SERVICE_CAPABILITY_INVALID",
       "serviceCapabilityIds[" + index + "]",
     )))]);
+  const providerProfileId = requiredString(
+    input.providerProfileId,
+    "PROVIDER_PROFILE_ID_REQUIRED",
+    "providerProfileId",
+  );
+  const party = canonicalPartyRef(input.party);
+  const providerRef = Object.freeze({ providerProfileId, providerParty: party });
   return Object.freeze({
     contractVersion: PROVIDER_CONTRACT_VERSION,
-    providerProfileId: requiredString(input.providerProfileId, "PROVIDER_PROFILE_ID_REQUIRED", "providerProfileId"),
-    party: canonicalPartyRef(input.party),
+    providerProfileId,
+    party,
+    providerRef,
     state: requiredEnum(input.state, PROVIDER_PROFILE_STATES, "PROVIDER_PROFILE_STATE_UNSUPPORTED", "state"),
     serviceCapabilityIds,
   });
@@ -249,8 +381,23 @@ export function externalServiceOrderContract(input) {
     throw new ContractViolation("EXTERNAL_SERVICE_ORDER_REQUIRED", "external service order is required");
   }
   const mode = requiredEnum(input.mode, PROVIDER_SERVICE_MODES, "PROVIDER_SERVICE_MODE_UNSUPPORTED", "mode");
+  const providerRef = canonicalProviderRef(input.providerRef);
   const partyAssignments = providerPartyAssignments(input.partyAssignments);
   validateModeResponsibility(mode, partyAssignments);
+  const assignedProviderPartyId = requireSingleRoleParty(partyAssignments, "provider");
+  if (assignedProviderPartyId !== providerRef.providerParty.partyId) {
+    throw new ContractViolation(
+      "SERVICE_ORDER_PROVIDER_PROFILE_MISMATCH",
+      "service-order Provider role must match the Provider Profile Party",
+      409,
+    );
+  }
+  const governance = providerGovernanceActors(
+    input.actors,
+    input.proposer,
+    providerRef.providerParty.partyId,
+    false,
+  );
   const requestedWork = Object.freeze(requiredArray(input.requestedWork, "REQUESTED_WORK_REQUIRED", "requestedWork")
     .map((value, index) => requiredString(value, "REQUESTED_WORK_ITEM_INVALID", "requestedWork[" + index + "]")));
   const originatingEventId = optionalString(input.originatingEventId, "ORIGINATING_EVENT_ID_INVALID", "originatingEventId");
@@ -258,14 +405,17 @@ export function externalServiceOrderContract(input) {
   return Object.freeze({
     contractVersion: PROVIDER_CONTRACT_VERSION,
     serviceOrderId: requiredString(input.serviceOrderId, "SERVICE_ORDER_ID_REQUIRED", "serviceOrderId"),
-    providerProfileId: requiredString(input.providerProfileId, "PROVIDER_PROFILE_ID_REQUIRED", "providerProfileId"),
+    providerProfileId: providerRef.providerProfileId,
+    providerParty: providerRef.providerParty,
+    providerRef,
     vehicleAssetId: requiredString(input.vehicleAssetId, "VEHICLE_ASSET_ID_REQUIRED", "vehicleAssetId"),
     ownershipCycleId: requiredString(input.ownershipCycleId, "OWNERSHIP_CYCLE_ID_REQUIRED", "ownershipCycleId"),
     ...(originatingEventId ? { originatingEventId } : {}),
     mode,
     state: requiredEnum(input.state, SERVICE_ORDER_STATES, "SERVICE_ORDER_STATE_UNSUPPORTED", "state"),
     partyAssignments,
-    actors: canonicalActorAssignments(input.actors),
+    actors: governance.actors,
+    proposer: governance.proposer,
     requestedWork,
     eventTime: canonicalEventTime(input.eventTime),
     command: criticalCommandEnvelope(input.command),
@@ -278,6 +428,7 @@ export function assertServiceOrderCycle(serviceOrderRef, expected) {
     serviceOrderId: actual.serviceOrderId,
     vehicleAssetId: expected?.vehicleAssetId,
     ownershipCycleId: expected?.ownershipCycleId,
+    providerRef: actual.providerRef,
   }, "expectedCycle");
   if (actual.vehicleAssetId !== expectedRef.vehicleAssetId || actual.ownershipCycleId !== expectedRef.ownershipCycleId) {
     throw new ContractViolation("SERVICE_ORDER_CYCLE_MISMATCH", "service order does not belong to the expected vehicle ownership cycle", 409, {
@@ -288,12 +439,6 @@ export function assertServiceOrderCycle(serviceOrderRef, expected) {
     });
   }
   return true;
-}
-
-function claimRecognitionState(approvalState) {
-  if (approvalState === "pending") return "claimed";
-  if (approvalState === "rejected") return "disputed";
-  return "confirmed";
 }
 
 function financeObligationLineage(input, obligationId) {
@@ -348,9 +493,100 @@ function validateClaimFinanceParties(assignments, providerPartyId) {
   }
 }
 
+function providerClaimComponents(input, approvalState) {
+  const components = requiredArray(input, "PROVIDER_CLAIM_COMPONENTS_REQUIRED", "components");
+  const seen = new Set();
+  return Object.freeze(components.map((component, index) => {
+    const field = "components[" + index + "]";
+    const componentId = requiredString(component?.componentId, "CLAIM_COMPONENT_ID_REQUIRED", field + ".componentId");
+    if (seen.has(componentId)) {
+      throw new ContractViolation("CLAIM_COMPONENT_DUPLICATE", "claim component IDs must be unique", 409);
+    }
+    seen.add(componentId);
+    const componentKind = requiredEnum(
+      component?.componentKind,
+      PROVIDER_CLAIM_COMPONENT_KINDS,
+      "CLAIM_COMPONENT_KIND_UNSUPPORTED",
+      field + ".componentKind",
+    );
+    const requestedAmount = canonicalMoney(component?.requestedAmount);
+    const approvedAmount = canonicalOptionalMoney(component?.approvedAmount);
+    if (["approved", "partially_approved"].includes(approvalState) && !approvedAmount) {
+      throw new ContractViolation(
+        "CLAIM_COMPONENT_APPROVED_AMOUNT_REQUIRED",
+        "approved claims require an approved amount for every component",
+      );
+    }
+    if (["pending", "rejected"].includes(approvalState) && approvedAmount) {
+      throw new ContractViolation(
+        "CLAIM_COMPONENT_APPROVED_AMOUNT_NOT_ALLOWED",
+        "unapproved claim components cannot carry approved money",
+      );
+    }
+    const inventoryCostLinkId = optionalString(
+      component?.inventoryCostLinkId,
+      "INVENTORY_COST_LINK_ID_INVALID",
+      field + ".inventoryCostLinkId",
+    );
+    if (componentKind === "parts" && !inventoryCostLinkId) {
+      throw new ContractViolation(
+        "PARTS_COMPONENT_INVENTORY_LINK_REQUIRED",
+        "parts components require an explicit Inventory cost link",
+      );
+    }
+    if (componentKind === "labor" && inventoryCostLinkId) {
+      throw new ContractViolation(
+        "LABOR_COMPONENT_INVENTORY_LINK_FORBIDDEN",
+        "labor components cannot carry an Inventory cost link",
+      );
+    }
+    return Object.freeze({
+      componentId,
+      componentKind,
+      requestedAmount,
+      ...(approvedAmount ? { approvedAmount } : {}),
+      costRecognition: componentKind === "parts"
+        ? "inventory_cost_reference_only"
+        : "provider_service_expense",
+      ...(inventoryCostLinkId ? { inventoryCostLinkId } : {}),
+    });
+  }));
+}
+
+function assertComponentTotals(components, requestedAmount, approvedAmount) {
+  const requestedTotal = sumRial(components.map((component) => component.requestedAmount), "componentRequestedAmounts");
+  if (requestedTotal !== requestedAmount.amountRial) {
+    throw new ContractViolation(
+      "CLAIM_COMPONENT_REQUESTED_TOTAL_MISMATCH",
+      "component requested amounts must equal the claim requested amount",
+      409,
+    );
+  }
+  if (approvedAmount) {
+    const approvedTotal = sumRial(components.map((component) => component.approvedAmount), "componentApprovedAmounts");
+    if (approvedTotal !== approvedAmount.amountRial) {
+      throw new ContractViolation(
+        "CLAIM_COMPONENT_APPROVED_TOTAL_MISMATCH",
+        "component approved amounts must equal the claim approved amount",
+        409,
+      );
+    }
+  }
+}
+
 export function providerClaimIntentContract(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ContractViolation("PROVIDER_CLAIM_REQUIRED", "provider claim intent is required");
+  }
+  for (const unsupportedScope of ["serviceOrderRefs", "ownershipCycleIds", "cycleAttributions", "jobRefs"]) {
+    if (unsupportedScope in input) {
+      throw new ContractViolation(
+        "MULTI_JOB_CLAIM_UNSUPPORTED",
+        "one Provider Claim must reference exactly one service order and one ownership cycle in V1",
+        400,
+        { field: unsupportedScope },
+      );
+    }
   }
   for (const projectionOnly of ["paidAmount", "outstandingAmount", "settlementState", "balance"]) {
     if (projectionOnly in input) {
@@ -384,11 +620,54 @@ export function providerClaimIntentContract(input) {
   }
 
   const serviceOrderRef = canonicalServiceOrderRef(input.serviceOrderRef);
-  const providerParty = canonicalPartyRef(input.providerParty);
+  const providerParty = assertProviderParty(
+    serviceOrderRef.providerRef,
+    input.providerParty,
+    "PROVIDER_CLAIM_SERVICE_ORDER_PROVIDER_MISMATCH",
+    "providerParty",
+  );
   const command = criticalCommandEnvelope(input.command);
+  const governance = providerGovernanceActors(
+    input.actors,
+    input.proposer,
+    providerParty.partyId,
+    ["approved", "partially_approved"].includes(approvalState),
+  );
+  const components = providerClaimComponents(input.components, approvalState);
+  assertComponentTotals(components, requestedAmount, approvedAmount);
   const financeInput = input.financeObligation;
+  const approved = ["approved", "partially_approved"].includes(approvalState);
+  if (!approved && financeInput != null) {
+    throw new ContractViolation(
+      "UNAPPROVED_CLAIM_FINANCE_OBLIGATION_FORBIDDEN",
+      "pending or rejected Provider Claims cannot create an effective Finance obligation",
+      409,
+    );
+  }
+  if (!approved) {
+    return Object.freeze({
+      contractVersion: PROVIDER_CONTRACT_VERSION,
+      providerClaimId: requiredString(input.providerClaimId, "PROVIDER_CLAIM_ID_REQUIRED", "providerClaimId"),
+      scopePolicy: "single_service_order_single_ownership_cycle",
+      serviceOrderRef,
+      providerParty,
+      approvalState,
+      requestedAmount,
+      components,
+      financeDisposition: approvalState === "pending"
+        ? "no_effective_obligation_until_approved"
+        : "no_effective_obligation_rejected",
+      actors: governance.actors,
+      proposer: governance.proposer,
+      eventTime: canonicalEventTime(input.eventTime),
+      command,
+    });
+  }
   if (!financeInput || typeof financeInput !== "object" || Array.isArray(financeInput)) {
-    throw new ContractViolation("PROVIDER_FINANCE_OBLIGATION_REQUIRED", "canonical Finance obligation mapping is required");
+    throw new ContractViolation(
+      "PROVIDER_FINANCE_OBLIGATION_REQUIRED",
+      "approved Provider Claims require a canonical Finance obligation mapping",
+    );
   }
   const obligationId = requiredString(financeInput.obligationId, "FINANCE_OBLIGATION_ID_REQUIRED", "financeObligation.obligationId");
   const lineage = financeObligationLineage(financeInput, obligationId);
@@ -400,21 +679,37 @@ export function providerClaimIntentContract(input) {
     "FINANCE_SENSITIVITY_UNSUPPORTED",
     "financeObligation.sensitivity",
   );
-  const obligationAmount = approvedAmount ?? requestedAmount;
-  if (approvalState === "partially_approved" && lineage.effectType !== "correction") {
+  const previousApprovalState = requiredEnum(
+    input.previousApprovalState,
+    PROVIDER_CLAIM_APPROVAL_STATES,
+    "PREVIOUS_CLAIM_APPROVAL_STATE_REQUIRED",
+    "previousApprovalState",
+  );
+  const previousApprovedAmount = canonicalOptionalMoney(input.previousApprovedAmount);
+  const previouslyApproved = ["approved", "partially_approved"].includes(previousApprovalState);
+  if (previouslyApproved && !previousApprovedAmount) {
     throw new ContractViolation(
-      "PROVIDER_PARTIAL_APPROVAL_REQUIRES_SUPERSESSION",
-      "partial approval changes canonical money and requires a superseding Finance obligation",
+      "PREVIOUS_APPROVED_AMOUNT_REQUIRED",
+      "a previously approved claim requires the prior approved amount as transition evidence",
+    );
+  }
+  if (!previouslyApproved && previousApprovedAmount) {
+    throw new ContractViolation(
+      "PREVIOUS_APPROVED_AMOUNT_NOT_ALLOWED",
+      "a pending or rejected prior claim state cannot carry an approved amount",
+    );
+  }
+  if (!previouslyApproved && lineage.effectType !== "recognition") {
+    throw new ContractViolation(
+      "INITIAL_APPROVAL_REQUIRES_RECOGNITION",
+      "the first approval creates the initial canonical Finance recognition",
       409,
     );
   }
-  if (command.mutation === "update"
-    && approvedAmount
-    && approvedAmount.amountRial !== requestedAmount.amountRial
-    && lineage.effectType !== "correction") {
+  if (previouslyApproved && lineage.effectType !== "correction") {
     throw new ContractViolation(
       "PROVIDER_APPROVAL_AMOUNT_CHANGE_REQUIRES_SUPERSESSION",
-      "an approval update that changes canonical money requires a superseding Finance obligation",
+      "a new record after an approved claim requires a superseding Finance correction",
       409,
     );
   }
@@ -422,30 +717,42 @@ export function providerClaimIntentContract(input) {
   return Object.freeze({
     contractVersion: PROVIDER_CONTRACT_VERSION,
     providerClaimId: requiredString(input.providerClaimId, "PROVIDER_CLAIM_ID_REQUIRED", "providerClaimId"),
+    scopePolicy: "single_service_order_single_ownership_cycle",
     serviceOrderRef,
     providerParty,
+    previousApprovalState,
+    ...(previousApprovedAmount ? { previousApprovedAmount } : {}),
     approvalState,
     requestedAmount,
-    ...(approvedAmount ? { approvedAmount } : {}),
+    approvedAmount,
+    components,
     financeObligation: Object.freeze({
       obligationId,
       recordKind: "claim",
       direction: "payable",
       obligationType: "provider_service_claim",
-      recognitionState: claimRecognitionState(approvalState),
-      amount: obligationAmount,
+      recognitionState: "confirmed",
+      amount: approvedAmount,
       sensitivity,
       partyResolutionState: "linked",
       cycleScopeState: "linked",
       partyAssignments: financePartyAssignments,
+      componentCostBreakdown: Object.freeze(components.map((component) => Object.freeze({
+        componentId: component.componentId,
+        componentKind: component.componentKind,
+        amount: component.approvedAmount,
+        costRecognition: component.costRecognition,
+        ...(component.inventoryCostLinkId ? { inventoryCostLinkId: component.inventoryCostLinkId } : {}),
+      }))),
       cycleAttribution: Object.freeze({
         ownershipCycleId: serviceOrderRef.ownershipCycleId,
-        attributedAmount: obligationAmount,
+        attributedAmount: approvedAmount,
         attributionState: "linked",
       }),
       ...lineage,
     }),
-    actors: canonicalActorAssignments(input.actors),
+    actors: governance.actors,
+    proposer: governance.proposer,
     eventTime: canonicalEventTime(input.eventTime),
     command,
   });
@@ -454,9 +761,16 @@ export function providerClaimIntentContract(input) {
 export function projectProviderClaimSettlement(claim, financeProjection) {
   const approvedAmount = claim?.approvedAmount;
   if (!approvedAmount) {
+    if (financeProjection != null) {
+      throw new ContractViolation(
+        "UNAPPROVED_CLAIM_FINANCE_PROJECTION_FORBIDDEN",
+        "pending or rejected claims cannot consume an effective Finance obligation projection",
+        409,
+      );
+    }
     return Object.freeze({
       source: "finance_obligation_balance_projection",
-      settlementState: "approval_pending",
+      settlementState: claim?.approvalState === "rejected" ? "rejected" : "approval_pending",
       paidAmount: null,
       outstandingAmount: null,
     });
@@ -480,6 +794,7 @@ export function projectProviderClaimSettlement(claim, financeProjection) {
   if (sensitivity !== claim.financeObligation.sensitivity) {
     throw new ContractViolation("FINANCE_PROJECTION_PRIVACY_MISMATCH", "projection crosses the Finance privacy boundary", 403);
   }
+  const access = financeAccessContract(financeProjection.access, sensitivity, "financeProjection.access");
   const allocatedAmount = canonicalMoney(financeProjection.allocatedAmount);
   const outstandingAmount = canonicalMoney(financeProjection.outstandingAmount);
   if (allocatedAmount.amountRial + outstandingAmount.amountRial !== approvedAmount.amountRial) {
@@ -490,6 +805,13 @@ export function projectProviderClaimSettlement(claim, financeProjection) {
     "FINANCE_OBLIGATION_EFFECTIVE_STATE_REQUIRED",
     "financeProjection.effectiveState",
   );
+  if (["superseded", "reversed", "lineage_reversal"].includes(effectiveState)) {
+    throw new ContractViolation(
+      "FINANCE_OBLIGATION_NOT_EFFECTIVE",
+      "settlement projection must reference the current effective Finance obligation",
+      409,
+    );
+  }
   if ((effectiveState === "settled") !== (outstandingAmount.amountRial === 0)) {
     throw new ContractViolation("FINANCE_OBLIGATION_SETTLEMENT_INCONSISTENT", "settled state must follow zero outstanding from effective allocations", 409);
   }
@@ -501,6 +823,7 @@ export function projectProviderClaimSettlement(claim, financeProjection) {
       "FINANCE_PROJECTION_REVISION_INVALID",
       "financeProjection.revision",
     ),
+    access,
     settlementState: allocatedAmount.amountRial === 0
       ? "unpaid"
       : outstandingAmount.amountRial === 0 ? "paid" : "partially_paid",
@@ -533,6 +856,46 @@ function commitmentLineage(input, commitmentId) {
   });
 }
 
+function providerEvidenceContract(input) {
+  return Object.freeze(requiredArray(input, "PROVIDER_EVIDENCE_REQUIRED", "evidence").map((entry, index) => {
+    const field = "evidence[" + index + "]";
+    return Object.freeze({
+      evidenceId: requiredString(entry?.evidenceId, "PROVIDER_EVIDENCE_ID_REQUIRED", field + ".evidenceId"),
+      evidenceKind: requiredEnum(
+        entry?.evidenceKind,
+        PROVIDER_EVIDENCE_KINDS,
+        "PROVIDER_EVIDENCE_KIND_UNSUPPORTED",
+        field + ".evidenceKind",
+      ),
+      sourceReference: requiredString(
+        entry?.sourceReference,
+        "PROVIDER_EVIDENCE_SOURCE_REQUIRED",
+        field + ".sourceReference",
+      ),
+    });
+  }));
+}
+
+function explicitFollowUpDueAt(value) {
+  const dueAt = requiredString(value, "COMMITMENT_FOLLOW_UP_DUE_REQUIRED", "followUpDueAt");
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(dueAt);
+  const offsetInstant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(dueAt);
+  const validDateOnly = dateOnly && (() => {
+    const [year, month, day] = dueAt.split("-").map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    return parsed.getUTCFullYear() === year
+      && parsed.getUTCMonth() === month - 1
+      && parsed.getUTCDate() === day;
+  })();
+  if ((!validDateOnly && !offsetInstant) || (offsetInstant && !Number.isFinite(Date.parse(dueAt)))) {
+    throw new ContractViolation(
+      "COMMITMENT_FOLLOW_UP_DUE_INVALID",
+      "followUpDueAt must be an explicit ISO date or offset-aware instant",
+    );
+  }
+  return dueAt;
+}
+
 export function openCommitmentIntentContract(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ContractViolation("OPEN_COMMITMENT_INTENT_REQUIRED", "open commitment intent is required");
@@ -550,10 +913,26 @@ export function openCommitmentIntentContract(input) {
   if (amountState !== "unpriced" && !amount) {
     throw new ContractViolation("PRICED_COMMITMENT_AMOUNT_REQUIRED", "confirmed and estimated commitments require an explicit amount");
   }
+  for (const financeOwnedPolicy of ["closeImpact", "closeDecision", "closePolicy"]) {
+    if (financeOwnedPolicy in input) {
+      throw new ContractViolation(
+        "PROVIDER_CLOSE_POLICY_FORBIDDEN",
+        "Provider emits evidence; Finance owns final close block and warning policy",
+        400,
+        { field: financeOwnedPolicy },
+      );
+    }
+  }
   const serviceOrderRef = canonicalServiceOrderRef(input.serviceOrderRef);
   const commitmentIntentId = requiredString(input.commitmentIntentId, "COMMITMENT_INTENT_ID_REQUIRED", "commitmentIntentId");
-  const providerParty = canonicalPartyRef(input.providerParty);
+  const providerParty = assertProviderParty(
+    serviceOrderRef.providerRef,
+    input.providerParty,
+    "COMMITMENT_SERVICE_ORDER_PROVIDER_MISMATCH",
+    "providerParty",
+  );
   const command = criticalCommandEnvelope(input.command);
+  const governance = providerGovernanceActors(input.actors, input.proposer, providerParty.partyId, true);
   if (command.mutation !== "create") {
     throw new ContractViolation(
       "COMMITMENT_ECONOMIC_UPDATE_FORBIDDEN",
@@ -568,6 +947,7 @@ export function openCommitmentIntentContract(input) {
     "FINANCE_SENSITIVITY_UNSUPPORTED",
     "sensitivity",
   );
+  const evidence = providerEvidenceContract(input.evidence);
   return Object.freeze({
     contractVersion: PROVIDER_CONTRACT_VERSION,
     commitmentIntentId,
@@ -576,7 +956,8 @@ export function openCommitmentIntentContract(input) {
     completedWorkRef: requiredString(input.completedWorkRef, "COMPLETED_WORK_REF_REQUIRED", "completedWorkRef"),
     amountState,
     ...(amount ? { amount } : {}),
-    closeImpact: requiredEnum(input.closeImpact, ["warning", "block"], "COMMITMENT_CLOSE_IMPACT_UNSUPPORTED", "closeImpact"),
+    evidence,
+    closePolicyAuthority: "finance",
     financeOpenCommitment: Object.freeze({
       commitmentId: commitmentIntentId,
       commitmentType: "provider_work",
@@ -592,42 +973,118 @@ export function openCommitmentIntentContract(input) {
         "COMMITMENT_FOLLOW_UP_OWNER_REQUIRED",
         "followUpOwnerSubjectId",
       ),
-      followUpDueAt: requiredString(input.followUpDueAt, "COMMITMENT_FOLLOW_UP_DUE_REQUIRED", "followUpDueAt"),
+      followUpDueAt: explicitFollowUpDueAt(input.followUpDueAt),
+      providerEvidence: evidence,
       cycleAttribution: Object.freeze({
         ownershipCycleId: serviceOrderRef.ownershipCycleId,
         ...(amount ? { reservedAmount: amount } : {}),
       }),
       ...lineage,
     }),
-    actors: canonicalActorAssignments(input.actors),
+    actors: governance.actors,
+    proposer: governance.proposer,
     eventTime: canonicalEventTime(input.eventTime),
     command,
   });
 }
 
-function bankFactResidualContract(input, index) {
-  const field = "bankFactResiduals[" + index + "]";
+function currentFinanceResidualContract(input, index, sessionSensitivity) {
+  const field = "financeContext.currentResiduals[" + index + "]";
   const grossAmount = canonicalMoney(input?.grossAmount);
   const allocatedAmount = canonicalMoney(input?.allocatedAmount);
   const unallocatedAmount = canonicalMoney(input?.unallocatedAmount);
-  const expectedUnallocatedAmountAfter = canonicalMoney(input?.expectedUnallocatedAmountAfter);
   if (grossAmount.amountRial !== allocatedAmount.amountRial + unallocatedAmount.amountRial) {
-    throw new ContractViolation("BANK_FACT_RESIDUAL_INCONSISTENT", "gross must equal allocated plus unallocated", 409, { field });
+    throw new ContractViolation(
+      "FINANCE_CURRENT_RESIDUAL_INCONSISTENT",
+      "current Finance gross must equal allocated plus unallocated",
+      409,
+      { field },
+    );
+  }
+  const sensitivity = requiredEnum(
+    input?.sensitivity,
+    FINANCE_SENSITIVITY_CLASSES,
+    "FINANCE_SENSITIVITY_UNSUPPORTED",
+    field + ".sensitivity",
+  );
+  if (sensitivity !== sessionSensitivity) {
+    throw new ContractViolation(
+      "FINANCE_SETTLEMENT_PRIVACY_MISMATCH",
+      "one settlement session cannot cross Finance privacy boundaries",
+      403,
+    );
   }
   return Object.freeze({
     bankFactId: requiredString(input?.bankFactId, "BANK_FACT_ID_REQUIRED", field + ".bankFactId"),
     direction: requiredEnum(input?.direction, ["outflow"], "PROVIDER_BANK_FACT_DIRECTION_UNSUPPORTED", field + ".direction"),
+    effectType: requiredEnum(input?.effectType, ["posting"], "PROVIDER_BANK_FACT_EFFECT_UNSUPPORTED", field + ".effectType"),
     effectiveState: requiredEnum(input?.effectiveState, ["active"], "BANK_FACT_EFFECTIVE_STATE_UNSUPPORTED", field + ".effectiveState"),
-    sensitivity: requiredEnum(input?.sensitivity, FINANCE_SENSITIVITY_CLASSES, "FINANCE_SENSITIVITY_UNSUPPORTED", field + ".sensitivity"),
+    sensitivity,
     revision: nonNegativeInteger(input?.revision, "BANK_FACT_REVISION_INVALID", field + ".revision"),
     grossAmount,
     allocatedAmount,
     unallocatedAmount,
-    expectedUnallocatedAmountAfter,
   });
 }
 
-function allocationIntentContract(input, index) {
+function residualExpectationContract(input, index) {
+  const field = "residualExpectations[" + index + "]";
+  return Object.freeze({
+    bankFactId: requiredString(input?.bankFactId, "BANK_FACT_ID_REQUIRED", field + ".bankFactId"),
+    expectedRevision: nonNegativeInteger(
+      input?.expectedRevision,
+      "BANK_FACT_EXPECTED_REVISION_INVALID",
+      field + ".expectedRevision",
+    ),
+    expectedUnallocatedAmountBefore: canonicalMoney(input?.expectedUnallocatedAmountBefore),
+    expectedUnallocatedAmountAfter: canonicalMoney(input?.expectedUnallocatedAmountAfter),
+  });
+}
+
+function settlementClaimTargetContract(input, index, providerRef, sessionSensitivity) {
+  const field = "claimTargets[" + index + "]";
+  const serviceOrderRef = canonicalServiceOrderRef(input?.serviceOrderRef, field + ".serviceOrderRef");
+  assertProviderParty(
+    providerRef,
+    serviceOrderRef.providerRef.providerParty,
+    "SETTLEMENT_CLAIM_PROVIDER_MISMATCH",
+    field + ".serviceOrderRef.providerRef.providerParty",
+  );
+  if (serviceOrderRef.providerRef.providerProfileId !== providerRef.providerProfileId) {
+    throw new ContractViolation(
+      "SETTLEMENT_CLAIM_PROVIDER_PROFILE_MISMATCH",
+      "settlement claim target must use the session Provider Profile",
+      409,
+    );
+  }
+  const sensitivity = requiredEnum(
+    input?.sensitivity,
+    FINANCE_SENSITIVITY_CLASSES,
+    "FINANCE_SENSITIVITY_UNSUPPORTED",
+    field + ".sensitivity",
+  );
+  if (sensitivity !== sessionSensitivity) {
+    throw new ContractViolation(
+      "FINANCE_SETTLEMENT_PRIVACY_MISMATCH",
+      "one settlement session cannot cross Finance privacy boundaries",
+      403,
+    );
+  }
+  return Object.freeze({
+    providerClaimId: requiredString(input?.providerClaimId, "PROVIDER_CLAIM_ID_REQUIRED", field + ".providerClaimId"),
+    approvalState: requiredEnum(
+      input?.approvalState,
+      ["approved", "partially_approved"],
+      "SETTLEMENT_UNAPPROVED_CLAIM_FORBIDDEN",
+      field + ".approvalState",
+    ),
+    obligationId: requiredString(input?.obligationId, "FINANCE_OBLIGATION_ID_REQUIRED", field + ".obligationId"),
+    serviceOrderRef,
+    sensitivity,
+  });
+}
+
+function allocationIntentContract(input, index, settlementSessionId) {
   const field = "allocations[" + index + "]";
   const effectType = requiredEnum(
     input?.effectType,
@@ -647,8 +1104,23 @@ function allocationIntentContract(input, index) {
   if (amount.amountRial === 0) {
     throw new ContractViolation("FINANCE_ALLOCATION_ZERO_FORBIDDEN", "Finance allocations must be positive");
   }
+  const allocationLineKey = requiredString(
+    input?.allocationLineKey,
+    "ALLOCATION_LINE_KEY_REQUIRED",
+    field + ".allocationLineKey",
+  );
+  const allocationIntentId = providerAllocationIntentIdentity({ settlementSessionId, allocationLineKey });
+  if (input?.allocationIntentId != null && input.allocationIntentId !== allocationIntentId) {
+    throw new ContractViolation(
+      "ALLOCATION_INTENT_ID_NON_DETERMINISTIC",
+      "allocationIntentId must be derived from the settlement identity and stable line key",
+      409,
+    );
+  }
   return Object.freeze({
-    allocationIntentId: requiredString(input?.allocationIntentId, "ALLOCATION_INTENT_ID_REQUIRED", field + ".allocationIntentId"),
+    allocationIntentId,
+    allocationLineKey,
+    providerClaimId: requiredString(input?.providerClaimId, "PROVIDER_CLAIM_ID_REQUIRED", field + ".providerClaimId"),
     bankFactId: requiredString(input?.bankFactId, "BANK_FACT_ID_REQUIRED", field + ".bankFactId"),
     obligationId: requiredString(input?.obligationId, "FINANCE_OBLIGATION_ID_REQUIRED", field + ".obligationId"),
     bankFactDirection: requiredEnum(
@@ -671,22 +1143,137 @@ function allocationIntentContract(input, index) {
   });
 }
 
-export function providerSettlementSessionIntentContract(input) {
+export function providerSettlementSessionIntentContract(input, financeContext) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ContractViolation("SETTLEMENT_SESSION_INTENT_REQUIRED", "settlement session intent is required");
   }
-  const bankFactResiduals = Object.freeze(requiredArray(
-    input.bankFactResiduals,
-    "BANK_FACT_RESIDUALS_REQUIRED",
-    "bankFactResiduals",
-  ).map(bankFactResidualContract));
-  const allocations = Object.freeze((input.allocations ?? []).map(allocationIntentContract));
-  const residualByFact = new Map();
-  for (const residual of bankFactResiduals) {
-    if (residualByFact.has(residual.bankFactId)) {
-      throw new ContractViolation("BANK_FACT_RESIDUAL_DUPLICATE", "bank fact residual projections must be unique", 409);
+  for (const callerTruth of ["bankFactResiduals", "grossAmount", "allocatedAmount", "unallocatedAmount"]) {
+    if (callerTruth in input) {
+      throw new ContractViolation(
+        "CALLER_FINANCE_RESIDUAL_TRUTH_FORBIDDEN",
+        "caller-supplied gross, allocated, or residual values cannot replace the current Finance projection",
+        400,
+        { field: callerTruth },
+      );
     }
-    residualByFact.set(residual.bankFactId, residual);
+  }
+  for (const unsupported of [
+    "sourceKind",
+    "offsets",
+    "credits",
+    "nonBankSettlements",
+    "settlementSources",
+  ]) {
+    if (unsupported in input) {
+      throw new ContractViolation(
+        "PROVIDER_NON_BANK_SETTLEMENT_UNSUPPORTED",
+        "Provider settlement supports only existing canonical Bank Facts; offsets, credits, and non-bank sources are unsupported",
+        400,
+        { field: unsupported },
+      );
+    }
+  }
+  if (!financeContext || typeof financeContext !== "object" || Array.isArray(financeContext)) {
+    throw new ContractViolation(
+      "CURRENT_FINANCE_RESIDUAL_CONTEXT_REQUIRED",
+      "settlement validation requires a current Finance residual context",
+      409,
+    );
+  }
+  if (financeContext.source !== "finance_bank_fact_residuals_v2") {
+    throw new ContractViolation(
+      "FINANCE_RESIDUAL_SOURCE_UNSUPPORTED",
+      "settlement residual authority must be Finance Core",
+      409,
+    );
+  }
+  const providerRef = canonicalProviderRef(input.providerRef);
+  const providerParty = assertProviderParty(
+    providerRef,
+    input.providerParty,
+    "SETTLEMENT_PROVIDER_PROFILE_MISMATCH",
+    "providerParty",
+  );
+  const sensitivity = requiredEnum(
+    input.sensitivity,
+    FINANCE_SENSITIVITY_CLASSES,
+    "FINANCE_SENSITIVITY_UNSUPPORTED",
+    "sensitivity",
+  );
+  const access = financeAccessContract(financeContext.access, sensitivity, "financeContext.access");
+  const command = criticalCommandEnvelope(input.command);
+  if (command.mutation !== "create") {
+    throw new ContractViolation(
+      "SETTLEMENT_RETRY_MUST_REPLAY_CREATE",
+      "settlement retries must replay the original create command with the same idempotency key",
+      409,
+    );
+  }
+  const settlementSessionId = providerSettlementSessionIdentity({
+    providerPartyId: providerParty.partyId,
+    idempotencyKey: command.idempotencyKey,
+  });
+  if (input.settlementSessionId != null && input.settlementSessionId !== settlementSessionId) {
+    throw new ContractViolation(
+      "SETTLEMENT_SESSION_ID_NON_DETERMINISTIC",
+      "settlementSessionId must be derived from Provider Party and idempotency key",
+      409,
+    );
+  }
+  const governance = providerGovernanceActors(input.actors, input.proposer, providerParty.partyId, true);
+  const claimTargets = Object.freeze(requiredArray(
+    input.claimTargets,
+    "SETTLEMENT_CLAIM_TARGETS_REQUIRED",
+    "claimTargets",
+  ).map((target, index) => settlementClaimTargetContract(target, index, providerRef, sensitivity)));
+  const targetByClaim = new Map();
+  const targetByObligation = new Map();
+  for (const target of claimTargets) {
+    if (targetByClaim.has(target.providerClaimId) || targetByObligation.has(target.obligationId)) {
+      throw new ContractViolation("SETTLEMENT_CLAIM_TARGET_DUPLICATE", "settlement claim targets must be unique", 409);
+    }
+    targetByClaim.set(target.providerClaimId, target);
+    targetByObligation.set(target.obligationId, target);
+  }
+  const allocations = Object.freeze((input.allocations ?? []).map(
+    (allocation, index) => allocationIntentContract(allocation, index, settlementSessionId),
+  ));
+  const currentResiduals = Object.freeze(requiredArray(
+    financeContext.currentResiduals,
+    "CURRENT_FINANCE_RESIDUALS_REQUIRED",
+    "financeContext.currentResiduals",
+  ).map((residual, index) => currentFinanceResidualContract(residual, index, sensitivity)));
+  const currentResidualByFact = new Map();
+  for (const residual of currentResiduals) {
+    if (currentResidualByFact.has(residual.bankFactId)) {
+      throw new ContractViolation("CURRENT_FINANCE_RESIDUAL_DUPLICATE", "current Finance residuals must be unique", 409);
+    }
+    currentResidualByFact.set(residual.bankFactId, residual);
+  }
+  const residualExpectations = Object.freeze(requiredArray(
+    input.residualExpectations,
+    "SETTLEMENT_RESIDUAL_EXPECTATIONS_REQUIRED",
+    "residualExpectations",
+  ).map(residualExpectationContract));
+  const expectationByFact = new Map();
+  for (const expectation of residualExpectations) {
+    if (expectationByFact.has(expectation.bankFactId)) {
+      throw new ContractViolation("SETTLEMENT_RESIDUAL_EXPECTATION_DUPLICATE", "residual expectations must be unique", 409);
+    }
+    expectationByFact.set(expectation.bankFactId, expectation);
+    const current = currentResidualByFact.get(expectation.bankFactId);
+    if (!current) {
+      throw new ContractViolation("CURRENT_FINANCE_RESIDUAL_MISSING", "Finance did not return the referenced Bank Fact residual", 409);
+    }
+    if (expectation.expectedRevision !== current.revision
+      || expectation.expectedUnallocatedAmountBefore.amountRial !== current.unallocatedAmount.amountRial) {
+      throw new ContractViolation(
+        "STALE_FINANCE_RESIDUAL",
+        "settlement expectation does not match the current Finance residual and revision",
+        409,
+        { bankFactId: expectation.bankFactId },
+      );
+    }
   }
   const allocationIds = new Set();
   for (const allocation of allocations) {
@@ -694,43 +1281,64 @@ export function providerSettlementSessionIntentContract(input) {
       throw new ContractViolation("ALLOCATION_INTENT_DUPLICATE", "allocation intent IDs must be unique", 409);
     }
     allocationIds.add(allocation.allocationIntentId);
-    const residual = residualByFact.get(allocation.bankFactId);
-    if (!residual) {
-      throw new ContractViolation("SETTLEMENT_BANK_FACT_UNKNOWN", "allocation references a bank fact without a residual projection");
+    const currentResidual = currentResidualByFact.get(allocation.bankFactId);
+    const expectation = expectationByFact.get(allocation.bankFactId);
+    if (!currentResidual || !expectation) {
+      throw new ContractViolation("SETTLEMENT_BANK_FACT_UNKNOWN", "allocation references a Bank Fact without current Finance residual evidence");
     }
-    if (allocation.sensitivity !== residual.sensitivity) {
+    const claimTarget = targetByClaim.get(allocation.providerClaimId);
+    if (!claimTarget || claimTarget.obligationId !== allocation.obligationId) {
+      throw new ContractViolation(
+        "SETTLEMENT_CLAIM_TARGET_MISMATCH",
+        "allocation must reference the explicit Provider Claim and canonical obligation pair",
+        409,
+      );
+    }
+    if (allocation.sensitivity !== sensitivity || allocation.sensitivity !== currentResidual.sensitivity) {
       throw new ContractViolation("FINANCE_ALLOCATION_PRIVACY_MISMATCH", "allocation crosses the Finance privacy boundary", 403);
     }
   }
-  for (const residual of bankFactResiduals) {
-    const relevant = allocations.filter((allocation) => allocation.bankFactId === residual.bankFactId);
+  for (const expectation of residualExpectations) {
+    const current = currentResidualByFact.get(expectation.bankFactId);
+    const relevant = allocations.filter((allocation) => allocation.bankFactId === expectation.bankFactId);
     const applyAmount = sumRial(relevant.filter((item) => item.effectType === "apply").map((item) => item.amount), "allocations");
     const reversalAmount = sumRial(relevant.filter((item) => item.effectType === "reversal").map((item) => item.amount), "allocationReversals");
-    const expectedAfter = residual.unallocatedAmount.amountRial - applyAmount + reversalAmount;
-    if (expectedAfter < 0 || expectedAfter > residual.grossAmount.amountRial) {
+    const expectedAfter = current.unallocatedAmount.amountRial - applyAmount + reversalAmount;
+    if (expectedAfter < 0 || expectedAfter > current.grossAmount.amountRial) {
       throw new ContractViolation("SETTLEMENT_BANK_FACT_OVERALLOCATION", "allocation intents exceed the effective bank fact residual", 409, {
-        bankFactId: residual.bankFactId,
+        bankFactId: expectation.bankFactId,
       });
     }
-    if (expectedAfter !== residual.expectedUnallocatedAmountAfter.amountRial) {
+    if (expectedAfter !== expectation.expectedUnallocatedAmountAfter.amountRial) {
       throw new ContractViolation(
         "SETTLEMENT_RESIDUAL_EXPECTATION_MISMATCH",
-        "explicit expected residual must match the Finance allocation effects",
+        "explicit expected residual must match the current Finance residual plus allocation effects",
         409,
-        { bankFactId: residual.bankFactId },
+        { bankFactId: expectation.bankFactId },
       );
     }
   }
   return Object.freeze({
     contractVersion: PROVIDER_CONTRACT_VERSION,
-    settlementSessionId: requiredString(input.settlementSessionId, "SETTLEMENT_SESSION_ID_REQUIRED", "settlementSessionId"),
-    providerParty: canonicalPartyRef(input.providerParty),
-    bankFactResiduals,
+    settlementSessionId,
+    providerRef,
+    providerParty,
+    sensitivity,
+    claimTargets,
+    residualExpectations,
     allocations,
     residualAuthority: "finance_bank_fact_residual_projection",
-    actors: canonicalActorAssignments(input.actors),
+    financeSnapshotId: requiredString(
+      financeContext.snapshotId,
+      "FINANCE_RESIDUAL_SNAPSHOT_ID_REQUIRED",
+      "financeContext.snapshotId",
+    ),
+    access,
+    applyPrecondition: "finance_must_recheck_current_residual_and_revision",
+    actors: governance.actors,
+    proposer: governance.proposer,
     eventTime: canonicalEventTime(input.eventTime),
-    command: criticalCommandEnvelope(input.command),
+    command,
   });
 }
 

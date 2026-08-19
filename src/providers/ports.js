@@ -5,7 +5,7 @@ export const PROVIDER_FINANCE_PORT_METHODS = Object.freeze([
   "submitProviderOpenCommitmentIntent",
   "getObligationBalanceProjection",
   "submitProviderAllocationIntent",
-  "getBankFactResidualProjection",
+  "getCurrentBankFactResidualProjection",
   "getProviderCurrentAccountProjection",
   "getCustomerCollectionAllocationProjection",
 ]);
