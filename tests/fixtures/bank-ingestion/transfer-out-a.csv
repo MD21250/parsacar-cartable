@@ -1,0 +1,7 @@
+# format=parsacar-redacted-bank-statement-v1
+# account_reference_type=synthetic_account
+# account_reference=SYNTH-A-0001
+# period_start=2026-07-06
+# period_end=2026-07-06
+source_row_id,posting_at,direction,amount_rial,bank_reference,description,counterparty_account_type,counterparty_account_reference,transfer_link_reference,lineage_action,related_source_row_id
+A-XFER-001,2026-07-06T09:00:00+03:30,outflow,5000000,REF-OUT-500,خرید خودرو آزمایشی,synthetic_account,SYNTH-B-0001,TRACE-SYNTH-500,posting,

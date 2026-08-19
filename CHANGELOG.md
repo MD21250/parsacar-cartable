@@ -6,6 +6,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Add the Issue #100 Bank Ingestion V2 bounded slice with deterministic parser adapters, immutable source evidence hashes, stable source-row ordinals, account mapping, overlap-aware row identity deduplication, explicit review queues, coverage-gap contracts, Finance Core correction/reversal lineage and candidate-only internal-transfer mapping.
 - Add the Issue #99 Finance Core V2 persistence foundation for explicit obligations/claims, financial accounts, bank facts, many-to-many allocations, residuals, open commitments, internal transfers, cycle attribution, idempotency/revision receipts, non-destructive audit, and Manager-Private storage isolation without legacy backfill or runtime cutover.
 
 ### Fixed
