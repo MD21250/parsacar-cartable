@@ -6,6 +6,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Add the Finance-owned Wave 1 bank integration seam: immutable statement artifact metadata/references, durable import and row outcomes, coverage/overlap/gap segments, mandatory `bank_statement` provenance guards, and one atomic D1 application service without raw-file bytes, Provider settlement, Inventory movement, backfill, or runtime cutover.
 - Add the Issue #99 Finance Core V2 persistence foundation for explicit obligations/claims, financial accounts, bank facts, many-to-many allocations, residuals, open commitments, internal transfers, cycle attribution, idempotency/revision receipts, non-destructive audit, and Manager-Private storage isolation without legacy backfill or runtime cutover.
 
 ### Fixed
