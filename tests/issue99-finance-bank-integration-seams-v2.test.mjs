@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION,
   FinanceBankStatementApplicationError,
-  applyBankStatementImport,
+  applyBankStatementImport as applyBankStatementImportService,
 } from "../src/application/finance/index.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -15,6 +15,14 @@ const drizzleDir = path.join(root, "drizzle");
 const migrationName = "0035_finance_bank_integration_seams_v2.sql";
 const actor = "subject-finance-integration-test";
 const receivedAt = "2026-08-19T14:30:00+03:30";
+const executionContext = Object.freeze({
+  actorSubjectId: actor,
+  d1BatchStatementLimit: 500,
+});
+
+function applyBankStatementImport(database, input, context = executionContext) {
+  return applyBankStatementImportService(database, input, context);
+}
 
 function migrationSql(file) {
   return fs.readFileSync(path.join(drizzleDir, file), "utf8")
@@ -120,9 +128,10 @@ function acceptedRow({ suffix, accountId, artifactHash, parserName, parserVersio
     sourceRowKey: `ROW-${suffix}`,
     sourceRowHash: rowHash,
     sourceIdentityKey: `bank-statement:${suffix}`,
-    outcome: "accepted",
-    outcomeReasonCode: "BANK_ROW_ACCEPTED",
-    relatedBankFactId: null,
+    sourceFingerprint,
+    effectDisposition: "accepted",
+    effectReasonCode: "BANK_ROW_ACCEPTED",
+    reviewState: "not_required",
     accepted: {
       receipt: {
         id: receiptId,
@@ -177,12 +186,17 @@ function command({
   accountId,
   outcome = "accepted",
   rows = null,
+  reviewItems = [],
   coverageSegments = null,
   privacyClass = "financial",
   accountResolutionState = "resolved",
   accountIdentifierFingerprint = digest(`account-identifier:${accountId}`),
   parserName = "parsacar.redacted-delimited-statement",
   parserVersion = "1.0.0",
+  statementPeriodStart = "2026-07-01",
+  statementPeriodEnd = "2026-07-05",
+  declaredSourceRowCount = undefined,
+  reviewState = reviewItems.length > 0 ? "required" : "not_required",
 }) {
   const artifactHash = digest(`artifact:${suffix}`);
   const effectiveRows = rows ?? [acceptedRow({
@@ -194,11 +208,12 @@ function command({
     privacyClass,
   })];
   const effectiveCoverage = coverageSegments ?? (["accepted", "review_required", "zero_row", "overlap"].includes(outcome)
+    && statementPeriodStart
     ? [{
       id: `coverage:${suffix}`,
       segmentKind: "coverage",
-      periodStart: "2026-07-01",
-      periodEnd: "2026-07-05",
+      periodStart: statementPeriodStart,
+      periodEnd: statementPeriodEnd,
       quality: outcome === "review_required" ? "review_required" : "parsed",
       reasonCode: outcome === "zero_row" ? "VALID_ZERO_ROW_STATEMENT" : "STATEMENT_PERIOD_PARSED",
     }]
@@ -219,17 +234,21 @@ function command({
       sourceReference: `synthetic-fixture:${suffix}.csv`,
       parserName,
       parserVersion,
-      statementPeriodStart: "2026-07-01",
-      statementPeriodEnd: "2026-07-05",
+      statementPeriodStart,
+      statementPeriodEnd,
       privacyClass,
       attachmentId: null,
       storageReference: `opaque-storage-reference:${suffix}`,
       outcome,
       outcomeReasonCode: `${outcome.toUpperCase()}_IMPORT_OUTCOME`,
-      createdBySubjectId: actor,
+      reviewState,
+      declaredSourceRowCount: declaredSourceRowCount === undefined
+        ? effectiveRows.length
+        : declaredSourceRowCount,
       receivedAt,
     },
     rows: effectiveRows,
+    reviewItems,
     coverageSegments: effectiveCoverage,
   };
 }
@@ -268,23 +287,47 @@ test("accepted import atomically persists receipt, Bank Fact, evidence, audit, r
   const input = command({ suffix: "accepted-a", accountId });
   const result = await applyBankStatementImport(database, input);
 
-  assert.deepEqual(result, {
-    contractVersion: FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION,
-    state: "applied",
-    batchId: "bank-import:accepted-a",
-    resultHash: digest("request:accepted-a"),
-    rowCount: 1,
-    acceptedRowCount: 1,
-    coverageSegmentCount: 1,
-  });
+  assert.equal(result.contractVersion, FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION);
+  assert.equal(result.state, "applied");
+  assert.equal(result.batchId, "bank-import:accepted-a");
+  assert.match(result.resultHash, /^sha256:[a-f0-9]{64}$/);
   assert.deepEqual(
-    plain(raw.prepare(`SELECT outcome,row_count,accepted_row_count,artifact_hash,parser_name,parser_version,
-      financial_account_id,privacy_class,attachment_id,storage_reference
+    {
+      rowCount: result.rowCount,
+      acceptedRowCount: result.acceptedRowCount,
+      duplicateRowCount: result.duplicateRowCount,
+      notProcessedRowCount: result.notProcessedRowCount,
+      reviewItemCount: result.reviewItemCount,
+      coverageSegmentCount: result.coverageSegmentCount,
+      d1StatementCount: result.d1StatementCount,
+    },
+    {
+      rowCount: 1,
+      acceptedRowCount: 1,
+      duplicateRowCount: 0,
+      notProcessedRowCount: 0,
+      reviewItemCount: 0,
+      coverageSegmentCount: 1,
+      d1StatementCount: 11,
+    },
+  );
+  assert.deepEqual(
+    plain(raw.prepare(`SELECT outcome,review_state,declared_source_row_count,persisted_row_count,
+      accepted_row_count,duplicate_row_count,not_processed_row_count,review_item_count,
+      finalization_state,normalized_batch_fingerprint,artifact_hash,parser_name,parser_version,
+      financial_account_id,privacy_class,attachment_id,storage_reference,created_by_subject_id
       FROM finance_bank_import_batches_v2 WHERE id=?`).get(input.batch.id)),
     {
       outcome: "accepted",
-      row_count: 1,
+      review_state: "not_required",
+      declared_source_row_count: 1,
+      persisted_row_count: 1,
       accepted_row_count: 1,
+      duplicate_row_count: 0,
+      not_processed_row_count: 0,
+      review_item_count: 0,
+      finalization_state: "completed",
+      normalized_batch_fingerprint: result.resultHash,
       artifact_hash: input.batch.artifactHash,
       parser_name: input.batch.parserName,
       parser_version: input.batch.parserVersion,
@@ -292,16 +335,20 @@ test("accepted import atomically persists receipt, Bank Fact, evidence, audit, r
       privacy_class: "financial",
       attachment_id: null,
       storage_reference: "opaque-storage-reference:accepted-a",
+      created_by_subject_id: actor,
     },
   );
   assert.deepEqual(
-    plain(raw.prepare(`SELECT outcome,source_row_key,source_row_hash,source_identity_key,bank_fact_id
+    plain(raw.prepare(`SELECT effect_disposition,review_state,source_row_key,source_row_hash,
+      source_identity_key,source_fingerprint,bank_fact_id
       FROM finance_bank_import_rows_v2 WHERE batch_id=?`).get(input.batch.id)),
     {
-      outcome: "accepted",
+      effect_disposition: "accepted",
+      review_state: "not_required",
       source_row_key: "ROW-accepted-a",
       source_row_hash: digest("row:accepted-a"),
       source_identity_key: "bank-statement:accepted-a",
+      source_fingerprint: digest("fingerprint:accepted-a"),
       bank_fact_id: "bank-fact:accepted-a",
     },
   );
@@ -314,6 +361,16 @@ test("accepted import atomically persists receipt, Bank Fact, evidence, audit, r
   assert.equal(raw.prepare("SELECT COUNT(*) c FROM finance_bank_coverage_segments_v2 WHERE batch_id=?")
     .get(input.batch.id).c, 1);
   assert.equal(raw.prepare("SELECT COUNT(*) c FROM finance_bank_statement_application_gaps_v2").get().c, 0);
+  assert.throws(() => raw.prepare(`UPDATE finance_bank_import_batches_v2
+    SET outcome_reason_code='MUTATED' WHERE id=?`).run(input.batch.id),
+  /completed bank import batch is immutable/);
+  assert.throws(() => raw.prepare(`UPDATE finance_idempotency_receipts_v2
+    SET result_hash=? WHERE id=?`).run(digest("mutated"), input.receiptId),
+  /completed bank import receipt is immutable/);
+  assert.throws(() => raw.prepare(`INSERT INTO finance_bank_import_rows_v2
+    (id,batch_id,row_ordinal,effect_disposition,effect_reason_code,review_state)
+    VALUES ('late-row',?,1,'not_processed','LATE_ROW','not_required')`).run(input.batch.id),
+  /bank import row requires pending batch/);
   assert.equal(raw.prepare("PRAGMA quick_check").get().quick_check, "ok");
   assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
   raw.close();
@@ -323,21 +380,119 @@ test("exact replay returns the completed batch and key reuse with different cont
   const { raw, database } = fullDb();
   const accountId = seedAccount(raw, "finance-account-replay");
   const input = command({ suffix: "replay", accountId });
-  await applyBankStatementImport(database, input);
+  const applied = await applyBankStatementImport(database, input);
   const replay = await applyBankStatementImport(database, input);
   assert.deepEqual(replay, {
     contractVersion: FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION,
     state: "replay",
     batchId: input.batch.id,
-    resultHash: input.requestFingerprint,
+    resultHash: applied.resultHash,
   });
   assert.equal(raw.prepare("SELECT COUNT(*) c FROM finance_bank_import_batches_v2").get().c, 1);
 
   await assert.rejects(
-    () => applyBankStatementImport(database, { ...input, requestFingerprint: digest("different-request") }),
+    () => applyBankStatementImport(database, {
+      ...input,
+      batch: { ...input.batch, sourceReference: "synthetic-fixture:changed.csv" },
+    }),
     (error) => error instanceof FinanceBankStatementApplicationError
       && error.code === "IDEMPOTENCY_KEY_REUSED"
       && error.status === 409,
+  );
+  raw.close();
+});
+
+test("batch fingerprint and persisted actor are server-owned normalized values", async () => {
+  const { raw, database } = fullDb();
+  const accountId = seedAccount(raw, "finance-account-server-owned");
+  const input = command({ suffix: "server-owned", accountId });
+  input.requestFingerprint = digest("untrusted-client-fingerprint");
+  input.batch.createdBySubjectId = "untrusted-web-subject";
+  input.rows[0].accepted.receipt.createdBySubjectId = "untrusted-web-subject";
+  input.rows[0].accepted.bankFact.createdBySubjectId = "untrusted-web-subject";
+
+  const result = await applyBankStatementImport(database, input);
+  assert.notEqual(result.resultHash, input.requestFingerprint);
+  assert.deepEqual(
+    plain(raw.prepare(`SELECT request_fingerprint,created_by_subject_id
+      FROM finance_idempotency_receipts_v2 WHERE id=?`).get(input.receiptId)),
+    { request_fingerprint: result.resultHash, created_by_subject_id: actor },
+  );
+  assert.equal(raw.prepare("SELECT created_by_subject_id FROM finance_bank_import_batches_v2 WHERE id=?")
+    .get(input.batch.id).created_by_subject_id, actor);
+  assert.equal(raw.prepare("SELECT created_by_subject_id FROM finance_bank_facts_v2 WHERE id=?")
+    .get(input.rows[0].accepted.bankFact.id).created_by_subject_id, actor);
+  assert.equal(raw.prepare("SELECT actor_subject_id FROM finance_audit_events_v2 WHERE target_id=?")
+    .get(input.rows[0].accepted.bankFact.id).actor_subject_id, actor);
+  raw.close();
+});
+
+test("D1 statement-count preflight fails before the first write", async () => {
+  const { raw, database } = fullDb();
+  const accountId = seedAccount(raw, "finance-account-preflight");
+  const input = command({ suffix: "preflight", accountId });
+  const beforeReceipts = raw.prepare("SELECT COUNT(*) c FROM finance_idempotency_receipts_v2").get().c;
+
+  await assert.rejects(
+    () => applyBankStatementImport(database, input, {
+      actorSubjectId: actor,
+      d1BatchStatementLimit: 10,
+    }),
+    (error) => error instanceof FinanceBankStatementApplicationError
+      && error.code === "BANK_IMPORT_D1_BATCH_LIMIT_EXCEEDED"
+      && error.status === 413
+      && error.details.statementCount === 11,
+  );
+  assert.equal(raw.prepare("SELECT COUNT(*) c FROM finance_idempotency_receipts_v2").get().c, beforeReceipts);
+  assert.equal(raw.prepare("SELECT COUNT(*) c FROM finance_bank_import_batches_v2").get().c, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) c FROM finance_bank_facts_v2").get().c, 0);
+  raw.close();
+});
+
+test("service and database finalization both enforce contiguous source ordinals", async () => {
+  const { raw, database } = fullDb();
+  const accountId = seedAccount(raw, "finance-account-ordinal");
+  const invalid = command({ suffix: "ordinal-service", accountId });
+  invalid.rows[0].rowOrdinal = 1;
+  await assert.rejects(
+    () => applyBankStatementImport(database, invalid),
+    (error) => error.code === "BANK_IMPORT_ROW_ORDINAL_SEQUENCE_INVALID",
+  );
+
+  const receiptId = "batch-receipt:ordinal-database";
+  const fingerprint = digest("ordinal-database");
+  raw.prepare(`INSERT INTO finance_idempotency_receipts_v2
+    (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id,created_at)
+    VALUES (?,'finance.bank_statement.apply.v2','ordinal-database',?,'pending',?,?)`)
+    .run(receiptId, fingerprint, actor, receivedAt);
+  raw.prepare(`INSERT INTO finance_bank_import_batches_v2
+    (id,command_receipt_id,normalized_batch_fingerprint,source_type,account_resolution_state,
+     artifact_hash,source_reference,privacy_class,storage_reference,outcome,outcome_reason_code,
+     review_state,declared_source_row_count,created_by_subject_id,received_at)
+    VALUES ('bank-import:ordinal-database',?,?,'bank_statement','unavailable',?,
+      'synthetic:ordinal-database','unresolved','opaque:ordinal-database','rejected',
+      'ORDINAL_DATABASE_REJECTED','not_required',2,?,?)`)
+    .run(receiptId, fingerprint, digest("artifact:ordinal-database"), actor, receivedAt);
+  for (const [id, ordinal] of [["row:ordinal-zero", 0], ["row:ordinal-two", 2]]) {
+    raw.prepare(`INSERT INTO finance_bank_import_rows_v2
+      (id,batch_id,row_ordinal,effect_disposition,effect_reason_code,review_state)
+      VALUES (?,'bank-import:ordinal-database',?,'not_processed','ROW_NOT_PROCESSED','not_required')`)
+      .run(id, ordinal);
+  }
+  assert.throws(() => raw.prepare(`UPDATE finance_bank_import_batches_v2
+    SET persisted_row_count=1,not_processed_row_count=1,finalization_state='completed',completed_at=?
+    WHERE id='bank-import:ordinal-database'`).run(receivedAt), /batch counts do not reconcile/);
+  assert.throws(() => raw.prepare(`UPDATE finance_bank_import_batches_v2
+    SET persisted_row_count=2,not_processed_row_count=2,finalization_state='completed',completed_at=?
+    WHERE id='bank-import:ordinal-database'`).run(receivedAt), /row ordinals must be contiguous/);
+  assert.throws(() => raw.prepare(`UPDATE finance_idempotency_receipts_v2
+    SET state='completed',target_kind='bank_import_batch',target_id='bank-import:ordinal-database',
+      target_revision=0,result_hash=?,completed_at=? WHERE id=?`)
+    .run(fingerprint, receivedAt, receiptId), /receipt completion requires reconciled batch/);
+  assert.deepEqual(
+    raw.prepare(`SELECT gap_code FROM finance_bank_statement_application_gaps_v2
+      WHERE target_id='bank-import:ordinal-database' ORDER BY gap_code`).all().map((row) => row.gap_code),
+    ["batch_count_mismatch", "batch_not_completed", "non_contiguous_row_ordinals", "receipt_not_completed_or_mismatched"],
   );
   raw.close();
 });
@@ -364,7 +519,14 @@ test("mandatory bank-statement provenance and exact posting precision are frozen
   missingRowHash.rows[0].sourceRowHash = null;
   await assert.rejects(
     () => applyBankStatementImport(database, missingRowHash),
-    (error) => error.code === "BANK_IMPORT_ACCEPTED_LINEAGE_REQUIRED",
+    (error) => error.code === "BANK_IMPORT_EFFECT_LINEAGE_REQUIRED",
+  );
+
+  const zeroAmount = structuredClone(base);
+  zeroAmount.rows[0].accepted.bankFact.amountRial = 0;
+  await assert.rejects(
+    () => applyBankStatementImport(database, zeroAmount),
+    (error) => error.code === "BANK_FACT_AMOUNT_INVALID",
   );
 
   const inferredPurpose = structuredClone(base);
@@ -390,6 +552,17 @@ test("mandatory bank-statement provenance and exact posting precision are frozen
       'invalid','identity',?,'financial',?,?)`)
     .run(accountId, digest("invalid-direct"), directReceipt, actor),
   /bank statement fact requires immutable artifact hash/);
+
+  assert.throws(() => raw.prepare(`INSERT INTO finance_bank_facts_v2
+    (id,financial_account_id,direction,effect_type,amount_rial,currency,posting_at,source_type,
+     source_reference,source_artifact_hash,source_row_key,source_row_hash,source_identity_key,
+     source_fingerprint,parser_name,parser_version,privacy_class,idempotency_receipt_id,
+     created_by_subject_id)
+    VALUES ('invalid-zero-statement',?,'inflow','posting',0,'IRR','2026-07-01T10:00:00+03:30',
+      'bank_statement','invalid',?,'ROW-ZERO',?,'identity-zero',?,'parser','1.0.0',
+      'financial',?,?)`)
+    .run(accountId,digest("artifact-zero"),digest("row-zero"),digest("fingerprint-zero"),directReceipt,actor),
+  /bank statement fact requires positive integer amount/);
   raw.close();
 });
 
@@ -412,9 +585,10 @@ test("zero-row, duplicate, ambiguous, review-required, and overlap outcomes rema
       sourceRowKey: "ROW-outcome-original",
       sourceRowHash: digest("row:outcome-original"),
       sourceIdentityKey: "bank-statement:outcome-original",
-      outcome: "duplicate",
-      outcomeReasonCode: "EXACT_FILE_REIMPORT",
-      relatedBankFactId: "bank-fact:outcome-original",
+      sourceFingerprint: digest("fingerprint:outcome-original"),
+      effectDisposition: "duplicate",
+      effectReasonCode: "EXACT_FILE_REIMPORT",
+      reviewState: "not_required",
     }],
   });
   await applyBankStatementImport(database, duplicate);
@@ -432,9 +606,17 @@ test("zero-row, duplicate, ambiguous, review-required, and overlap outcomes rema
       sourceRowKey: null,
       sourceRowHash: null,
       sourceIdentityKey: null,
-      outcome: "ambiguous",
-      outcomeReasonCode: "ACCOUNT_MAPPING_AMBIGUOUS",
-      relatedBankFactId: null,
+      sourceFingerprint: null,
+      effectDisposition: "not_processed",
+      effectReasonCode: "ACCOUNT_MAPPING_AMBIGUOUS",
+      reviewState: "required",
+    }],
+    reviewItems: [{
+      id: "review-item:ambiguous-account",
+      itemOrdinal: 0,
+      scope: "row",
+      importRowId: "import-row:ambiguous",
+      reasonCode: "ACCOUNT_MAPPING_AMBIGUOUS",
     }],
   });
   await applyBankStatementImport(database, ambiguous);
@@ -449,33 +631,69 @@ test("zero-row, duplicate, ambiguous, review-required, and overlap outcomes rema
     accountIdentifierFingerprint: null,
     parserName: null,
     parserVersion: null,
+    statementPeriodStart: null,
+    statementPeriodEnd: null,
+    declaredSourceRowCount: null,
+    reviewItems: [{
+      id: "review-item:pre-parser-rejection",
+      itemOrdinal: 0,
+      scope: "import",
+      importRowId: null,
+      reasonCode: "FORMAT_CHANGED_BEFORE_PARSER_SELECTION",
+    }],
   });
   await applyBankStatementImport(database, rejected);
 
   const reviewArtifact = digest("artifact:review");
+  const reviewAccepted = acceptedRow({
+    suffix: "review-accepted",
+    accountId,
+    artifactHash: reviewArtifact,
+    parserName: "parsacar.redacted-delimited-statement",
+    parserVersion: "1.0.0",
+    privacyClass: "financial",
+    ordinal: 0,
+  });
+  reviewAccepted.reviewState = "required";
   const review = command({
     suffix: "review",
     accountId,
     outcome: "review_required",
     rows: [
-      acceptedRow({
-        suffix: "review-accepted",
-        accountId,
-        artifactHash: reviewArtifact,
-        parserName: "parsacar.redacted-delimited-statement",
-        parserVersion: "1.0.0",
-        privacyClass: "financial",
-        ordinal: 0,
-      }),
+      reviewAccepted,
       {
         id: "import-row:review-required",
         rowOrdinal: 1,
         sourceRowKey: "ROW-REVIEW",
         sourceRowHash: digest("row:review-required"),
         sourceIdentityKey: "bank-statement:review-required",
-        outcome: "review_required",
-        outcomeReasonCode: "ROW_MALFORMED_OR_AMBIGUOUS",
-        relatedBankFactId: null,
+        sourceFingerprint: digest("fingerprint:review-required"),
+        effectDisposition: "not_processed",
+        effectReasonCode: "ROW_NOT_PROCESSED",
+        reviewState: "required",
+      },
+    ],
+    reviewItems: [
+      {
+        id: "review-item:accepted-counterparty",
+        itemOrdinal: 0,
+        scope: "row",
+        importRowId: "import-row:review-accepted",
+        reasonCode: "COUNTERPARTY_ACCOUNT_MAPPING_MISSING",
+      },
+      {
+        id: "review-item:accepted-secondary",
+        itemOrdinal: 1,
+        scope: "row",
+        importRowId: "import-row:review-accepted",
+        reasonCode: "COUNTERPARTY_REFERENCE_AMBIGUOUS",
+      },
+      {
+        id: "review-item:not-processed",
+        itemOrdinal: 2,
+        scope: "row",
+        importRowId: "import-row:review-required",
+        reasonCode: "ROW_MALFORMED_OR_AMBIGUOUS",
       },
     ],
   });
@@ -493,9 +711,10 @@ test("zero-row, duplicate, ambiguous, review-required, and overlap outcomes rema
         sourceRowKey: "ROW-outcome-original",
         sourceRowHash: digest("row:outcome-original"),
         sourceIdentityKey: "bank-statement:outcome-original",
-        outcome: "overlap",
-        outcomeReasonCode: "OVERLAPPING_STATEMENT_ROW",
-        relatedBankFactId: "bank-fact:outcome-original",
+        sourceFingerprint: digest("fingerprint:outcome-original"),
+        effectDisposition: "duplicate",
+        effectReasonCode: "OVERLAPPING_STATEMENT_ROW",
+        reviewState: "not_required",
       },
       acceptedRow({
         suffix: "overlap-new",
@@ -537,17 +756,55 @@ test("zero-row, duplicate, ambiguous, review-required, and overlap outcomes rema
   await applyBankStatementImport(database, overlap);
 
   assert.deepEqual(
-    raw.prepare("SELECT outcome,row_count,accepted_row_count FROM finance_bank_import_batches_v2 ORDER BY id")
+    raw.prepare(`SELECT outcome,persisted_row_count,accepted_row_count,duplicate_row_count,
+      not_processed_row_count,review_item_count FROM finance_bank_import_batches_v2 ORDER BY id`)
       .all().map(plain),
     [
-      { outcome: "ambiguous", row_count: 1, accepted_row_count: 0 },
-      { outcome: "duplicate", row_count: 1, accepted_row_count: 0 },
-      { outcome: "accepted", row_count: 1, accepted_row_count: 1 },
-      { outcome: "overlap", row_count: 2, accepted_row_count: 1 },
-      { outcome: "rejected", row_count: 0, accepted_row_count: 0 },
-      { outcome: "review_required", row_count: 2, accepted_row_count: 1 },
-      { outcome: "zero_row", row_count: 0, accepted_row_count: 0 },
+      { outcome: "ambiguous", persisted_row_count: 1, accepted_row_count: 0, duplicate_row_count: 0, not_processed_row_count: 1, review_item_count: 1 },
+      { outcome: "duplicate", persisted_row_count: 1, accepted_row_count: 0, duplicate_row_count: 1, not_processed_row_count: 0, review_item_count: 0 },
+      { outcome: "accepted", persisted_row_count: 1, accepted_row_count: 1, duplicate_row_count: 0, not_processed_row_count: 0, review_item_count: 0 },
+      { outcome: "overlap", persisted_row_count: 2, accepted_row_count: 1, duplicate_row_count: 1, not_processed_row_count: 0, review_item_count: 0 },
+      { outcome: "rejected", persisted_row_count: 0, accepted_row_count: 0, duplicate_row_count: 0, not_processed_row_count: 0, review_item_count: 1 },
+      { outcome: "review_required", persisted_row_count: 2, accepted_row_count: 1, duplicate_row_count: 0, not_processed_row_count: 1, review_item_count: 3 },
+      { outcome: "zero_row", persisted_row_count: 0, accepted_row_count: 0, duplicate_row_count: 0, not_processed_row_count: 0, review_item_count: 0 },
     ],
+  );
+  assert.deepEqual(
+    raw.prepare(`SELECT effect_disposition,review_state FROM finance_bank_import_rows_v2
+      WHERE batch_id='bank-import:review' ORDER BY row_ordinal`).all().map(plain),
+    [
+      { effect_disposition: "accepted", review_state: "required" },
+      { effect_disposition: "not_processed", review_state: "required" },
+    ],
+  );
+  assert.deepEqual(
+    plain(raw.prepare(`SELECT scope,import_row_id,reason_code
+      FROM finance_bank_import_review_items_v2 WHERE batch_id='bank-import:rejected'`).get()),
+    {
+      scope: "import",
+      import_row_id: null,
+      reason_code: "FORMAT_CHANGED_BEFORE_PARSER_SELECTION",
+    },
+  );
+  assert.deepEqual(
+    raw.prepare(`SELECT import_row_id,reason_code FROM finance_bank_import_review_items_v2
+      WHERE batch_id='bank-import:review' ORDER BY item_ordinal`).all().map(plain),
+    [
+      { import_row_id: "import-row:review-accepted", reason_code: "COUNTERPARTY_ACCOUNT_MAPPING_MISSING" },
+      { import_row_id: "import-row:review-accepted", reason_code: "COUNTERPARTY_REFERENCE_AMBIGUOUS" },
+      { import_row_id: "import-row:review-required", reason_code: "ROW_MALFORMED_OR_AMBIGUOUS" },
+    ],
+  );
+  assert.deepEqual(
+    plain(raw.prepare(`SELECT parser_name,parser_version,statement_period_start,statement_period_end,
+      declared_source_row_count FROM finance_bank_import_batches_v2 WHERE id='bank-import:rejected'`).get()),
+    {
+      parser_name: null,
+      parser_version: null,
+      statement_period_start: null,
+      statement_period_end: null,
+      declared_source_row_count: null,
+    },
   );
   assert.deepEqual(
     raw.prepare("SELECT segment_kind FROM finance_bank_coverage_segments_v2 WHERE batch_id='bank-import:overlap' ORDER BY segment_kind")
@@ -576,6 +833,7 @@ test("canonical Finance failure rolls the entire import application back", async
   second.sourceIdentityKey = "bank-statement:atomic-existing";
   second.accepted.bankFact.sourceIdentityKey = "bank-statement:atomic-existing";
   failed.rows.push(second);
+  failed.batch.declaredSourceRowCount = 2;
 
   await assert.rejects(
     () => applyBankStatementImport(database, failed),
@@ -629,6 +887,7 @@ test("migration remains Finance-owned and non-destructive", () => {
   for (const table of [
     "finance_bank_import_batches_v2",
     "finance_bank_import_rows_v2",
+    "finance_bank_import_review_items_v2",
     "finance_bank_coverage_segments_v2",
   ]) {
     assert.match(migration, new RegExp("CREATE TABLE IF NOT EXISTS `" + table + "`"));
@@ -641,5 +900,11 @@ test("migration remains Finance-owned and non-destructive", () => {
   for (const forbidden of ["raw_bytes", "raw_content", "raw_payload", "business_purpose", "party_id", "vehicle_id"]) {
     assert.equal(batchColumns.includes(forbidden), false, `0035 must not add ${forbidden}`);
   }
+  const rowColumns = raw.prepare("PRAGMA table_info(finance_bank_import_rows_v2)").all()
+    .map((column) => column.name);
+  assert.equal(rowColumns.includes("outcome"), false);
+  assert.equal(rowColumns.includes("effect_disposition"), true);
+  assert.equal(rowColumns.includes("review_state"), true);
+  assert.equal(rowColumns.includes("source_fingerprint"), true);
   raw.close();
 });

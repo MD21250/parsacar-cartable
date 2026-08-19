@@ -73,6 +73,7 @@ test("integrated foundation gate replays every repository migration on a fresh S
       "finance_internal_transfer_pairs_v2",
       "finance_bank_import_batches_v2",
       "finance_bank_import_rows_v2",
+      "finance_bank_import_review_items_v2",
       "finance_bank_coverage_segments_v2",
     ]) {
       assert.equal(tableExists(db, table), true, `missing integrated foundation table: ${table}`);

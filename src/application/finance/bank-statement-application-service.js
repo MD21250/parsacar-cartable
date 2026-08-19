@@ -11,14 +11,8 @@ const BATCH_OUTCOMES = Object.freeze([
   "duplicate",
   "overlap",
 ]);
-const ROW_OUTCOMES = Object.freeze([
-  "accepted",
-  "rejected",
-  "ambiguous",
-  "review_required",
-  "duplicate",
-  "overlap",
-]);
+const ROW_EFFECT_DISPOSITIONS = Object.freeze(["accepted", "duplicate", "not_processed"]);
+const REVIEW_STATES = Object.freeze(["not_required", "required"]);
 const PRIVACY_CLASSES = Object.freeze(["financial", "manager_private"]);
 const BATCH_PRIVACY_CLASSES = Object.freeze([...PRIVACY_CLASSES, "unresolved"]);
 const ACCOUNT_RESOLUTION_STATES = Object.freeze(["resolved", "unmapped", "ambiguous", "unavailable"]);
@@ -46,7 +40,7 @@ const FORBIDDEN_BANK_FACT_SEMANTICS = Object.freeze([
 ]);
 
 export const FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION =
-  "finance.bank-statement-application.v1";
+  "finance.bank-statement-application.v2";
 
 export class FinanceBankStatementApplicationError extends Error {
   constructor(code, message, status = 400, details = undefined) {
@@ -107,6 +101,11 @@ function dateOnly(value, code, field) {
   return value;
 }
 
+function optionalDateOnly(value, code, field) {
+  if (value == null) return null;
+  return dateOnly(value, code, field);
+}
+
 function offsetInstant(value, code, field) {
   if (!OFFSET_INSTANT.test(String(value || "")) || !Number.isFinite(Date.parse(value))) {
     fail(code, `${field} must be an offset-aware instant`, 400, { field });
@@ -119,6 +118,37 @@ function nonNegativeInteger(value, code, field) {
     fail(code, `${field} must be a non-negative safe integer`, 400, { field, value });
   }
   return value;
+}
+
+function positiveInteger(value, code, field) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    fail(code, `${field} must be a positive safe integer`, 400, { field, value });
+  }
+  return value;
+}
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]),
+    );
+  }
+  return value;
+}
+
+function stableStringify(value) {
+  return JSON.stringify(canonicalize(value));
+}
+
+async function sha256(value) {
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return `sha256:${[...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("")}`;
 }
 
 function nullable(value) {
@@ -162,12 +192,7 @@ function validateReceipt(receipt, rowIndex, actor, fact) {
       `rows[${rowIndex}].accepted.receipt.requestFingerprint`,
     ),
     state: value.state,
-    createdBySubjectId: string(
-      value.createdBySubjectId,
-      "BANK_FACT_RECEIPT_ACTOR_REQUIRED",
-      `rows[${rowIndex}].accepted.receipt.createdBySubjectId`,
-      256,
-    ),
+    createdBySubjectId: actor,
   };
   if (normalized.state !== "pending") {
     fail("BANK_FACT_RECEIPT_STATE_INVALID", "accepted Bank Fact receipt must start pending");
@@ -175,16 +200,13 @@ function validateReceipt(receipt, rowIndex, actor, fact) {
   if (normalized.id !== fact.idempotencyReceiptId) {
     fail("BANK_FACT_RECEIPT_MISMATCH", "Bank Fact receipt does not match the canonical fact");
   }
-  if (normalized.createdBySubjectId !== actor || fact.createdBySubjectId !== actor) {
-    fail("BANK_FACT_ACTOR_MISMATCH", "Bank Fact receipt and canonical fact must use the batch actor");
-  }
   if (normalized.requestFingerprint !== fact.sourceFingerprint) {
     fail("BANK_FACT_FINGERPRINT_MISMATCH", "Bank Fact receipt fingerprint must match the canonical fact");
   }
   return normalized;
 }
 
-function validateFact(input, row, rowIndex, batch) {
+function validateFact(input, row, rowIndex, batch, actor) {
   const fact = object(input, "BANK_FACT_REQUIRED", `rows[${rowIndex}].accepted.bankFact`);
   const forbidden = FORBIDDEN_BANK_FACT_SEMANTICS.find((field) => Object.hasOwn(fact, field));
   if (forbidden) {
@@ -210,7 +232,7 @@ function validateFact(input, row, rowIndex, batch) {
       "BANK_FACT_EFFECT_INVALID",
       `rows[${rowIndex}].accepted.bankFact.effectType`,
     ),
-    amountRial: nonNegativeInteger(
+    amountRial: positiveInteger(
       fact.amountRial,
       "BANK_FACT_AMOUNT_INVALID",
       `rows[${rowIndex}].accepted.bankFact.amountRial`,
@@ -292,12 +314,7 @@ function validateFact(input, row, rowIndex, batch) {
       `rows[${rowIndex}].accepted.bankFact.supersedesBankFactId`,
       256,
     ),
-    createdBySubjectId: string(
-      fact.createdBySubjectId,
-      "BANK_FACT_ACTOR_REQUIRED",
-      `rows[${rowIndex}].accepted.bankFact.createdBySubjectId`,
-      256,
-    ),
+    createdBySubjectId: actor,
     recordedAt: offsetInstant(
       fact.recordedAt,
       "BANK_FACT_RECORDED_AT_INVALID",
@@ -320,7 +337,8 @@ function validateFact(input, row, rowIndex, batch) {
   }
   if (normalized.sourceRowKey !== row.sourceRowKey
     || normalized.sourceRowHash !== row.sourceRowHash
-    || normalized.sourceIdentityKey !== row.sourceIdentityKey) {
+    || normalized.sourceIdentityKey !== row.sourceIdentityKey
+    || normalized.sourceFingerprint !== row.sourceFingerprint) {
     fail("BANK_FACT_ROW_LINEAGE_MISMATCH", "Bank Fact row lineage must match the durable import row");
   }
   if (!normalized.supersedesBankFactId && normalized.sourceArtifactHash !== batch.artifactHash) {
@@ -376,10 +394,9 @@ function validateEvidence(input, rowIndex, batch, fact) {
   return normalized;
 }
 
-function validateRows(rows, batch) {
+function validateRows(rows, batch, actor) {
   if (!Array.isArray(rows)) fail("BANK_IMPORT_ROWS_REQUIRED", "rows must be an array");
   const ids = new Set();
-  const ordinals = new Set();
   const receiptIds = new Set();
   const factIds = new Set();
   const normalized = rows.map((input, index) => {
@@ -406,40 +423,61 @@ function validateRows(rows, batch) {
         `rows[${index}].sourceIdentityKey`,
         512,
       ),
-      outcome: member(
-        row.outcome,
-        ROW_OUTCOMES,
-        "BANK_IMPORT_ROW_OUTCOME_INVALID",
-        `rows[${index}].outcome`,
+      sourceFingerprint: row.sourceFingerprint == null
+        ? null
+        : hash(
+          row.sourceFingerprint,
+          "BANK_IMPORT_ROW_FINGERPRINT_INVALID",
+          `rows[${index}].sourceFingerprint`,
+        ),
+      effectDisposition: member(
+        row.effectDisposition,
+        ROW_EFFECT_DISPOSITIONS,
+        "BANK_IMPORT_ROW_EFFECT_DISPOSITION_INVALID",
+        `rows[${index}].effectDisposition`,
       ),
-      outcomeReasonCode: string(
-        row.outcomeReasonCode,
-        "BANK_IMPORT_ROW_REASON_REQUIRED",
-        `rows[${index}].outcomeReasonCode`,
+      effectReasonCode: string(
+        row.effectReasonCode,
+        "BANK_IMPORT_ROW_EFFECT_REASON_REQUIRED",
+        `rows[${index}].effectReasonCode`,
         128,
       ),
-      relatedBankFactId: optionalString(
-        row.relatedBankFactId,
-        "BANK_IMPORT_RELATED_FACT_INVALID",
-        `rows[${index}].relatedBankFactId`,
-        256,
+      reviewState: member(
+        row.reviewState,
+        REVIEW_STATES,
+        "BANK_IMPORT_ROW_REVIEW_STATE_INVALID",
+        `rows[${index}].reviewState`,
       ),
       accepted: null,
     };
-    if (ids.has(value.id) || ordinals.has(value.rowOrdinal)) {
-      fail("BANK_IMPORT_ROW_DUPLICATE", "row ids and ordinals must be unique inside a batch");
+    if (ids.has(value.id)) {
+      fail("BANK_IMPORT_ROW_DUPLICATE", "row ids must be unique inside a batch");
     }
     ids.add(value.id);
-    ordinals.add(value.rowOrdinal);
-    if (["duplicate", "overlap"].includes(value.outcome) && !value.relatedBankFactId) {
-      fail("BANK_IMPORT_RELATED_FACT_REQUIRED", "duplicate and overlap rows require an existing Bank Fact");
+    if (value.rowOrdinal !== index) {
+      fail(
+        "BANK_IMPORT_ROW_ORDINAL_SEQUENCE_INVALID",
+        "row ordinals must be ordered and contiguous from zero",
+        400,
+        { expectedOrdinal: index, actualOrdinal: value.rowOrdinal },
+      );
     }
-    if (value.outcome === "accepted") {
+    if (["accepted", "duplicate"].includes(value.effectDisposition)
+      && (!value.sourceRowKey
+        || !value.sourceRowHash
+        || !value.sourceIdentityKey
+        || !value.sourceFingerprint)) {
+      fail(
+        "BANK_IMPORT_EFFECT_LINEAGE_REQUIRED",
+        "accepted and duplicate rows require identity, key, hash, and fingerprint",
+      );
+    }
+    if (value.effectDisposition === "accepted") {
       if (!value.sourceRowKey || !value.sourceRowHash || !value.sourceIdentityKey) {
         fail("BANK_IMPORT_ACCEPTED_LINEAGE_REQUIRED", "accepted rows require identity, key, and hash");
       }
       const accepted = object(row.accepted, "BANK_IMPORT_ACCEPTED_COMMAND_REQUIRED", `rows[${index}].accepted`);
-      const fact = validateFact(accepted.bankFact, value, index, batch);
+      const fact = validateFact(accepted.bankFact, value, index, batch, actor);
       const receipt = validateReceipt(accepted.receipt, index, batch.createdBySubjectId, fact);
       const evidence = validateEvidence(accepted.evidence, index, batch, fact);
       const auditEventId = string(
@@ -468,8 +506,78 @@ function validateRows(rows, batch) {
   return normalized;
 }
 
+function validateReviewItems(items, rows) {
+  if (!Array.isArray(items)) {
+    fail("BANK_IMPORT_REVIEW_ITEMS_REQUIRED", "reviewItems must be an array");
+  }
+  const ids = new Set();
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
+  const normalized = items.map((input, index) => {
+    const item = object(input, "BANK_IMPORT_REVIEW_ITEM_INVALID", `reviewItems[${index}]`);
+    const value = {
+      id: string(item.id, "BANK_IMPORT_REVIEW_ITEM_ID_REQUIRED", `reviewItems[${index}].id`, 256),
+      itemOrdinal: nonNegativeInteger(
+        item.itemOrdinal,
+        "BANK_IMPORT_REVIEW_ITEM_ORDINAL_INVALID",
+        `reviewItems[${index}].itemOrdinal`,
+      ),
+      scope: member(
+        item.scope,
+        ["import", "row"],
+        "BANK_IMPORT_REVIEW_ITEM_SCOPE_INVALID",
+        `reviewItems[${index}].scope`,
+      ),
+      importRowId: optionalString(
+        item.importRowId,
+        "BANK_IMPORT_REVIEW_ITEM_ROW_INVALID",
+        `reviewItems[${index}].importRowId`,
+        256,
+      ),
+      reasonCode: string(
+        item.reasonCode,
+        "BANK_IMPORT_REVIEW_ITEM_REASON_REQUIRED",
+        `reviewItems[${index}].reasonCode`,
+        128,
+      ),
+    };
+    if (ids.has(value.id)) fail("BANK_IMPORT_REVIEW_ITEM_DUPLICATE", "review item ids must be unique");
+    ids.add(value.id);
+    if (value.itemOrdinal !== index) {
+      fail(
+        "BANK_IMPORT_REVIEW_ITEM_ORDINAL_SEQUENCE_INVALID",
+        "review item ordinals must be ordered and contiguous from zero",
+      );
+    }
+    if ((value.scope === "row") !== Boolean(value.importRowId)) {
+      fail("BANK_IMPORT_REVIEW_ITEM_SCOPE_MISMATCH", "row review items require one import row");
+    }
+    if (value.importRowId && !rowsById.has(value.importRowId)) {
+      fail("BANK_IMPORT_REVIEW_ITEM_ROW_NOT_FOUND", "review item row does not exist in this batch");
+    }
+    return value;
+  });
+
+  const rowItems = new Set(normalized.filter((item) => item.importRowId).map((item) => item.importRowId));
+  for (const row of rows) {
+    if ((row.reviewState === "required") !== rowItems.has(row.id)) {
+      fail(
+        "BANK_IMPORT_ROW_REVIEW_ITEMS_MISMATCH",
+        "row review state must exactly match its durable review items",
+        400,
+        { rowId: row.id },
+      );
+    }
+  }
+  return normalized;
+}
+
 function validateCoverage(segments, batch) {
   if (!Array.isArray(segments)) fail("BANK_COVERAGE_SEGMENTS_REQUIRED", "coverageSegments must be an array");
+  if (segments.length > 0 && (!batch.financialAccountId
+    || !batch.statementPeriodStart
+    || !batch.statementPeriodEnd)) {
+    fail("BANK_COVERAGE_ENVELOPE_REQUIRED", "coverage requires a resolved account and statement period");
+  }
   const ids = new Set();
   const normalized = segments.map((input, index) => {
     const segment = object(input, "BANK_COVERAGE_SEGMENT_INVALID", `coverageSegments[${index}]`);
@@ -514,13 +622,15 @@ function validateCoverage(segments, batch) {
     return value;
   });
   if (["accepted", "review_required", "zero_row", "overlap"].includes(batch.outcome)
+    && batch.financialAccountId
+    && batch.statementPeriodStart
     && !normalized.some((segment) => segment.segmentKind === "coverage")) {
     fail("BANK_COVERAGE_SEGMENT_MISSING", "this import outcome requires a durable coverage segment");
   }
   return normalized;
 }
 
-function validateCommand(input) {
+function validateCommand(input, actor) {
   const command = object(input, "BANK_STATEMENT_COMMAND_REQUIRED", "command");
   if (command.contractVersion !== FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION) {
     fail("BANK_STATEMENT_CONTRACT_UNSUPPORTED", "unsupported Finance bank-statement application contract");
@@ -567,12 +677,12 @@ function validateCommand(input) {
       "command.batch.parserVersion",
       64,
     ),
-    statementPeriodStart: dateOnly(
+    statementPeriodStart: optionalDateOnly(
       batchInput.statementPeriodStart,
       "BANK_IMPORT_PERIOD_START_INVALID",
       "command.batch.statementPeriodStart",
     ),
-    statementPeriodEnd: dateOnly(
+    statementPeriodEnd: optionalDateOnly(
       batchInput.statementPeriodEnd,
       "BANK_IMPORT_PERIOD_END_INVALID",
       "command.batch.statementPeriodEnd",
@@ -607,12 +717,20 @@ function validateCommand(input) {
       "command.batch.outcomeReasonCode",
       128,
     ),
-    createdBySubjectId: string(
-      batchInput.createdBySubjectId,
-      "BANK_IMPORT_ACTOR_REQUIRED",
-      "command.batch.createdBySubjectId",
-      256,
+    reviewState: member(
+      batchInput.reviewState,
+      REVIEW_STATES,
+      "BANK_IMPORT_REVIEW_STATE_INVALID",
+      "command.batch.reviewState",
     ),
+    declaredSourceRowCount: batchInput.declaredSourceRowCount == null
+      ? null
+      : nonNegativeInteger(
+        batchInput.declaredSourceRowCount,
+        "BANK_IMPORT_DECLARED_ROW_COUNT_INVALID",
+        "command.batch.declaredSourceRowCount",
+      ),
+    createdBySubjectId: actor,
     receivedAt: offsetInstant(
       batchInput.receivedAt,
       "BANK_IMPORT_RECEIVED_AT_INVALID",
@@ -622,7 +740,10 @@ function validateCommand(input) {
   if (batch.sourceType !== "bank_statement") {
     fail("BANK_IMPORT_SOURCE_TYPE_INVALID", "Finance bank-statement application requires source_type=bank_statement");
   }
-  if (batch.statementPeriodEnd < batch.statementPeriodStart) {
+  if (Boolean(batch.statementPeriodStart) !== Boolean(batch.statementPeriodEnd)) {
+    fail("BANK_IMPORT_PERIOD_METADATA_INCOMPLETE", "statement period dates must be supplied together");
+  }
+  if (batch.statementPeriodEnd && batch.statementPeriodEnd < batch.statementPeriodStart) {
     fail("BANK_IMPORT_PERIOD_INVALID", "statement period end precedes start");
   }
   if (!batch.attachmentId && !batch.storageReference) {
@@ -637,8 +758,21 @@ function validateCommand(input) {
   if (Boolean(batch.parserName) !== Boolean(batch.parserVersion)) {
     fail("BANK_IMPORT_PARSER_METADATA_INCOMPLETE", "parser name and version must be supplied together");
   }
-  const rows = validateRows(command.rows, batch);
-  const acceptedRowCount = rows.filter((row) => row.outcome === "accepted").length;
+  const rows = validateRows(command.rows, batch, actor);
+  if (batch.declaredSourceRowCount == null && rows.length > 0) {
+    fail("BANK_IMPORT_DECLARED_ROW_COUNT_REQUIRED", "persisted source rows require a declared source count");
+  }
+  if (batch.declaredSourceRowCount != null && batch.declaredSourceRowCount !== rows.length) {
+    fail("BANK_IMPORT_DECLARED_ROW_COUNT_MISMATCH", "declared source row count must match durable rows");
+  }
+  const reviewItems = validateReviewItems(command.reviewItems, rows);
+  if ((batch.reviewState === "required") !== (reviewItems.length > 0)) {
+    fail("BANK_IMPORT_REVIEW_STATE_MISMATCH", "batch review state must exactly match durable review items");
+  }
+  const acceptedRowCount = rows.filter((row) => row.effectDisposition === "accepted").length;
+  const duplicateRowCount = rows.filter((row) => row.effectDisposition === "duplicate").length;
+  const notProcessedRowCount = rows.filter((row) => row.effectDisposition === "not_processed").length;
+  const reviewRequiredRowCount = rows.filter((row) => row.reviewState === "required").length;
   if ((acceptedRowCount > 0 || ["accepted", "zero_row", "duplicate", "overlap"].includes(batch.outcome))
     && (batch.accountResolutionState !== "resolved"
       || !batch.financialAccountId
@@ -649,6 +783,10 @@ function validateCommand(input) {
     && (!batch.parserName || !batch.parserVersion)) {
     fail("BANK_IMPORT_PARSER_REQUIRED", "canonical import effects require parser name and version");
   }
+  if ((acceptedRowCount > 0 || ["accepted", "zero_row", "duplicate", "overlap"].includes(batch.outcome))
+    && (!batch.statementPeriodStart || batch.declaredSourceRowCount == null)) {
+    fail("BANK_IMPORT_PARSED_ENVELOPE_REQUIRED", "canonical import effects require period and row count");
+  }
   if (batch.outcome === "zero_row" && rows.length !== 0) {
     fail("BANK_IMPORT_ZERO_ROW_MISMATCH", "zero-row outcome requires an empty statement");
   }
@@ -658,11 +796,20 @@ function validateCommand(input) {
   if (["rejected", "ambiguous", "duplicate"].includes(batch.outcome) && acceptedRowCount > 0) {
     fail("BANK_IMPORT_OUTCOME_EFFECT_MISMATCH", "this batch outcome cannot contain accepted Finance effects");
   }
-  if (batch.outcome === "duplicate" && rows.some((row) => row.outcome !== "duplicate")) {
+  if (["rejected", "ambiguous"].includes(batch.outcome) && duplicateRowCount > 0) {
+    fail("BANK_IMPORT_OUTCOME_EFFECT_MISMATCH", "this batch outcome cannot contain duplicate effects");
+  }
+  if (batch.outcome === "accepted" && batch.reviewState !== "not_required") {
+    fail("BANK_IMPORT_ACCEPTED_REVIEW_MISMATCH", "accepted batch with review items must be review_required");
+  }
+  if (batch.outcome === "review_required" && batch.reviewState !== "required") {
+    fail("BANK_IMPORT_REVIEW_REQUIRED_ITEMS_MISSING", "review-required batch needs durable review items");
+  }
+  if (batch.outcome === "duplicate" && rows.some((row) => row.effectDisposition !== "duplicate")) {
     fail("BANK_IMPORT_DUPLICATE_OUTCOME_MISMATCH", "duplicate batch may contain only duplicate rows");
   }
-  if (batch.outcome === "overlap" && !rows.some((row) => ["duplicate", "overlap"].includes(row.outcome))) {
-    fail("BANK_IMPORT_OVERLAP_OUTCOME_MISMATCH", "overlap batch requires a duplicate or overlap row");
+  if (batch.outcome === "overlap" && duplicateRowCount === 0) {
+    fail("BANK_IMPORT_OVERLAP_OUTCOME_MISMATCH", "overlap batch requires a duplicate row");
   }
   const coverageSegments = validateCoverage(command.coverageSegments, batch);
   const receiptId = string(command.receiptId, "BANK_IMPORT_RECEIPT_ID_REQUIRED", "command.receiptId", 256);
@@ -677,21 +824,87 @@ function validateCommand(input) {
       "command.idempotencyKey",
       256,
     ),
-    requestFingerprint: hash(
-      command.requestFingerprint,
-      "BANK_IMPORT_REQUEST_FINGERPRINT_REQUIRED",
-      "command.requestFingerprint",
-    ),
     receiptId,
     batch,
     rows,
     acceptedRowCount,
+    duplicateRowCount,
+    notProcessedRowCount,
+    reviewRequiredRowCount,
+    reviewItems,
     coverageSegments,
   };
 }
 
+function stripExecutionIdentity(value) {
+  if (Array.isArray(value)) return value.map(stripExecutionIdentity);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key !== "createdBySubjectId")
+        .map(([key, item]) => [key, stripExecutionIdentity(item)]),
+    );
+  }
+  return value;
+}
+
+async function attachNormalizedBatchFingerprint(command) {
+  const normalizedPayload = stripExecutionIdentity({
+    contractVersion: FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION,
+    ...command,
+  });
+  return {
+    ...command,
+    requestFingerprint: await sha256(stableStringify(normalizedPayload)),
+  };
+}
+
+function validateExecutionContext(input) {
+  const context = object(input, "BANK_IMPORT_TRUSTED_CONTEXT_REQUIRED", "executionContext");
+  const actorSubjectId = string(
+    context.actorSubjectId,
+    "BANK_IMPORT_TRUSTED_ACTOR_REQUIRED",
+    "executionContext.actorSubjectId",
+    256,
+  );
+  const d1BatchStatementLimit = positiveInteger(
+    context.d1BatchStatementLimit,
+    "BANK_IMPORT_D1_BATCH_LIMIT_REQUIRED",
+    "executionContext.d1BatchStatementLimit",
+  );
+  return { actorSubjectId, d1BatchStatementLimit };
+}
+
+function requiredD1StatementCount(command) {
+  return 4
+    + command.rows.length
+    + (command.acceptedRowCount * 5)
+    + command.reviewItems.length
+    + command.coverageSegments.length;
+}
+
+function preflightD1BatchSize(command, limit) {
+  const statementCount = requiredD1StatementCount(command);
+  if (statementCount > limit) {
+    fail(
+      "BANK_IMPORT_D1_BATCH_LIMIT_EXCEEDED",
+      "bank import exceeds the configured atomic D1 batch statement limit",
+      413,
+      {
+        statementCount,
+        limit,
+        rowCount: command.rows.length,
+        acceptedRowCount: command.acceptedRowCount,
+        reviewItemCount: command.reviewItems.length,
+        coverageSegmentCount: command.coverageSegments.length,
+      },
+    );
+  }
+  return statementCount;
+}
+
 function buildStatements(database, command) {
-  const { batch, rows, coverageSegments } = command;
+  const { batch, rows, reviewItems, coverageSegments } = command;
   const statements = [
     statement(database, `INSERT INTO finance_idempotency_receipts_v2
       (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id,created_at)
@@ -704,14 +917,16 @@ function buildStatements(database, command) {
       batch.receivedAt,
     ]),
     statement(database, `INSERT INTO finance_bank_import_batches_v2
-      (id,command_receipt_id,source_type,financial_account_id,account_identifier_fingerprint,
+      (id,command_receipt_id,normalized_batch_fingerprint,source_type,
+       financial_account_id,account_identifier_fingerprint,
        account_resolution_state,artifact_hash,source_reference,
        parser_name,parser_version,statement_period_start,statement_period_end,privacy_class,
-       attachment_id,storage_reference,outcome,outcome_reason_code,row_count,accepted_row_count,
-       created_by_subject_id,received_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
+       attachment_id,storage_reference,outcome,outcome_reason_code,review_state,
+       declared_source_row_count,created_by_subject_id,received_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
       batch.id,
       command.receiptId,
+      command.requestFingerprint,
       batch.sourceType,
       nullable(batch.financialAccountId),
       nullable(batch.accountIdentifierFingerprint),
@@ -720,15 +935,15 @@ function buildStatements(database, command) {
       batch.sourceReference,
       nullable(batch.parserName),
       nullable(batch.parserVersion),
-      batch.statementPeriodStart,
-      batch.statementPeriodEnd,
+      nullable(batch.statementPeriodStart),
+      nullable(batch.statementPeriodEnd),
       batch.privacyClass,
       nullable(batch.attachmentId),
       nullable(batch.storageReference),
       batch.outcome,
       batch.outcomeReasonCode,
-      rows.length,
-      command.acceptedRowCount,
+      batch.reviewState,
+      nullable(batch.declaredSourceRowCount),
       batch.createdBySubjectId,
       batch.receivedAt,
     ]),
@@ -806,19 +1021,20 @@ function buildStatements(database, command) {
     }
 
     statements.push(statement(database, `INSERT INTO finance_bank_import_rows_v2
-      (id,batch_id,row_ordinal,source_row_key,source_row_hash,source_identity_key,outcome,
-       outcome_reason_code,bank_fact_id,related_bank_fact_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`, [
+      (id,batch_id,row_ordinal,source_row_key,source_row_hash,source_identity_key,
+       source_fingerprint,effect_disposition,effect_reason_code,review_state,bank_fact_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [
       row.id,
       batch.id,
       row.rowOrdinal,
       nullable(row.sourceRowKey),
       nullable(row.sourceRowHash),
       nullable(row.sourceIdentityKey),
-      row.outcome,
-      row.outcomeReasonCode,
+      nullable(row.sourceFingerprint),
+      row.effectDisposition,
+      row.effectReasonCode,
+      row.reviewState,
       nullable(row.accepted?.fact.id),
-      nullable(row.relatedBankFactId),
     ]));
 
     if (row.accepted) {
@@ -832,6 +1048,19 @@ function buildStatements(database, command) {
         row.accepted.receipt.id,
       ]));
     }
+  }
+
+  for (const item of reviewItems) {
+    statements.push(statement(database, `INSERT INTO finance_bank_import_review_items_v2
+      (id,batch_id,import_row_id,item_ordinal,scope,reason_code)
+      VALUES (?,?,?,?,?,?)`, [
+      item.id,
+      batch.id,
+      nullable(item.importRowId),
+      item.itemOrdinal,
+      item.scope,
+      item.reasonCode,
+    ]));
   }
 
   for (const segment of coverageSegments) {
@@ -848,6 +1077,21 @@ function buildStatements(database, command) {
       segment.reasonCode,
     ]));
   }
+
+  statements.push(statement(database, `UPDATE finance_bank_import_batches_v2
+    SET persisted_row_count=?,accepted_row_count=?,duplicate_row_count=?,
+      not_processed_row_count=?,review_required_row_count=?,review_item_count=?,
+      finalization_state='completed',completed_at=?
+    WHERE id=? AND finalization_state='pending'`, [
+    rows.length,
+    command.acceptedRowCount,
+    command.duplicateRowCount,
+    command.notProcessedRowCount,
+    command.reviewRequiredRowCount,
+    reviewItems.length,
+    batch.receivedAt,
+    batch.id,
+  ]));
 
   statements.push(statement(database, `UPDATE finance_idempotency_receipts_v2
     SET state='completed',target_kind='bank_import_batch',target_id=?,target_revision=0,
@@ -870,11 +1114,14 @@ function replayResult(previous) {
   });
 }
 
-export async function applyBankStatementImport(database, input) {
+export async function applyBankStatementImport(database, input, executionContext) {
   if (!database || typeof database.prepare !== "function" || typeof database.batch !== "function") {
     fail("FINANCE_DATABASE_REQUIRED", "a D1-compatible database with atomic batch support is required", 500);
   }
-  const command = validateCommand(input);
+  const execution = validateExecutionContext(executionContext);
+  const normalizedCommand = validateCommand(input, execution.actorSubjectId);
+  const command = await attachNormalizedBatchFingerprint(normalizedCommand);
+  const d1StatementCount = preflightD1BatchSize(command, execution.d1BatchStatementLimit);
   const previous = await first(database, `SELECT id,request_fingerprint,state,target_id,result_hash
     FROM finance_idempotency_receipts_v2
     WHERE command_type=? AND idempotency_key=?`, [command.commandType, command.idempotencyKey]);
@@ -890,8 +1137,13 @@ export async function applyBankStatementImport(database, input) {
     return replayResult(previous);
   }
 
+  const statements = buildStatements(database, command);
+  if (statements.length !== d1StatementCount) {
+    fail("BANK_IMPORT_D1_PREFLIGHT_DRIFT", "D1 statement preflight does not match the atomic batch", 500);
+  }
+
   try {
-    await database.batch(buildStatements(database, command));
+    await database.batch(statements);
   } catch (error) {
     if (error instanceof FinanceBankStatementApplicationError) throw error;
     const concurrent = await first(database, `SELECT id,request_fingerprint,state,target_id,result_hash
@@ -918,6 +1170,10 @@ export async function applyBankStatementImport(database, input) {
     resultHash: command.requestFingerprint,
     rowCount: command.rows.length,
     acceptedRowCount: command.acceptedRowCount,
+    duplicateRowCount: command.duplicateRowCount,
+    notProcessedRowCount: command.notProcessedRowCount,
+    reviewItemCount: command.reviewItems.length,
     coverageSegmentCount: command.coverageSegments.length,
+    d1StatementCount,
   });
 }
