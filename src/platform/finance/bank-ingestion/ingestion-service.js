@@ -380,6 +380,14 @@ export async function ingestBankStatement({
     const sourceIdentityKey = await sourceIdentity(account.financialAccountId, row.sourceRowId);
     const sourceFingerprint = await canonicalRowFingerprint(account.financialAccountId, row);
     const identityMatches = workingFacts.filter((fact) => fact.sourceIdentityKey === sourceIdentityKey);
+    const identityResolution = resolveEffectiveLineage(identityMatches, workingFacts);
+    if (identityResolution.state === "ambiguous") {
+      queue.push(reviewIssue("SOURCE_IDENTITY_AMBIGUOUS", artifactHash, {
+        sourceRowKey: row.sourceRowId,
+        candidateBankFactIds: identityResolution.candidateBankFactIds,
+      }));
+      continue;
+    }
     const fingerprintMatches = sortFacts(identityMatches.filter(
       (fact) => fact.sourceFingerprint === sourceFingerprint,
     ));
@@ -411,19 +419,11 @@ export async function ingestBankStatement({
       continue;
     }
 
-    const identityResolution = resolveEffectiveLineage(identityMatches, workingFacts);
     let predecessor = null;
     if (row.lineageAction === "correction") {
       if (identityMatches.length === 0) {
         queue.push(reviewIssue("CORRECTION_ORIGINAL_NOT_FOUND", artifactHash, {
           sourceRowKey: row.sourceRowId,
-        }));
-        continue;
-      }
-      if (identityResolution.state === "ambiguous") {
-        queue.push(reviewIssue("SOURCE_IDENTITY_AMBIGUOUS", artifactHash, {
-          sourceRowKey: row.sourceRowId,
-          candidateBankFactIds: identityResolution.candidateBankFactIds,
         }));
         continue;
       }
@@ -436,18 +436,11 @@ export async function ingestBankStatement({
       }
       predecessor = identityResolution.fact;
     } else if (identityMatches.length > 0) {
-      if (identityResolution.state === "ambiguous") {
-        queue.push(reviewIssue("SOURCE_IDENTITY_AMBIGUOUS", artifactHash, {
-          sourceRowKey: row.sourceRowId,
-          candidateBankFactIds: identityResolution.candidateBankFactIds,
-        }));
-      } else {
-        queue.push(reviewIssue("SOURCE_IDENTITY_CONFLICT", artifactHash, {
-          sourceRowKey: row.sourceRowId,
-          existingBankFactId: identityResolution.fact?.id || null,
-          candidateBankFactIds: identityResolution.candidateBankFactIds,
-        }));
-      }
+      queue.push(reviewIssue("SOURCE_IDENTITY_CONFLICT", artifactHash, {
+        sourceRowKey: row.sourceRowId,
+        existingBankFactId: identityResolution.fact?.id || null,
+        candidateBankFactIds: identityResolution.candidateBankFactIds,
+      }));
       continue;
     }
 

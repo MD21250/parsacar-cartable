@@ -302,6 +302,50 @@ test("exact-file reimport is idempotent and retains raw evidence metadata", asyn
   assert.deepEqual(new Set(replay.duplicates.map((item) => item.reason)), new Set(["exact_file_reimport"]));
 });
 
+test("exact fingerprint replay does not conceal active source identity ambiguity", async () => {
+  const raw = syntheticStatement({
+    periodStart: "2026-07-09",
+    rows: [{
+      sourceRowId: "AMBIGUOUS-REPLAY-001",
+      postingAt: "2026-07-09T09:00:00+03:30",
+      direction: "inflow",
+      amountRial: 1_000,
+      bankReference: "AMBIGUOUS-REPLAY-A",
+      lineageAction: "posting",
+    }],
+  });
+  const original = await ingestRaw("ambiguous-replay.csv", raw);
+  const factA = original.commands.bankFacts[0];
+  const factB = {
+    ...factA,
+    id: "bank-fact:synthetic-ambiguous-replay-b",
+    amountRial: factA.amountRial + 1,
+    sourceFingerprint: `sha256:${"f".repeat(64)}`,
+    sourceRowHash: `sha256:${"e".repeat(64)}`,
+  };
+  const replay = await ingestRaw("ambiguous-replay.csv", raw, {
+    existingFacts: [factA, factB],
+  });
+
+  assert.notEqual(factA.id, factB.id);
+  assert.notEqual(factA.amountRial, factB.amountRial);
+  assert.equal(factA.recordState, "active");
+  assert.equal(factB.recordState, "active");
+  assert.equal(factA.sourceIdentityKey, factB.sourceIdentityKey);
+  assert.equal(replay.state, "needs_review");
+  assert.equal(replay.commands.bankFacts.length, 0);
+  assert.equal(replay.duplicates.length, 0);
+  assert.equal(replay.queue.length, 1);
+  assert.equal(replay.queue[0].code, "SOURCE_IDENTITY_AMBIGUOUS");
+  assert.equal(replay.queue[0].disposition, "review_required");
+  assert.deepEqual(
+    [...replay.queue[0].candidateBankFactIds].sort(),
+    [factA.id, factB.id].sort(),
+  );
+  assert.equal(replay.coverageSegment.quality, "review_required");
+  assert.equal(replay.coverageSegment.queuedRowCount, 1);
+});
+
 test("overlapping statements dedupe shared identities but retain similar distinct rows", async () => {
   const first = await ingest("statement-a.csv");
   const overlap = await ingest("statement-a-overlap.csv", { existingFacts: first.commands.bankFacts });
