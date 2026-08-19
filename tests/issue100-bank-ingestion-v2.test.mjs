@@ -9,6 +9,7 @@ import {
   fingerprintAccountIdentifier,
   generateInternalTransferCandidates,
   ingestBankStatement,
+  sha256,
 } from "../src/platform/finance/bank-ingestion/index.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -299,7 +300,117 @@ test("exact-file reimport is idempotent and retains raw evidence metadata", asyn
   assert.equal(first.commands.evidence.every((item) => item.evidenceHash === first.rawArtifact.artifactHash), true);
   assert.equal(replay.commands.bankFacts.length, 0);
   assert.equal(replay.duplicates.length, 2);
+  assert.deepEqual(replay.duplicates.map((item) => item.sourceRowOrdinal), [0, 1]);
   assert.deepEqual(new Set(replay.duplicates.map((item) => item.reason)), new Set(["exact_file_reimport"]));
+});
+
+test("mixed source rows retain one ordered lossless result across effect and review dispositions", async () => {
+  const duplicateRow = {
+    sourceRowId: "MIXED-DUPLICATE-002",
+    postingAt: "2026-07-15T09:01:00+03:30",
+    direction: "outflow",
+    amountRial: 2_000,
+    bankReference: "MIXED-DUPLICATE",
+    description: "mixed duplicate row",
+    lineageAction: "posting",
+  };
+  const duplicateSeedRaw = syntheticStatement({
+    periodStart: "2026-07-15",
+    rows: [duplicateRow],
+  });
+  const duplicateSeed = await ingestRaw("mixed-duplicate-seed.csv", duplicateSeedRaw);
+  const mixedRaw = syntheticStatement({
+    periodStart: "2026-07-15",
+    rows: [
+      {
+        sourceRowId: "MIXED-ACCEPTED-001",
+        postingAt: "2026-07-15T09:00:00+03:30",
+        direction: "inflow",
+        amountRial: 1_000,
+        bankReference: "MIXED-ACCEPTED",
+        lineageAction: "posting",
+      },
+      duplicateRow,
+      {
+        sourceRowId: "MIXED-MALFORMED-003",
+        postingAt: "2026-07-15T09:02:00+03:30",
+        direction: "sideways",
+        amountRial: 3_000,
+        bankReference: "MIXED-MALFORMED",
+        lineageAction: "posting",
+      },
+      {
+        sourceRowId: "MIXED-COUNTERPARTY-004",
+        postingAt: "2026-07-15T09:03:00+03:30",
+        direction: "outflow",
+        amountRial: 4_000,
+        bankReference: "MIXED-COUNTERPARTY",
+        counterpartyAccountReference: "SYNTH-UNMAPPED-0001",
+        lineageAction: "posting",
+      },
+    ],
+  }).replace(
+    "# period_end=2026-07-15\n",
+    "# period_end=2026-07-15\n# export_batch=SYNTH-MIXED-ORDINALS\n",
+  );
+  const result = await ingestRaw("mixed-row-dispositions.csv", mixedRaw, {
+    existingFacts: duplicateSeed.commands.bankFacts,
+  });
+  const mixedLines = mixedRaw.trimEnd().split("\n");
+  const sourceLines = mixedLines.slice(mixedLines.indexOf(syntheticHeaders) + 1);
+  const expectedHashes = await Promise.all(sourceLines.map((line) => sha256(line)));
+
+  assert.equal(result.state, "needs_review");
+  assert.equal(result.rawArtifact.sourceDataRowCount, 4);
+  assert.deepEqual(result.rowResults.map((row) => row.sourceRowOrdinal), [0, 1, 2, 3]);
+  assert.deepEqual(result.rowResults.map((row) => row.lineNumber), [8, 9, 10, 11]);
+  assert.deepEqual(result.rowResults.map((row) => row.sourceRowKey), [
+    "MIXED-ACCEPTED-001",
+    "MIXED-DUPLICATE-002",
+    "MIXED-MALFORMED-003",
+    "MIXED-COUNTERPARTY-004",
+  ]);
+  assert.deepEqual(result.rowResults.map((row) => row.sourceRowHash), expectedHashes);
+  assert.deepEqual(result.rowResults.map((row) => row.effectDisposition), [
+    "accepted",
+    "duplicate",
+    "review_required",
+    "accepted",
+  ]);
+
+  const [accepted, duplicate, malformed, counterpartyReview] = result.rowResults;
+  const acceptedFact = result.commands.bankFacts.find(
+    (fact) => fact.id === accepted.bankFactMapping.bankFactId,
+  );
+  assert.equal(acceptedFact.sourceRowOrdinal, 0);
+  assert.equal(acceptedFact.sourceRowHash, expectedHashes[0]);
+  assert.equal(accepted.reviewDispositions.length, 0);
+
+  assert.equal(duplicate.duplicateProof, result.duplicates[0]);
+  assert.equal(duplicate.duplicateProof.sourceRowOrdinal, 1);
+  assert.equal(duplicate.duplicateProof.sourceRowHash, expectedHashes[1]);
+  assert.equal(duplicate.bankFactMapping, null);
+
+  assert.equal(malformed.bankFactMapping, null);
+  assert.equal(malformed.reviewDispositions.length, 1);
+  assert.equal(malformed.reviewDispositions[0].code, "ROW_MALFORMED_OR_AMBIGUOUS");
+  assert.equal(malformed.reviewDispositions[0].sourceRowOrdinal, 2);
+  assert.equal(malformed.reviewDispositions[0].sourceRowHash, expectedHashes[2]);
+
+  const counterpartyFact = result.commands.bankFacts.find(
+    (fact) => fact.id === counterpartyReview.bankFactMapping.bankFactId,
+  );
+  assert.equal(counterpartyFact.sourceRowOrdinal, 3);
+  assert.equal(counterpartyReview.reviewDispositions.length, 1);
+  assert.equal(
+    counterpartyReview.reviewDispositions[0].code,
+    "COUNTERPARTY_ACCOUNT_MAPPING_MISSING",
+  );
+  assert.equal(counterpartyReview.reviewDispositions[0].sourceRowOrdinal, 3);
+  assert.equal(result.rowResults.filter((row) => row.sourceRowOrdinal === 3).length, 1);
+  assert.equal(result.coverageSegment.sourceRowCount, 4);
+  assert.equal(result.coverageSegment.parsedRowCount, 3);
+  assert.equal(result.coverageSegment.queuedRowCount, 2);
 });
 
 test("exact fingerprint replay does not conceal active source identity ambiguity", async () => {
@@ -338,6 +449,10 @@ test("exact fingerprint replay does not conceal active source identity ambiguity
   assert.equal(replay.queue.length, 1);
   assert.equal(replay.queue[0].code, "SOURCE_IDENTITY_AMBIGUOUS");
   assert.equal(replay.queue[0].disposition, "review_required");
+  assert.equal(replay.queue[0].sourceRowOrdinal, 0);
+  assert.equal(replay.queue[0].sourceRowHash, factA.sourceRowHash);
+  assert.equal(replay.rowResults[0].effectDisposition, "review_required");
+  assert.equal(replay.rowResults[0].reviewDispositions[0], replay.queue[0]);
   assert.deepEqual(
     [...replay.queue[0].candidateBankFactIds].sort(),
     [factA.id, factB.id].sort(),
@@ -430,17 +545,21 @@ test("explicit correction and reversal lineage maps to Finance Core without dest
 
   assert.equal(lineage.state, "ready");
   assert.equal(correction.supersedesBankFactId, originalCorrection.id);
+  assert.equal(correction.sourceRowOrdinal, 0);
   assert.equal(correction.sourceIdentityKey, originalCorrection.sourceIdentityKey);
   assert.equal(correction.sourceReference, originalCorrection.sourceReference);
   assert.equal(correction.sourceArtifactHash, originalCorrection.sourceArtifactHash);
   assert.notEqual(correction.sourceRowHash, originalCorrection.sourceRowHash);
   assert.equal(correction.amountRial, 800000);
   assert.equal(reversal.effectType, "reversal");
+  assert.equal(reversal.sourceRowOrdinal, 1);
   assert.equal(reversal.reversalOfBankFactId, originalReversal.id);
   assert.equal(reversal.direction, "outflow");
   assert.equal(reversal.amountRial, originalReversal.amountRial);
   assert.equal(lineage.commands.evidence.find((item) => item.bankFactId === correction.id).evidenceHash,
     lineage.rawArtifact.artifactHash);
+  assert.deepEqual(lineage.rowResults.map((row) => row.sourceRowOrdinal), [0, 1]);
+  assert.equal(lineage.rowResults.every((row) => row.effectDisposition === "accepted"), true);
 
   const db = fullDb();
   seedFinanceAccount(db, "finance-account-synthetic-a");
@@ -610,6 +729,78 @@ test("two truly active conflicting leaves emit SOURCE_IDENTITY_AMBIGUOUS", async
     [...result.queue[0].candidateBankFactIds].sort(),
     [original.id, conflictingLeaf.id].sort(),
   );
+  assert.equal(result.queue[0].sourceRowOrdinal, 0);
+  assert.equal(result.rowResults[0].reviewDispositions[0], result.queue[0]);
+});
+
+test("source fingerprint conflicts retain the current source-row ordinal and proof", async () => {
+  const raw = syntheticStatement({
+    periodStart: "2026-07-16",
+    rows: [{
+      sourceRowId: "FINGERPRINT-CONFLICT-001",
+      postingAt: "2026-07-16T09:00:00+03:30",
+      direction: "inflow",
+      amountRial: 1_000,
+      bankReference: "FINGERPRINT-CONFLICT",
+      lineageAction: "posting",
+    }],
+  });
+  const original = await ingestRaw("fingerprint-conflict-original.csv", raw);
+  const conflictingExistingFact = {
+    ...original.commands.bankFacts[0],
+    id: "bank-fact:synthetic-foreign-source-identity",
+    sourceIdentityKey: `bank-statement:${"f".repeat(64)}`,
+  };
+  const result = await ingestRaw("fingerprint-conflict-current.csv", raw, {
+    existingFacts: [conflictingExistingFact],
+  });
+
+  assert.equal(result.state, "needs_review");
+  assert.equal(result.queue[0].code, "SOURCE_FINGERPRINT_CONFLICT");
+  assert.equal(result.queue[0].sourceRowOrdinal, 0);
+  assert.equal(result.queue[0].sourceRowHash, original.commands.bankFacts[0].sourceRowHash);
+  assert.equal(result.queue[0].sourceFingerprint, conflictingExistingFact.sourceFingerprint);
+  assert.equal(result.rowResults[0].effectDisposition, "review_required");
+  assert.equal(result.rowResults[0].reviewDispositions[0], result.queue[0]);
+});
+
+test("correction and reversal review outcomes retain their source-row ordinals", async () => {
+  const raw = syntheticStatement({
+    periodStart: "2026-07-17",
+    rows: [
+      {
+        sourceRowId: "MISSING-CORRECTION-001",
+        postingAt: "2026-07-17T09:00:00+03:30",
+        direction: "inflow",
+        amountRial: 1_000,
+        bankReference: "MISSING-CORRECTION",
+        lineageAction: "correction",
+        relatedSourceRowId: "MISSING-CORRECTION-001",
+      },
+      {
+        sourceRowId: "MISSING-REVERSAL-002",
+        postingAt: "2026-07-17T09:01:00+03:30",
+        direction: "outflow",
+        amountRial: 2_000,
+        bankReference: "MISSING-REVERSAL",
+        lineageAction: "reversal",
+        relatedSourceRowId: "MISSING-ORIGINAL-002",
+      },
+    ],
+  });
+  const result = await ingestRaw("missing-lineage-review.csv", raw);
+
+  assert.deepEqual(result.queue.map((item) => item.code), [
+    "CORRECTION_ORIGINAL_NOT_FOUND",
+    "REVERSAL_ORIGINAL_NOT_FOUND",
+  ]);
+  assert.deepEqual(result.queue.map((item) => item.sourceRowOrdinal), [0, 1]);
+  assert.deepEqual(result.rowResults.map((row) => row.effectDisposition), [
+    "review_required",
+    "review_required",
+  ]);
+  assert.equal(result.rowResults[0].reviewDispositions[0], result.queue[0]);
+  assert.equal(result.rowResults[1].reviewDispositions[0], result.queue[1]);
 });
 
 test("coverage contracts expose gaps and qualify incomplete totals", async () => {
@@ -775,6 +966,11 @@ test("service-level review outcomes are reflected in coverage queuedRowCount", a
   assert.equal(result.commands.bankFacts.length, 1);
   assert.equal(result.queue.length, 1);
   assert.equal(result.queue[0].code, "COUNTERPARTY_ACCOUNT_MAPPING_MISSING");
+  assert.equal(result.queue[0].sourceRowOrdinal, 0);
+  assert.equal(result.commands.bankFacts[0].sourceRowOrdinal, 0);
+  assert.equal(result.rowResults.length, 1);
+  assert.equal(result.rowResults[0].effectDisposition, "accepted");
+  assert.equal(result.rowResults[0].reviewDispositions[0], result.queue[0]);
   assert.equal(result.coverageSegment.quality, "review_required");
   assert.equal(result.coverageSegment.parsedRowCount, 1);
   assert.equal(result.coverageSegment.queuedRowCount, 1);

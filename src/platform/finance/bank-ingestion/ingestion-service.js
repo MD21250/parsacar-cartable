@@ -96,12 +96,73 @@ function normalizeExistingFact(fact) {
 
 function reviewIssue(code, artifactHash, details = {}) {
   return Object.freeze({
-    scope: details.sourceRowKey ? "row" : "import",
+    scope: Number.isSafeInteger(details.sourceRowOrdinal) ? "row" : "import",
     disposition: "review_required",
     code,
     artifactHash,
     ...details,
   });
+}
+
+function createSourceRowResultBuilders(parsed, parserIssues) {
+  const issueByOrdinal = new Map(parserIssues.map((issue) => [issue.sourceRowOrdinal, issue]));
+  const sourceRows = [
+    ...parsed.rows.map((row) => ({
+      sourceRowOrdinal: row.sourceRowOrdinal,
+      lineNumber: row.lineNumber,
+      sourceRowKey: row.sourceRowId,
+      sourceRowHash: row.sourceRowHash,
+    })),
+    ...parserIssues.map((issue) => ({
+      sourceRowOrdinal: issue.sourceRowOrdinal,
+      lineNumber: issue.lineNumber,
+      sourceRowKey: issue.sourceRowKey,
+      sourceRowHash: issue.sourceRowHash,
+    })),
+  ].sort((left, right) => left.sourceRowOrdinal - right.sourceRowOrdinal);
+  return new Map(sourceRows.map((sourceRow) => {
+    const parserIssue = issueByOrdinal.get(sourceRow.sourceRowOrdinal) || null;
+    return [sourceRow.sourceRowOrdinal, {
+      ...sourceRow,
+      sourceIdentityKey: null,
+      sourceFingerprint: null,
+      effectDisposition: parserIssue ? "review_required" : "not_processed",
+      reviewDispositions: parserIssue ? [parserIssue] : [],
+      duplicateProof: null,
+      bankFactMapping: null,
+    }];
+  }));
+}
+
+function sourceRowTrace(rowResult) {
+  return {
+    sourceRowOrdinal: rowResult.sourceRowOrdinal,
+    lineNumber: rowResult.lineNumber,
+    sourceRowKey: rowResult.sourceRowKey,
+    sourceRowHash: rowResult.sourceRowHash,
+    sourceIdentityKey: rowResult.sourceIdentityKey,
+    sourceFingerprint: rowResult.sourceFingerprint,
+  };
+}
+
+function addSourceRowReview(queue, rowResult, code, artifactHash, details = {}) {
+  const issue = reviewIssue(code, artifactHash, {
+    ...sourceRowTrace(rowResult),
+    ...details,
+  });
+  queue.push(issue);
+  rowResult.reviewDispositions.push(issue);
+  if (!rowResult.bankFactMapping && !rowResult.duplicateProof) {
+    rowResult.effectDisposition = "review_required";
+  }
+  return issue;
+}
+
+function freezeSourceRowResults(rowResultsByOrdinal) {
+  return Object.freeze([...rowResultsByOrdinal.values()].map((rowResult) => Object.freeze({
+    ...rowResult,
+    reviewDispositions: Object.freeze([...rowResult.reviewDispositions]),
+  })));
 }
 
 function indexBy(values, key) {
@@ -249,6 +310,7 @@ async function mapBankFact({
     sourceArtifactHash: effectiveArtifactHash,
     sourceRowKey: effectiveSourceRowKey,
     sourceRowHash: row.sourceRowHash,
+    sourceRowOrdinal: row.sourceRowOrdinal,
     sourceIdentityKey,
     sourceFingerprint,
     parserName: parser.name,
@@ -284,6 +346,7 @@ async function mapBankFact({
       evidenceReference: `${sourceReference}#row=${encodeURIComponent(row.sourceRowId)}`,
       evidenceHash: artifactHash,
       sensitivity: account.privacyClass,
+      sourceRowOrdinal: row.sourceRowOrdinal,
     }),
     correction: isCorrection,
   });
@@ -340,19 +403,28 @@ export async function ingestBankStatement({
     parserVersion: parser.version,
     accountIdentifierFingerprint,
     statementPeriod: parsed.statementPeriod,
+    sourceDataRowCount: parsed.rows.length + parsed.issues.length,
   });
+  const parserQueue = parsed.issues.map((issue) => Object.freeze({
+    ...issue,
+    artifactHash,
+    financialAccountId: accountResolution.account?.financialAccountId || null,
+  }));
+  const rowResultsByOrdinal = createSourceRowResultBuilders(parsed, parserQueue);
   if (accountResolution.state !== "resolved") {
+    const accountIssue = reviewIssue(
+      accountResolution.state === "ambiguous" ? "ACCOUNT_MAPPING_AMBIGUOUS" : "ACCOUNT_MAPPING_MISSING",
+      artifactHash,
+      { candidateAccountIds: accountResolution.candidateAccountIds },
+    );
     return Object.freeze({
       contractVersion: BANK_INGESTION_CONTRACT_VERSION,
       state: "needs_review",
       rawArtifact,
       accountResolution,
-      queue: Object.freeze([reviewIssue(
-        accountResolution.state === "ambiguous" ? "ACCOUNT_MAPPING_AMBIGUOUS" : "ACCOUNT_MAPPING_MISSING",
-        artifactHash,
-        { candidateAccountIds: accountResolution.candidateAccountIds },
-      )]),
+      queue: Object.freeze([accountIssue, ...parserQueue]),
       duplicates: Object.freeze([]),
+      rowResults: freezeSourceRowResults(rowResultsByOrdinal),
       commands: Object.freeze({
         idempotencyReceipts: Object.freeze([]),
         bankFacts: Object.freeze([]),
@@ -368,24 +440,31 @@ export async function ingestBankStatement({
     .map(normalizeExistingFact)
     .filter((fact) => fact.financialAccountId === account.financialAccountId);
   const workingFacts = [...normalizedExisting];
-  const queue = parsed.issues.map((issue) => Object.freeze({
-    ...issue,
-    artifactHash,
-    financialAccountId: account.financialAccountId,
-  }));
+  const queue = [...parserQueue];
   const duplicates = [];
   const mapped = [];
 
+  for (const rowResult of rowResultsByOrdinal.values()) {
+    if (rowResult.sourceRowKey) {
+      rowResult.sourceIdentityKey = await sourceIdentity(
+        account.financialAccountId,
+        rowResult.sourceRowKey,
+      );
+    }
+  }
+
   for (const row of parsed.rows) {
+    const rowResult = rowResultsByOrdinal.get(row.sourceRowOrdinal);
     const sourceIdentityKey = await sourceIdentity(account.financialAccountId, row.sourceRowId);
     const sourceFingerprint = await canonicalRowFingerprint(account.financialAccountId, row);
+    rowResult.sourceIdentityKey = sourceIdentityKey;
+    rowResult.sourceFingerprint = sourceFingerprint;
     const identityMatches = workingFacts.filter((fact) => fact.sourceIdentityKey === sourceIdentityKey);
     const identityResolution = resolveEffectiveLineage(identityMatches, workingFacts);
     if (identityResolution.state === "ambiguous") {
-      queue.push(reviewIssue("SOURCE_IDENTITY_AMBIGUOUS", artifactHash, {
-        sourceRowKey: row.sourceRowId,
+      addSourceRowReview(queue, rowResult, "SOURCE_IDENTITY_AMBIGUOUS", artifactHash, {
         candidateBankFactIds: identityResolution.candidateBankFactIds,
-      }));
+      });
       continue;
     }
     const fingerprintMatches = sortFacts(identityMatches.filter(
@@ -395,9 +474,8 @@ export async function ingestBankStatement({
       const matchingFact = fingerprintMatches[0];
       const historical = isExplicitlyIneffective(matchingFact)
         || replacementSuccessors(matchingFact, workingFacts).length > 0;
-      duplicates.push(Object.freeze({
-        sourceRowKey: row.sourceRowId,
-        sourceIdentityKey,
+      const duplicateProof = Object.freeze({
+        ...sourceRowTrace(rowResult),
         existingBankFactId: matchingFact.id,
         matchingBankFactIds: Object.freeze(fingerprintMatches.map((fact) => fact.id)),
         reason: historical
@@ -405,42 +483,40 @@ export async function ingestBankStatement({
           : (matchingFact.sourceArtifactHash === artifactHash
             ? "exact_file_reimport"
             : "overlapping_statement_row"),
-      }));
+      });
+      duplicates.push(duplicateProof);
+      rowResult.effectDisposition = "duplicate";
+      rowResult.duplicateProof = duplicateProof;
       continue;
     }
     const foreignFingerprintMatches = sortFacts(workingFacts.filter((fact) => (
       fact.sourceFingerprint === sourceFingerprint && fact.sourceIdentityKey !== sourceIdentityKey
     )));
     if (foreignFingerprintMatches.length > 0) {
-      queue.push(reviewIssue("SOURCE_FINGERPRINT_CONFLICT", artifactHash, {
-        sourceRowKey: row.sourceRowId,
+      addSourceRowReview(queue, rowResult, "SOURCE_FINGERPRINT_CONFLICT", artifactHash, {
         candidateBankFactIds: foreignFingerprintMatches.map((fact) => fact.id),
-      }));
+      });
       continue;
     }
 
     let predecessor = null;
     if (row.lineageAction === "correction") {
       if (identityMatches.length === 0) {
-        queue.push(reviewIssue("CORRECTION_ORIGINAL_NOT_FOUND", artifactHash, {
-          sourceRowKey: row.sourceRowId,
-        }));
+        addSourceRowReview(queue, rowResult, "CORRECTION_ORIGINAL_NOT_FOUND", artifactHash);
         continue;
       }
       if (identityResolution.state !== "effective") {
-        queue.push(reviewIssue("CORRECTION_PREDECESSOR_INCOMPATIBLE", artifactHash, {
-          sourceRowKey: row.sourceRowId,
+        addSourceRowReview(queue, rowResult, "CORRECTION_PREDECESSOR_INCOMPATIBLE", artifactHash, {
           candidateBankFactIds: identityResolution.candidateBankFactIds,
-        }));
+        });
         continue;
       }
       predecessor = identityResolution.fact;
     } else if (identityMatches.length > 0) {
-      queue.push(reviewIssue("SOURCE_IDENTITY_CONFLICT", artifactHash, {
-        sourceRowKey: row.sourceRowId,
+      addSourceRowReview(queue, rowResult, "SOURCE_IDENTITY_CONFLICT", artifactHash, {
         existingBankFactId: identityResolution.fact?.id || null,
         candidateBankFactIds: identityResolution.candidateBankFactIds,
-      }));
+      });
       continue;
     }
 
@@ -453,17 +529,18 @@ export async function ingestBankStatement({
       const related = workingFacts.filter((fact) => fact.sourceIdentityKey === relatedIdentityKey);
       const relatedResolution = resolveEffectiveLineage(related, workingFacts);
       if (relatedResolution.state !== "effective") {
-        queue.push(reviewIssue(
+        addSourceRowReview(
+          queue,
+          rowResult,
           relatedResolution.state === "ambiguous"
             ? "REVERSAL_ORIGINAL_AMBIGUOUS"
             : "REVERSAL_ORIGINAL_NOT_FOUND",
           artifactHash,
           {
-            sourceRowKey: row.sourceRowId,
             relatedSourceRowKey: row.relatedSourceRowId,
             candidateBankFactIds: relatedResolution.candidateBankFactIds,
           },
-        ));
+        );
         continue;
       }
       reversalOf = relatedResolution.fact;
@@ -471,10 +548,9 @@ export async function ingestBankStatement({
         || reversalOf.amountRial !== row.amountRial
         || reversalOf.direction === row.direction
         || reversalOf.privacyClass !== account.privacyClass) {
-        queue.push(reviewIssue("REVERSAL_LINEAGE_INCOMPATIBLE", artifactHash, {
-          sourceRowKey: row.sourceRowId,
+        addSourceRowReview(queue, rowResult, "REVERSAL_LINEAGE_INCOMPATIBLE", artifactHash, {
           relatedBankFactId: reversalOf.id,
-        }));
+        });
         continue;
       }
     }
@@ -492,6 +568,12 @@ export async function ingestBankStatement({
       sourceFingerprint,
       createdBySubjectId: actor,
     });
+    rowResult.effectDisposition = "accepted";
+    rowResult.bankFactMapping = Object.freeze({
+      bankFactId: financeMapping.bankFact.id,
+      idempotencyReceiptId: financeMapping.idempotencyReceipt.id,
+      evidenceId: financeMapping.evidence.id,
+    });
     let counterpartyFinanceAccountId = null;
     if (row.counterpartyAccountReference) {
       const counterpartyFingerprint = await fingerprintAccountIdentifier(row.counterpartyAccountReference);
@@ -499,19 +581,18 @@ export async function ingestBankStatement({
       if (counterpartyResolution.state === "resolved") {
         counterpartyFinanceAccountId = counterpartyResolution.account.financialAccountId;
       } else if (counterpartyResolution.state === "ambiguous") {
-        queue.push(reviewIssue("COUNTERPARTY_ACCOUNT_AMBIGUOUS", artifactHash, {
-          sourceRowKey: row.sourceRowId,
+        addSourceRowReview(queue, rowResult, "COUNTERPARTY_ACCOUNT_AMBIGUOUS", artifactHash, {
           candidateAccountIds: counterpartyResolution.candidateAccountIds,
-        }));
+        });
       } else {
-        queue.push(reviewIssue("COUNTERPARTY_ACCOUNT_MAPPING_MISSING", artifactHash, {
-          sourceRowKey: row.sourceRowId,
+        addSourceRowReview(queue, rowResult, "COUNTERPARTY_ACCOUNT_MAPPING_MISSING", artifactHash, {
           counterpartyIdentifierFingerprint: counterpartyFingerprint,
-        }));
+        });
       }
     }
     const factCandidate = Object.freeze({
       fact: financeMapping.bankFact,
+      sourceRowOrdinal: row.sourceRowOrdinal,
       bankReference: row.bankReference || null,
       transferLinkReference: row.transferLinkReference || null,
       counterpartyFinanceAccountId,
@@ -521,6 +602,7 @@ export async function ingestBankStatement({
   }
 
   const quality = queue.length > 0 ? "review_required" : "parsed";
+  const rowResults = freezeSourceRowResults(rowResultsByOrdinal);
   return Object.freeze({
     contractVersion: BANK_INGESTION_CONTRACT_VERSION,
     state: queue.length > 0 ? "needs_review" : "ready",
@@ -528,6 +610,7 @@ export async function ingestBankStatement({
     accountResolution,
     queue: Object.freeze(queue),
     duplicates: Object.freeze(duplicates),
+    rowResults,
     commands: Object.freeze({
       idempotencyReceipts: Object.freeze(mapped.map((item) => item.idempotencyReceipt)),
       bankFacts: Object.freeze(mapped.map((item) => item.bankFact)),
@@ -540,8 +623,9 @@ export async function ingestBankStatement({
       periodStart: parsed.statementPeriod.start,
       periodEnd: parsed.statementPeriod.end,
       quality,
+      sourceRowCount: rowResults.length,
       parsedRowCount: parsed.rows.length,
-      queuedRowCount: queue.length,
+      queuedRowCount: rowResults.filter((rowResult) => rowResult.reviewDispositions.length > 0).length,
     }),
   });
 }

@@ -27,7 +27,10 @@ const REQUIRED_METADATA = Object.freeze([
   "period_end",
 ]);
 
-function parseCsvLine(line, lineNumber) {
+function parseCsvLine(line, lineNumber, sourceRowOrdinal = undefined) {
+  const location = Number.isSafeInteger(sourceRowOrdinal)
+    ? { lineNumber, sourceRowOrdinal }
+    : { lineNumber };
   const fields = [];
   let current = "";
   let quoted = false;
@@ -48,7 +51,7 @@ function parseCsvLine(line, lineNumber) {
     }
     if (character === '"') {
       if (current || closedQuote) {
-        rejectImport("CSV_QUOTE_INVALID", "quote is only allowed at the start of a field", { lineNumber });
+        rejectImport("CSV_QUOTE_INVALID", "quote is only allowed at the start of a field", location);
       }
       quoted = true;
       continue;
@@ -60,11 +63,11 @@ function parseCsvLine(line, lineNumber) {
       continue;
     }
     if (closedQuote) {
-      rejectImport("CSV_TRAILING_CHARACTER", "quoted field has trailing characters", { lineNumber });
+      rejectImport("CSV_TRAILING_CHARACTER", "quoted field has trailing characters", location);
     }
     current += character;
   }
-  if (quoted) rejectImport("CSV_QUOTE_UNCLOSED", "quoted field is not closed", { lineNumber });
+  if (quoted) rejectImport("CSV_QUOTE_UNCLOSED", "quoted field is not closed", location);
   fields.push(current);
   return fields;
 }
@@ -103,7 +106,7 @@ function parseMetadata(lines) {
   return { metadata, headerIndex };
 }
 
-function validateRow(fields, lineNumber, rawRowHash, period) {
+function validateRow(fields, lineNumber, sourceRowOrdinal, rawRowHash, period) {
   const row = Object.fromEntries(HEADERS.map((header, index) => [header, fields[index]?.trim() ?? ""]));
   const violations = [];
   if (!row.source_row_id || row.source_row_id.length > 256) violations.push("source_row_id");
@@ -137,6 +140,7 @@ function validateRow(fields, lineNumber, rawRowHash, period) {
         disposition: "review_required",
         code: "ROW_MALFORMED_OR_AMBIGUOUS",
         lineNumber,
+        sourceRowOrdinal,
         sourceRowKey: row.source_row_id || null,
         sourceRowHash: rawRowHash,
         violations: Object.freeze(violations),
@@ -146,6 +150,7 @@ function validateRow(fields, lineNumber, rawRowHash, period) {
   return {
     row: Object.freeze({
       lineNumber,
+      sourceRowOrdinal,
       sourceRowId: row.source_row_id,
       postingAt: row.posting_at,
       direction: row.direction,
@@ -188,22 +193,26 @@ export const redactedDelimitedStatementV1 = defineParserAdapter({
     const parsedRows = [];
     const issues = [];
     const sourceRowIds = new Set();
+    let sourceRowOrdinal = 0;
     for (let index = headerIndex + 1; index < lines.length; index += 1) {
       if (!lines[index].trim()) continue;
-      const fields = parseCsvLine(lines[index], index + 1);
+      const currentSourceRowOrdinal = sourceRowOrdinal;
+      sourceRowOrdinal += 1;
+      const fields = parseCsvLine(lines[index], index + 1, currentSourceRowOrdinal);
       if (fields.length !== HEADERS.length) {
         issues.push(Object.freeze({
           scope: "row",
           disposition: "review_required",
           code: "ROW_COLUMN_COUNT_INVALID",
           lineNumber: index + 1,
+          sourceRowOrdinal: currentSourceRowOrdinal,
           sourceRowKey: fields[0]?.trim() || null,
           sourceRowHash: await sha256(lines[index]),
         }));
         continue;
       }
       const rawRowHash = await sha256(lines[index]);
-      const validation = validateRow(fields, index + 1, rawRowHash, {
+      const validation = validateRow(fields, index + 1, currentSourceRowOrdinal, rawRowHash, {
         start: metadata.period_start,
         end: metadata.period_end,
       });
@@ -214,6 +223,8 @@ export const redactedDelimitedStatementV1 = defineParserAdapter({
       if (sourceRowIds.has(validation.row.sourceRowId)) {
         rejectImport("SOURCE_ROW_ID_DUPLICATE", "source row identity is duplicated within the statement", {
           sourceRowId: validation.row.sourceRowId,
+          sourceRowOrdinal: currentSourceRowOrdinal,
+          lineNumber: index + 1,
         });
       }
       sourceRowIds.add(validation.row.sourceRowId);
