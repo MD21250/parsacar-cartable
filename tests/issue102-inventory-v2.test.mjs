@@ -430,6 +430,63 @@ test("movement commands replay idempotently and reject key reuse with changed pa
   );
 });
 
+test("actor assignment permutations replay as the same semantic request", () => {
+  const input = {
+    expectedLedgerRevision: 0,
+    ...receipt({
+      movementId: "movement-actor-permutation",
+      lotId: "lot-actor-permutation",
+      quantity: 2,
+    }),
+  };
+  const first = applyInventoryMovement(createInventoryLedger(), input);
+  const replay = applyInventoryMovement(first.ledger, {
+    ...input,
+    actors: [...input.actors].reverse(),
+  });
+
+  assert.equal(replay.replayed, true);
+  assert.strictEqual(replay.result, first.result);
+  assert.equal(replay.result.requestFingerprint, first.result.requestFingerprint);
+  assert.deepEqual(first.result.movement.actors.map((actor) => actor.role), [
+    "counterparty",
+    "custodian",
+    "payer",
+    "performer",
+    "recorder",
+  ]);
+});
+
+test("receipt evidence permutations replay as the same semantic request", () => {
+  const baseReceipt = receipt({
+    movementId: "movement-evidence-permutation",
+    lotId: "lot-evidence-permutation",
+    quantity: 2,
+  });
+  const evidence = [
+    { kind: "warehouse_count", reference: "count-sheet:42" },
+    { kind: "delivery_note", reference: "delivery-note:17" },
+  ];
+  const input = {
+    expectedLedgerRevision: 0,
+    ...baseReceipt,
+    provenance: { ...baseReceipt.provenance, evidenceRefs: evidence },
+  };
+  const first = applyInventoryMovement(createInventoryLedger(), input);
+  const replay = applyInventoryMovement(first.ledger, {
+    ...input,
+    provenance: { ...input.provenance, evidenceRefs: [...evidence].reverse() },
+  });
+
+  assert.equal(replay.replayed, true);
+  assert.strictEqual(replay.result, first.result);
+  assert.equal(replay.result.requestFingerprint, first.result.requestFingerprint);
+  assert.deepEqual(first.result.movement.provenance.evidenceRefs, [
+    { kind: "delivery_note", reference: "delivery-note:17" },
+    { kind: "warehouse_count", reference: "count-sheet:42" },
+  ]);
+});
+
 test("concurrent issue uses expected revision while an exact retry still replays", () => {
   let ledger = createInventoryLedger();
   ledger = apply(ledger, receipt({ movementId: "movement-concurrent-receipt", lotId: "lot-concurrent", quantity: 3 }));
@@ -521,6 +578,71 @@ test("unknown cost remains unpriced with no fake zero", () => {
       },
     })),
     (error) => error.code === "UNPRICED_COST_MUST_NOT_HAVE_AMOUNT",
+  );
+});
+
+test("legacy stock keeps unresolved provenance and routes to cutover without fabrication", () => {
+  const baseReceipt = receipt({
+    movementId: "movement-unresolved-legacy",
+    lotId: "lot-unresolved-legacy",
+    quantity: 4,
+    costBasis: unpricedCost("legacy-provenance"),
+  });
+  const unresolvedCutover = {
+    legacyStockReference: "legacy-inventory-row:874",
+    reason: "Physical count is proven but the historical source document is not resolved",
+    ownerSubjectId: "subject-inventory-cutover",
+    dueAt: "2026-08-31T17:00:00+03:30",
+  };
+  const input = {
+    expectedLedgerRevision: 0,
+    ...baseReceipt,
+    actors: actors.filter((actor) => ["recorder", "performer"].includes(actor.role)),
+    provenance: {
+      receiptId: "receipt:movement-unresolved-legacy",
+      sourceKind: "unresolved_legacy",
+      unresolvedCutover,
+      evidenceRefs: [
+        { kind: "physical_count", reference: "count-sheet:legacy-874" },
+      ],
+    },
+  };
+  const applied = applyInventoryMovement(createInventoryLedger(), input);
+  const lot = applied.ledger.lots[0];
+  const intent = applied.result.financeIntents[0];
+
+  assert.equal(applied.result.stockQuantityForLot, 4);
+  assert.equal(lot.provenance.sourceKind, "unresolved_legacy");
+  assert.equal(lot.provenanceState, "unresolved");
+  assert.deepEqual(lot.unresolvedProvenanceCutover, unresolvedCutover);
+  assert.equal(Object.hasOwn(lot.provenance, "supplier"), false);
+  assert.equal(Object.hasOwn(lot.provenance, "purchaseId"), false);
+  assert.equal(Object.hasOwn(lot, "purchaseEconomicObligationIntentId"), false);
+  assert.equal(intent.economicIntentKind, "unresolved_receipt_source_review");
+  assert.equal(intent.createsPurchaseExpense, false);
+  assert.match(intent.amountPersistenceRequirement, /do not create or link a purchase obligation/);
+  assert.equal(applied.result.closeImpactEvidence.unresolvedProvenance, true);
+  assert.deepEqual(applied.result.closeImpactEvidence.unresolvedProvenanceCutover, unresolvedCutover);
+  assert.throws(
+    () => applyInventoryMovement(createInventoryLedger(), {
+      ...input,
+      provenance: { ...input.provenance, unresolvedCutover: undefined },
+    }),
+    (error) => error.code === "UNRESOLVED_LEGACY_CUTOVER_REQUIRED",
+  );
+  assert.throws(
+    () => applyInventoryMovement(createInventoryLedger(), {
+      ...input,
+      provenance: { ...input.provenance, supplier },
+    }),
+    (error) => error.code === "UNRESOLVED_LEGACY_PROVENANCE_FABRICATION",
+  );
+  assert.throws(
+    () => applyInventoryMovement(createInventoryLedger(), {
+      ...input,
+      costBasis: confirmedCost("unresolved-legacy-must-not-link"),
+    }),
+    (error) => error.code === "UNRESOLVED_LEGACY_FINANCE_SOURCE_NOT_ALLOWED",
   );
 });
 

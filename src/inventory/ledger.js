@@ -209,6 +209,20 @@ function normalizeReceipt(input, base) {
       "provider-supplied receipt requires the external service order reference",
     );
   }
+  if (provenance.sourceKind === "unresolved_legacy") {
+    if (base.providerServiceOrderRef) {
+      throw new ContractViolation(
+        "UNRESOLVED_LEGACY_PROVIDER_SOURCE_NOT_ALLOWED",
+        "unresolved legacy provenance must not claim a Provider service source",
+      );
+    }
+    if (costBasis.financeSourceRef) {
+      throw new ContractViolation(
+        "UNRESOLVED_LEGACY_FINANCE_SOURCE_NOT_ALLOWED",
+        "unresolved legacy provenance must be resolved before linking a Finance source",
+      );
+    }
+  }
   return deepFreeze({
     ...base,
     inventoryLotId: canonicalLotId(input),
@@ -516,6 +530,10 @@ function movementFromCommand(ledger, normalized, requestFingerprint) {
       }),
       ...(target.vehicleRef ? { vehicleRef: target.vehicleRef } : {}),
       ...(target.providerServiceOrderRef ? { providerServiceOrderRef: target.providerServiceOrderRef } : {}),
+      provenanceState: target.provenanceState,
+      ...(target.unresolvedProvenanceCutover
+        ? { unresolvedProvenanceCutover: target.unresolvedProvenanceCutover }
+        : {}),
       costSnapshot: target.costSnapshot,
       costState: target.costSnapshot.amountState,
       ...(target.costSnapshot.amountState === "unpriced"
@@ -533,6 +551,7 @@ function movementFromCommand(ledger, normalized, requestFingerprint) {
   }
   const item = normalized.kind === "receipt" ? normalized.item : lot.item;
   const costBasis = normalized.kind === "receipt" ? normalized.costBasis : lot.costBasis;
+  const provenance = normalized.kind === "receipt" ? normalized.provenance : lot.provenance;
   return deepFreeze({
     contractVersion: INVENTORY_CONTRACT_VERSION,
     sequence: ledger.movements.length + 1,
@@ -551,6 +570,10 @@ function movementFromCommand(ledger, normalized, requestFingerprint) {
     ...(normalized.lineage ? { lineage: normalized.lineage } : {}),
     ...(normalized.vehicleRef ? { vehicleRef: normalized.vehicleRef } : {}),
     ...(normalized.providerServiceOrderRef ? { providerServiceOrderRef: normalized.providerServiceOrderRef } : {}),
+    provenanceState: provenance.provenanceState,
+    ...(provenance.unresolvedCutover
+      ? { unresolvedProvenanceCutover: provenance.unresolvedCutover }
+      : {}),
     costSnapshot: costBasis,
     costState: costBasis.amountState,
     ...(costBasis.amountState === "unpriced" ? { unpricedFollowUp: costBasis.followUp } : {}),
@@ -578,6 +601,10 @@ function commonFinanceIntent(movement, lot) {
     }),
     inventoryLotId: lot.inventoryLotId,
     receiptId: lot.provenance.receiptId,
+    provenanceState: lot.provenance.provenanceState,
+    ...(lot.provenance.unresolvedCutover
+      ? { unresolvedProvenanceCutover: lot.provenance.unresolvedCutover }
+      : {}),
     costState: cost.amountState,
     currency: cost.currency,
     createsPurchaseExpense: false,
@@ -602,13 +629,17 @@ function financeIntentsForMovement(ledger, movement, lot) {
       intentKind: "inventory_lot_cost_linkage",
       economicIntentKind: movement.provenance.sourceKind === "purchase"
         ? "purchase_obligation_link"
-        : "receipt_cost_source_link",
+        : movement.provenance.sourceKind === "unresolved_legacy"
+          ? "unresolved_receipt_source_review"
+          : "receipt_cost_source_link",
       receivedQuantity: movement.quantity,
       sourceKind: movement.provenance.sourceKind,
       ...(movement.provenance.purchaseId ? { purchaseId: movement.provenance.purchaseId } : {}),
-      amountPersistenceRequirement: common.costState === "unpriced"
-        ? "finance_open_commitments_v2.amount_state=unpriced and amount_rial=NULL"
-        : "link to canonical Finance obligation/open commitment after Finance validation",
+      amountPersistenceRequirement: movement.provenance.sourceKind === "unresolved_legacy"
+        ? "route to unresolved Inventory cutover; do not create or link a purchase obligation from this receipt intent"
+        : common.costState === "unpriced"
+          ? "finance_open_commitments_v2.amount_state=unpriced and amount_rial=NULL"
+          : "link to canonical Finance obligation/open commitment after Finance validation",
     })]);
   }
   if (movement.kind === "issue_install") {
@@ -717,7 +748,12 @@ function closeImpactEvidenceForMovement(movement, financeIntents) {
     movementKind: movement.kind,
     costState: movement.costState,
     unresolvedCost: movement.costState === "unpriced",
+    provenanceState: movement.provenanceState,
+    unresolvedProvenance: movement.provenanceState === "unresolved",
     financeIntentIds: Object.freeze(financeIntents.map((intent) => intent.financeIntentId)),
+    ...(movement.unresolvedProvenanceCutover
+      ? { unresolvedProvenanceCutover: movement.unresolvedProvenanceCutover }
+      : {}),
     ...(movement.unpricedFollowUp ? { followUp: movement.unpricedFollowUp } : {}),
     ...(movement.vehicleRef ? { vehicleRef: movement.vehicleRef } : {}),
   });
@@ -730,6 +766,10 @@ function createLot(normalized) {
     item: normalized.item,
     receivedQuantity: normalized.quantity,
     provenance: normalized.provenance,
+    provenanceState: normalized.provenance.provenanceState,
+    ...(normalized.provenance.unresolvedCutover
+      ? { unresolvedProvenanceCutover: normalized.provenance.unresolvedCutover }
+      : {}),
     costBasis: normalized.costBasis,
     receiptMovementId: normalized.movementId,
     receiptPhysicalMovementIdentity: normalized.physicalMovementIdentity,

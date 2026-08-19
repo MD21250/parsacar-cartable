@@ -7,14 +7,14 @@ This slice is deliberately schema-free. It defines immutable Inventory V2 contra
 The three business facts remain separate:
 
 1. A purchase is a procurement/economic fact referenced by `provenance.purchaseId`.
-2. A receipt is a physical fact that creates one immutable lot with receipt and supplier provenance.
+2. A receipt is a physical fact that creates one immutable lot with explicit source provenance; unresolved legacy source provenance remains unresolved and never gains an invented supplier or purchase.
 3. An issue/install is a physical consumption fact against one explicit `vehicleAssetId` and `ownershipCycleId`.
 
 No Inventory movement creates a purchase expense. Every Finance intent carries `createsPurchaseExpense: false` and the policy `link_only_never_recreate_on_inventory_movement`.
 
 ## Hardened command and audit boundary
 
-- Every append carries a stable `physicalMovementIdentity` (`inventory_physical_movement.v1`) and an exact canonical `requestFingerprint`. The fingerprint is stored on the movement, result, and idempotency receipt.
+- Every append carries a stable `physicalMovementIdentity` (`inventory_physical_movement.v1`) and an exact canonical `requestFingerprint`. Actor assignments and receipt evidence references are sorted by their canonical keys before fingerprinting, so permutations of order-insensitive facts replay under the same idempotency key. The fingerprint is stored on the movement, result, and idempotency receipt.
 - Every command supplies `expectedLedgerRevision`. A new command with a stale revision fails with `STALE_INVENTORY_REVISION`; an exact retry is resolved first and returns the original logical result without a second append. Reusing the key with a changed fingerprint fails with `IDEMPOTENCY_KEY_REUSED`.
 - Recorder, performer, custodian, supplier/counterparty, and payer are independent role assignments. Supplier is checked against the explicit counterparty; payer is never inferred from either one. A custodian stock node requires its own custodian assignment.
 - `inventory_operational_audit` is emitted into a separate Inventory-owned stream. It is not a `finance_audit_events_v2` record and does not claim to satisfy Finance audit persistence.
@@ -25,6 +25,7 @@ No Inventory movement creates a purchase expense. Every Finance intent carries `
 | Inventory fact | Intent | Finance-owned decision |
 | --- | --- | --- |
 | Receipt/lot | `inventory_lot_cost_linkage` | Link the lot to an existing obligation or open commitment after Finance validation. |
+| Unresolved legacy receipt/lot | `inventory_lot_cost_linkage` with `unresolved_receipt_source_review` | Route source resolution through Inventory cutover; do not create or link a purchase obligation from the unresolved receipt intent. |
 | Issue/install | `ownership_cycle_inventory_cost_attribution` | Persist one append-only movement attribution, then derive/update the Finance-owned cycle summary; Finance owns Rial rounding and review. |
 | Return from vehicle | `ownership_cycle_inventory_cost_reversal` | Append the matching cycle attribution reversal; do not edit/delete the install or original cost. |
 | Supplier return | `supplier_return_finance_review` | Decide whether a supplier credit/claim exists and append its canonical Finance lineage. |
@@ -74,6 +75,12 @@ The migration owner for these requirements remains Issue #99. Issue #102 does no
 
 Every movement copied from an unpriced lot keeps `costState: "unpriced"` and `unpricedFollowUp`; close-impact evidence repeats the unresolved state and follow-up without deciding whether close is blocked.
 
+## Unresolved legacy provenance rule
+
+Physical legacy stock whose historical source is not proven uses `sourceKind: "unresolved_legacy"` and `provenanceState: "unresolved"`. It must carry physical evidence plus an `unresolvedCutover` with a legacy stock reference, reason, owner, and due date. It must not carry a supplier, purchase ID, Provider service-order source, or Finance source link. Its lot and close-impact evidence preserve the unresolved cutover route, and its receipt intent explicitly forbids creating or linking a purchase obligation until provenance is resolved.
+
+This is a schema-free contract path only. It does not backfill or mutate the legacy row, create a canonical Finance record, or introduce shadow Finance persistence.
+
 ## Provider #101 boundary
 
 Inventory accepts a structural `providerServiceOrderRef` containing `serviceOrderId`, `providerProfileId`, `vehicleAssetId`, and `ownershipCycleId`. These field names match the read-only contract on `feature/wave1-provider-chagini-v2`, but this branch does not import or change that unmerged branch.
@@ -84,7 +91,7 @@ For warranty or rework lineage, the Provider service order and Inventory movemen
 
 - D1 schema, repository adapters, authorization checks, audit-event persistence, and runtime API wiring.
 - Durable transactional storage for Inventory ledger revision, command fingerprints, operational audit intents, and close-impact evidence.
-- Legacy `inventory_items.quantity` and legacy movement-writer cutover/reconciliation.
+- Legacy `inventory_items.quantity` and legacy movement-writer cutover/reconciliation, including durable resolution of `unresolved_legacy` receipts.
 - Lot-selection policy (FIFO/specific identification), reservation/issue staging, serial-number tracking, and multi-unit measures.
 - Finance-side Rial allocation, supplier credits, write-offs, salvage proceeds, warranty valuation, and settlement behavior.
 - Provider-side workflow orchestration beyond the structural service-order reference.

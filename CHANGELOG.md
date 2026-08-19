@@ -16,7 +16,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Changed
 
-- Harden the schema-free Inventory V2 contract with stable physical movement identities and request fingerprints, optimistic ledger revision checks, explicit operational-audit and close-evidence boundaries, role-separated actors, and movement-level Finance attribution intents without adding persistence or migrations.
+- Harden the schema-free Inventory V2 contract with stable physical movement identities, permutation-safe canonical request fingerprints, truthful unresolved-legacy provenance cutover, optimistic ledger revision checks, explicit operational-audit and close-evidence boundaries, role-separated actors, and movement-level Finance attribution intents without adding persistence or migrations.
 - Retired the completed, version-specific v20.1 release and finalizer workflows after preserving their immutable run and artifact receipts; reusable CI, backup/DR, health and protected Production workflows remain.
 - Added a canonical Production baseline and an accounting-workbook delta audit documenting exact artifact hashes, v11/v12 differences and the frozen-import boundary.
 

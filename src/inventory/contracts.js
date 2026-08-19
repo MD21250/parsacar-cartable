@@ -38,6 +38,7 @@ export const RECEIPT_SOURCE_KINDS = Object.freeze([
   "warranty_replacement",
   "customer_supplied",
   "provider_supplied",
+  "unresolved_legacy",
 ]);
 
 export const INVENTORY_COST_STATES = Object.freeze([
@@ -67,6 +68,12 @@ function requiredEnum(value, values, code, field) {
     throw new ContractViolation(code, `${field} is unsupported`, 400, { field, value: normalized });
   }
   return normalized;
+}
+
+function compareCanonicalStrings(left, right) {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
 }
 
 export function positiveQuantity(value, field = "quantity") {
@@ -314,7 +321,7 @@ function evidenceRefs(input) {
     throw new ContractViolation("RECEIPT_EVIDENCE_INVALID", "evidenceRefs must be an array");
   }
   const seen = new Set();
-  return Object.freeze(input.map((entry, index) => {
+  const references = input.map((entry, index) => {
     const kind = requiredString(entry?.kind, "RECEIPT_EVIDENCE_KIND_REQUIRED", `evidenceRefs[${index}].kind`);
     const reference = requiredString(
       entry?.reference,
@@ -327,7 +334,48 @@ function evidenceRefs(input) {
     }
     seen.add(key);
     return Object.freeze({ kind, reference });
-  }));
+  });
+  references.sort((left, right) => compareCanonicalStrings(left.kind, right.kind)
+    || compareCanonicalStrings(left.reference, right.reference));
+  return Object.freeze(references);
+}
+
+function unresolvedLegacyCutoverContract(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ContractViolation(
+      "UNRESOLVED_LEGACY_CUTOVER_REQUIRED",
+      "unresolved legacy receipt provenance requires an explicit cutover route",
+    );
+  }
+  const dueAt = requiredString(
+    input.dueAt,
+    "UNRESOLVED_LEGACY_CUTOVER_DUE_REQUIRED",
+    "unresolvedCutover.dueAt",
+  );
+  if (!Number.isFinite(Date.parse(dueAt))) {
+    throw new ContractViolation(
+      "UNRESOLVED_LEGACY_CUTOVER_DUE_INVALID",
+      "unresolvedCutover.dueAt must be an ISO date or instant",
+    );
+  }
+  return Object.freeze({
+    legacyStockReference: requiredString(
+      input.legacyStockReference,
+      "UNRESOLVED_LEGACY_STOCK_REFERENCE_REQUIRED",
+      "unresolvedCutover.legacyStockReference",
+    ),
+    reason: requiredString(
+      input.reason,
+      "UNRESOLVED_LEGACY_REASON_REQUIRED",
+      "unresolvedCutover.reason",
+    ),
+    ownerSubjectId: requiredString(
+      input.ownerSubjectId,
+      "UNRESOLVED_LEGACY_CUTOVER_OWNER_REQUIRED",
+      "unresolvedCutover.ownerSubjectId",
+    ),
+    dueAt,
+  });
 }
 
 export function receiptProvenanceContract(input) {
@@ -342,6 +390,10 @@ export function receiptProvenanceContract(input) {
   );
   const supplier = input.supplier == null ? undefined : canonicalPartyRef(input.supplier);
   const purchaseId = optionalString(input.purchaseId, "PURCHASE_ID_INVALID", "purchaseId");
+  const receiptEvidenceRefs = evidenceRefs(input.evidenceRefs);
+  const unresolvedCutover = input.unresolvedCutover == null
+    ? undefined
+    : unresolvedLegacyCutoverContract(input.unresolvedCutover);
   if (sourceKind === "purchase" && !purchaseId) {
     throw new ContractViolation(
       "PURCHASE_REFERENCE_REQUIRED",
@@ -351,12 +403,39 @@ export function receiptProvenanceContract(input) {
   if (["purchase", "warranty_replacement", "provider_supplied"].includes(sourceKind) && !supplier) {
     throw new ContractViolation("RECEIPT_SUPPLIER_REQUIRED", `${sourceKind} receipt requires a supplier party`);
   }
+  if (sourceKind === "unresolved_legacy") {
+    if (supplier || purchaseId) {
+      throw new ContractViolation(
+        "UNRESOLVED_LEGACY_PROVENANCE_FABRICATION",
+        "unresolved legacy provenance must not claim a supplier or purchase fact",
+      );
+    }
+    if (!unresolvedCutover) {
+      throw new ContractViolation(
+        "UNRESOLVED_LEGACY_CUTOVER_REQUIRED",
+        "unresolved legacy receipt provenance requires an explicit cutover route",
+      );
+    }
+    if (receiptEvidenceRefs.length === 0) {
+      throw new ContractViolation(
+        "UNRESOLVED_LEGACY_EVIDENCE_REQUIRED",
+        "unresolved legacy stock requires physical evidence without invented source provenance",
+      );
+    }
+  } else if (unresolvedCutover) {
+    throw new ContractViolation(
+      "UNRESOLVED_LEGACY_CUTOVER_NOT_ALLOWED",
+      "unresolvedCutover is only valid for unresolved legacy provenance",
+    );
+  }
   return Object.freeze({
     receiptId: requiredString(input.receiptId, "RECEIPT_ID_REQUIRED", "receiptId"),
     sourceKind,
+    provenanceState: sourceKind === "unresolved_legacy" ? "unresolved" : "resolved",
     ...(supplier ? { supplier } : {}),
     ...(purchaseId ? { purchaseId } : {}),
-    evidenceRefs: evidenceRefs(input.evidenceRefs),
+    ...(unresolvedCutover ? { unresolvedCutover } : {}),
+    evidenceRefs: receiptEvidenceRefs,
   });
 }
 
@@ -427,13 +506,17 @@ export function inventoryMovementCommandContract(input) {
     );
   }
   const physicalMovementIdentity = inventoryMovementIdentity(input);
+  const actors = [...canonicalActorAssignments(input.actors)];
+  actors.sort((left, right) => compareCanonicalStrings(left.role, right.role)
+    || compareCanonicalStrings(left.party.partyId, right.party.partyId)
+    || compareCanonicalStrings(left.authSubjectId ?? "", right.authSubjectId ?? ""));
   return Object.freeze({
     contractVersion: INVENTORY_CONTRACT_VERSION,
     movementId: physicalMovementIdentity.movementId,
     physicalMovementIdentity,
     expectedLedgerRevision: input.expectedLedgerRevision,
     kind,
-    actors: canonicalActorAssignments(input.actors),
+    actors: Object.freeze(actors),
     eventTime: canonicalEventTime(input.eventTime),
     command,
     ...(input.lineage ? { lineage: inventoryLineageContract(input.lineage) } : {}),
