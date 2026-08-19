@@ -1,114 +1,101 @@
-# Issue #101 → Finance Core #99 Persistence Handoff
+# Issue #101 → Finance Core #99 / Migration 0034 Mapping
 
 ## Scope and authority
 
-This document is the schema-free persistence handoff from the Provider / Chagini V2 lane (#101) to the Finance Core lane (#99).
+This is the schema-free Provider / Chagini V2 contract mapping to the Finance Core V2 foundation merged on `main` in migration `0034_finance_core_v2_foundation.sql`.
 
-- #101 owns provider/service domain contracts and synthetic tests.
-- #99 owns obligations, allocations, open-commitment persistence, current-account persistence/projection, and every new Wave 1 migration.
-- This branch does not create a migration, alter `db/schema.ts`, write Production data, or implement Finance persistence.
+- #101 owns Provider Profile, External Service Order, provider responsibility roles, Provider Claim intent, service lineage, and Finance port contracts.
+- Finance Core owns every canonical obligation/claim, bank fact, allocation, residual, open commitment, current-account projection, audit record, and financial persistence write.
+- This branch adds no migration, changes no DB schema, performs no Production action, and does not implement a Finance adapter.
 
-## Provider facts supplied to Finance Core
+## Exact mapping to Finance 0034
 
-Finance Core must be able to receive provider intents with stable source identity and provenance:
+| Provider concept | Canonical Finance 0034 target | Mapping decision |
+| --- | --- | --- |
+| Approved/pending Provider Claim | `finance_obligations_v2` | `record_kind=claim`, `direction=payable`, `obligation_type=provider_service_claim`; pending → `claimed`, approved/partially approved → `confirmed`, rejected → `disputed`. |
+| Claim canonical amount | `finance_obligations_v2.amount_rial` | Pending/disputed uses requested amount; approved uses approved amount. Requested and approved remain distinct Provider-domain facts. A changed canonical amount requires a `correction` row with `supersedes_obligation_id`; it is never edited in place. |
+| Claim Party roles | `finance_obligation_parties_v2` | Provider must be explicitly assigned `provider`, `creditor`, and `current_account_party`; debtor is separately explicit. Payer/recipient/beneficiary are never inferred. |
+| Provider/service roles | Provider contract only | `performer`, `invoice_issuer`, `customer_relationship_owner`, `service_responsible`, and `economic_responsible` remain independent Provider-domain roles. They are not forced into Finance roles unsupported by 0034. |
+| Vehicle-cycle scope | `finance_obligation_cycles_v2` / `finance_commitment_cycles_v2` | `ownershipCycleId` maps to `ownership_cycle_id`; one service order/claim/commitment is pinned to the same explicit cycle. |
+| Completed work commitment | `finance_open_commitments_v2` | Exact `amount_state` values are `confirmed`, `estimated`, and `unpriced`. Unpriced has no amount and no reserved cycle amount. |
+| Commitment correction/reversal | `supersedes_commitment_id` / `reversal_of_commitment_id` | Economic changes create a new record. Supersession and reversal are mutually exclusive and preserve the predecessor. |
+| Settlement allocation | `finance_allocations_v2` | An allocation intent references canonical `bank_fact_id` and `obligation_id`, uses positive integer IRR, and has `effect_type=apply|reversal`. A reversal explicitly references `reversal_of_allocation_id`. |
+| Claim paid/outstanding | `finance_obligation_balances_v2` or authorized equivalent projection | `paid = allocated_amount_rial`; `outstanding = outstanding_amount_rial`. Provider stores neither value as truth and validates that they sum to the approved amount. |
+| Bank residual | `finance_bank_fact_residuals_v2` or general authorized projection | Gross/allocated/unallocated values are Finance projections. Provider carries the current revision and explicit expected post-allocation residual only as optimistic preconditions; it does not persist a second residual. |
+| Provider current account | `finance_current_accounts_general_v2` or an authorized restricted projection | Read-only derived projection. No editable Provider balance or Provider-owned account table is allowed. |
+| Privacy | `sensitivity` / `privacy_class` | `financial` and `manager_private` must match across obligation, bank fact, and allocation. Manager-Private rows must use a restricted Finance adapter and must never enter general result cardinality. |
+| Idempotency/revision | `finance_idempotency_receipts_v2` and revision guards | Provider critical commands consume the shared Contract V1 idempotency key and expected revision. Finance remains responsible for receipt persistence and compare-and-write behavior. |
 
-- `providerClaimId`
-- `serviceOrderId`
-- `providerProfileId` or canonical Provider Party reference
-- `vehicleAssetId`
-- `ownershipCycleId`
-- optional originating canonical Event reference
-- requested amount and separately approved amount
-- business occurrence time and recorded time
-- recorder, approver, payer and recipient actor/party references where applicable
-- idempotency key, expected revision and audit/source metadata
+## Provider Claim lifecycle
 
-Invoice issuer, performer, payer, recipient, service responsibility and economic responsibility must remain independent. Finance persistence must not derive one role from another.
+A Provider Claim does not act as a second ledger.
 
-## Required #99 capabilities
+1. The initial request can materialize a canonical payable Finance claim in `claimed` state using requested money.
+2. Approval with the same canonical amount may advance recognition state under optimistic revision.
+3. Approval that changes canonical money creates a new `correction` claim with `supersedes_obligation_id`.
+4. A reversal creates a positive reversal record with `reversal_of_obligation_id`; no negative money and no deletion are allowed.
+5. Settlement occurs only through effective Finance allocations. An unallocated outflow does not settle the claim.
+6. A superseded/reversed bank fact or obligation cannot continue contributing to paid/outstanding projections.
 
-### Provider claim and obligation
+## Open Commitment semantics
 
-Persist an auditable obligation/claim representation for approved Provider Claims. Requested and approved amounts are separate facts. A Provider Claim must not store paid or outstanding as independent truth.
+Provider completed work maps to one of the exact Finance states:
 
-### Allocation projection
+- `confirmed`: explicit canonical IRR amount;
+- `estimated`: explicit canonical IRR estimate;
+- `unpriced`: `amount_rial=NULL`, never zero.
 
-Expose the sum of non-cancelled Finance Allocations for a Provider Claim. The Provider domain derives:
+The intent supplies Provider Party, business time, follow-up owner subject, follow-up due date, sensitivity, and explicit cycle scope. An economic correction is a new superseding or reversal record. The Provider lane never mutates commitment money in place.
 
-- paid amount = allocated amount;
-- outstanding amount = approved amount minus allocated amount;
-- unallocated payment = provider current-account credit/advance, not Claim settlement.
+## Settlement and explicit residual
 
-One Finance source may allocate to several claims, and one claim may receive allocations from several Finance sources. Allocated plus explicit residual must equal each source amount exactly.
+The Provider settlement session is an application intent, not a bank-reconciliation subsystem.
 
-### Open Financial Commitment
+- Every source is an already-canonical, effective `outflow` Bank Fact projection.
+- Every target is an already-canonical `payable` obligation.
+- Allocation privacy must match the Bank Fact residual privacy.
+- Gross must equal allocated plus unallocated in the supplied Finance projection.
+- The caller supplies an explicit expected residual after the proposed allocation effects.
+- Finance must compare revisions, re-read effective lineage, validate direction/privacy/overallocation, persist allocations and audit, then return the new projection.
+- Payment, advance, credit, offset, or correction labels do not let Provider invent a Bank Fact or bypass Finance classification.
 
-Persist Open Commitment intents for completed work with one of these amount states:
+## Provider Finance Port
 
-- `confirmed` — explicit IRR amount;
-- `estimated_reserved` — explicit IRR estimate/reserve;
-- `unpriced_invoice_pending` — no amount value at all.
+The schema-free port requires an adapter for:
 
-An unpriced commitment must affect ownership-cycle close reliability without becoming a fake zero.
+- `submitProviderClaimObligationIntent`
+- `submitProviderOpenCommitmentIntent`
+- `getObligationBalanceProjection`
+- `submitProviderAllocationIntent`
+- `getBankFactResidualProjection`
+- `getProviderCurrentAccountProjection`
+- `getCustomerCollectionAllocationProjection`
 
-### Settlement session / allocation batch
+The port intentionally has no method to set a balance, edit a current account, reconcile a bank row, parse bank data, or create duplicate Provider finance persistence.
 
-Finance Core must accept a settlement session as an audited allocation batch with:
+## Service lineage versus financial lineage
 
-- settlement session ID;
-- source fact references and source kinds;
-- allocations to Provider Claims;
-- explicit unallocated residuals;
-- proposer/approver actors;
-- business/recorded time;
-- idempotency and expected revision;
-- applied, partially applied or rejected result.
+Correction, rework, and warranty service orders preserve the original operational order and ownership cycle. They have no automatic financial effect. If economics change, the caller must submit a separate explicit Finance obligation or commitment supersession/reversal intent. Rework or warranty alone never reverses, settles, or zeroes a claim.
 
-The session contract does not authorize #101 to persist or post allocations itself.
+## Remaining integration dependencies
 
-### Provider current account
+The 0034 persistence primitives now cover Provider payable claims, open commitments, allocations, residuals, cycle attribution, lineage, idempotency/revision, and privacy isolation. The following application-layer work remains outside this PR:
 
-Provide a read model derived from underlying facts, including:
+1. Implement the Finance adapter that atomically materializes Provider intents in 0034 and returns effective projections.
+2. Define authorization gates selecting general versus Manager-Private projections without row-count leakage.
+3. Define the explicit contract/rule for collection-dependent Parsacar share. Migration 0034 exposes customer receivable allocation truth but does not encode a Provider-share formula or recognition rule.
+4. Define application classification for advances, credits, and offsets before they become eligible canonical Finance facts/obligations. Provider cannot create or classify Bank Facts.
+5. Decide whether full approval with unchanged money updates recognition state in place or always emits a superseding row; 0034 permits the former under revision and requires the latter whenever economic fields change.
 
-- approved provider obligations/claims;
-- valid allocations;
-- unallocated payments/advances;
-- credits and offsets;
-- corrections and reversals;
-- outstanding amount.
-
-There must be no independently editable provider balance and no double counting between a source payment, an allocation and a current-account projection.
-
-### Customer-collection-dependent Parsacar share
-
-Expose authoritative collection state/allocation for the relevant customer receivable. #101 will keep a Parsacar/provider share pending until an explicit contract condition is satisfied. Finance Core must not infer a share from service or commodity line-item markup.
-
-### Cycle isolation and close reliability
-
-Every vehicle-related Provider Claim, obligation, commitment and allocation projection must retain `vehicleAssetId` and `ownershipCycleId`. Facts from one ownership cycle must not appear in another cycle's provider history, cost or close state.
-
-Unresolved or unpriced completed provider work must be available to the Finance Close rules as a warning or blocker. Post-close corrections use adjustment/reversal lineage and do not rewrite history.
-
-## Proposed Provider Finance Port
-
-The schema-free #101 port requires #99 to eventually supply adapters for:
-
-- `recordProviderClaimIntent`
-- `recordOpenCommitmentIntent`
-- `getClaimAllocationProjection`
-- `submitSettlementSessionIntent`
-- `getProviderCurrentAccount`
-- `getCustomerCollectionState`
-
-Method names are an application boundary, not table-name or migration instructions. #99 remains authoritative for persistence design and the collision-free Wave 1 migration number.
+These are integration decisions, not requests for a Provider-owned schema or a new migration.
 
 ## Explicit non-requirements
 
-- no Provider-specific finance tables authored by #101;
-- no Bank Fact parsing or business-purpose classification;
+- no Provider-specific finance tables;
+- no Bank Fact parsing, reconciliation ownership, or business-purpose classification;
+- no editable Provider current account or balance;
 - no Inventory movement or cost posting;
-- no arbitrary revenue-sharing formula engine;
-- no provider portal;
-- no tax/Sepidar posting;
-- no Production migration, deploy, seed, backfill or reclassification.
+- no arbitrary revenue-sharing engine;
+- no API/Worker route, UI, provider portal, tax/Sepidar posting, or Production action;
+- no migration, seed, backfill, reclassification, D1/R2 write, deploy, or runtime cutover.
 

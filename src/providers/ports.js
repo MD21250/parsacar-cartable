@@ -1,12 +1,13 @@
 import { ContractViolation } from "../contracts/party-event-money-time-v1.js";
 
 export const PROVIDER_FINANCE_PORT_METHODS = Object.freeze([
-  "recordProviderClaimIntent",
-  "recordOpenCommitmentIntent",
-  "getClaimAllocationProjection",
-  "submitSettlementSessionIntent",
-  "getProviderCurrentAccount",
-  "getCustomerCollectionState",
+  "submitProviderClaimObligationIntent",
+  "submitProviderOpenCommitmentIntent",
+  "getObligationBalanceProjection",
+  "submitProviderAllocationIntent",
+  "getBankFactResidualProjection",
+  "getProviderCurrentAccountProjection",
+  "getCustomerCollectionAllocationProjection",
 ]);
 
 export function defineProviderFinancePort(adapter) {
@@ -28,4 +29,3 @@ export function defineProviderFinancePort(adapter) {
     adapter[method].bind(adapter),
   ])));
 }
-
