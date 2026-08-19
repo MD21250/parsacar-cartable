@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS `finance_bank_import_batches_v2` (
   `declared_source_row_count` integer
     CHECK (`declared_source_row_count` IS NULL OR (
       typeof(`declared_source_row_count`)='integer' AND `declared_source_row_count`>=0)),
+  `prior_coverage_segment_count` integer NOT NULL DEFAULT 0
+    CHECK (typeof(`prior_coverage_segment_count`)='integer' AND `prior_coverage_segment_count`>=0),
+  `prior_coverage_watermark` integer NOT NULL DEFAULT 0
+    CHECK (typeof(`prior_coverage_watermark`)='integer' AND `prior_coverage_watermark`>=0),
   `persisted_row_count` integer NOT NULL DEFAULT 0
     CHECK (typeof(`persisted_row_count`)='integer' AND `persisted_row_count`>=0),
   `accepted_row_count` integer NOT NULL DEFAULT 0
@@ -75,6 +79,8 @@ CREATE TABLE IF NOT EXISTS `finance_bank_import_batches_v2` (
   CHECK (length(trim(`created_by_subject_id`))>0),
   CHECK ((`account_resolution_state`='resolved')=(`financial_account_id` IS NOT NULL)),
   CHECK (`account_resolution_state`='unavailable' OR `account_identifier_fingerprint` IS NOT NULL),
+  CHECK (`financial_account_id` IS NOT NULL
+    OR (`prior_coverage_segment_count`=0 AND `prior_coverage_watermark`=0)),
   CHECK (`persisted_row_count`=`accepted_row_count`+`duplicate_row_count`+`not_processed_row_count`),
   CHECK (`review_required_row_count`<=`persisted_row_count`),
   CHECK ((`finalization_state`='pending' AND `completed_at` IS NULL) OR
@@ -88,7 +94,6 @@ CREATE TABLE IF NOT EXISTS `finance_bank_import_batches_v2` (
   CHECK (`finalization_state`='pending' OR `outcome`<>'review_required' OR `review_state`='required'),
   CHECK (`finalization_state`='pending' OR `outcome`<>'duplicate'
     OR (`duplicate_row_count`=`persisted_row_count` AND `persisted_row_count`>0)),
-  CHECK (`finalization_state`='pending' OR `outcome`<>'overlap' OR `duplicate_row_count`>0),
   CHECK (`finalization_state`='pending' OR `outcome` NOT IN ('rejected','ambiguous','duplicate')
     OR `accepted_row_count`=0)
 );
@@ -116,18 +121,64 @@ CREATE TABLE IF NOT EXISTS `finance_bank_import_rows_v2` (
     CHECK (`source_fingerprint` IS NULL OR (length(`source_fingerprint`)=71
       AND substr(`source_fingerprint`,1,7)='sha256:'
       AND substr(`source_fingerprint`,8) NOT GLOB '*[^0-9a-f]*')),
+  `source_effect_disposition` text NOT NULL
+    CHECK (`source_effect_disposition` IN ('accepted','duplicate','review_required','not_processed')),
   `effect_disposition` text NOT NULL
     CHECK (`effect_disposition` IN ('accepted','duplicate','not_processed')),
   `effect_reason_code` text NOT NULL,
   `review_state` text NOT NULL
     CHECK (`review_state` IN ('not_required','required')),
   `bank_fact_id` text,
+  `bank_fact_receipt_id` text,
+  `bank_fact_evidence_id` text,
+  `bank_fact_mapping_json` text,
+  `bank_fact_mapping_hash` text
+    CHECK (`bank_fact_mapping_hash` IS NULL OR (length(`bank_fact_mapping_hash`)=71
+      AND substr(`bank_fact_mapping_hash`,1,7)='sha256:'
+      AND substr(`bank_fact_mapping_hash`,8) NOT GLOB '*[^0-9a-f]*')),
+  `matched_bank_fact_id` text,
+  `effective_bank_fact_id` text,
+  `duplicate_proof_json` text,
+  `duplicate_proof_hash` text
+    CHECK (`duplicate_proof_hash` IS NULL OR (length(`duplicate_proof_hash`)=71
+      AND substr(`duplicate_proof_hash`,1,7)='sha256:'
+      AND substr(`duplicate_proof_hash`,8) NOT GLOB '*[^0-9a-f]*')),
   `created_at` text NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (`batch_id`) REFERENCES `finance_bank_import_batches_v2`(`id`) ON DELETE RESTRICT,
   FOREIGN KEY (`bank_fact_id`) REFERENCES `finance_bank_facts_v2`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`bank_fact_receipt_id`) REFERENCES `finance_idempotency_receipts_v2`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`bank_fact_evidence_id`) REFERENCES `finance_bank_fact_evidence_v2`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`matched_bank_fact_id`) REFERENCES `finance_bank_facts_v2`(`id`) ON DELETE RESTRICT,
+  FOREIGN KEY (`effective_bank_fact_id`) REFERENCES `finance_bank_facts_v2`(`id`) ON DELETE RESTRICT,
   UNIQUE (`batch_id`,`row_ordinal`),
   CHECK (length(trim(`effect_reason_code`))>0),
-  CHECK ((`effect_disposition`='accepted')=(`bank_fact_id` IS NOT NULL)),
+  CHECK ((`source_effect_disposition`='accepted')=(`effect_disposition`='accepted')),
+  CHECK ((`source_effect_disposition`='duplicate')=(`effect_disposition`='duplicate')),
+  CHECK ((`effect_disposition`='accepted')=(
+    `bank_fact_id` IS NOT NULL
+    AND `bank_fact_receipt_id` IS NOT NULL
+    AND `bank_fact_evidence_id` IS NOT NULL
+    AND length(trim(COALESCE(`bank_fact_mapping_json`,'')))>0
+    AND `bank_fact_mapping_hash` IS NOT NULL
+  )),
+  CHECK ((`effect_disposition`='duplicate')=(
+    `matched_bank_fact_id` IS NOT NULL
+    AND length(trim(COALESCE(`duplicate_proof_json`,'')))>0
+    AND `duplicate_proof_hash` IS NOT NULL
+  )),
+  CHECK (`effect_disposition`='accepted' OR (
+    `bank_fact_id` IS NULL
+    AND `bank_fact_receipt_id` IS NULL
+    AND `bank_fact_evidence_id` IS NULL
+    AND `bank_fact_mapping_json` IS NULL
+    AND `bank_fact_mapping_hash` IS NULL
+  )),
+  CHECK (`effect_disposition`='duplicate' OR (
+    `matched_bank_fact_id` IS NULL
+    AND `effective_bank_fact_id` IS NULL
+    AND `duplicate_proof_json` IS NULL
+    AND `duplicate_proof_hash` IS NULL
+  )),
   CHECK (`effect_disposition` NOT IN ('accepted','duplicate') OR (
     length(trim(COALESCE(`source_row_key`,'')))>0
     AND `source_row_hash` IS NOT NULL
@@ -153,13 +204,21 @@ CREATE TABLE IF NOT EXISTS `finance_bank_import_review_items_v2` (
   `import_row_id` text,
   `item_ordinal` integer NOT NULL
     CHECK (typeof(`item_ordinal`)='integer' AND `item_ordinal`>=0),
+  `source_review_ordinal` integer NOT NULL
+    CHECK (typeof(`source_review_ordinal`)='integer' AND `source_review_ordinal`>=0),
   `scope` text NOT NULL CHECK (`scope` IN ('import','row')),
   `reason_code` text NOT NULL,
+  `review_payload_json` text NOT NULL,
+  `review_payload_hash` text NOT NULL
+    CHECK (length(`review_payload_hash`)=71
+      AND substr(`review_payload_hash`,1,7)='sha256:'
+      AND substr(`review_payload_hash`,8) NOT GLOB '*[^0-9a-f]*'),
   `created_at` text NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (`batch_id`) REFERENCES `finance_bank_import_batches_v2`(`id`) ON DELETE RESTRICT,
   FOREIGN KEY (`import_row_id`) REFERENCES `finance_bank_import_rows_v2`(`id`) ON DELETE RESTRICT,
   UNIQUE (`batch_id`,`item_ordinal`),
   CHECK (length(trim(`reason_code`))>0),
+  CHECK (length(trim(`review_payload_json`))>0),
   CHECK ((`scope`='row')=(`import_row_id` IS NOT NULL))
 );
 
@@ -224,6 +283,31 @@ WHEN NEW.financial_account_id IS NOT NULL AND NOT EXISTS (
 )
 BEGIN SELECT RAISE(ABORT,'bank import requires exact current account and privacy mapping'); END;
 
+-- The application computes coverage, overlaps, and gaps from every previously
+-- completed durable coverage segment. Count + rowid watermark are sufficient
+-- because coverage rows are immutable and cannot be deleted.
+CREATE TRIGGER IF NOT EXISTS `finance_bank_import_batches_v2_coverage_snapshot_insert_guard`
+BEFORE INSERT ON `finance_bank_import_batches_v2`
+WHEN NEW.financial_account_id IS NOT NULL AND (
+  NEW.prior_coverage_segment_count<>(
+    SELECT COUNT(*)
+    FROM finance_bank_coverage_segments_v2 coverage
+    JOIN finance_bank_import_batches_v2 prior_batch ON prior_batch.id=coverage.batch_id
+    WHERE coverage.financial_account_id=NEW.financial_account_id
+      AND coverage.segment_kind='coverage'
+      AND prior_batch.finalization_state='completed'
+  )
+  OR NEW.prior_coverage_watermark<>COALESCE((
+    SELECT MAX(coverage.rowid)
+    FROM finance_bank_coverage_segments_v2 coverage
+    JOIN finance_bank_import_batches_v2 prior_batch ON prior_batch.id=coverage.batch_id
+    WHERE coverage.financial_account_id=NEW.financial_account_id
+      AND coverage.segment_kind='coverage'
+      AND prior_batch.finalization_state='completed'
+  ),0)
+)
+BEGIN SELECT RAISE(ABORT,'bank import prior coverage changed during application'); END;
+
 CREATE TRIGGER IF NOT EXISTS `finance_bank_import_batches_v2_canonical_envelope_insert_guard`
 BEFORE INSERT ON `finance_bank_import_batches_v2`
 WHEN NEW.outcome IN ('accepted','zero_row','duplicate','overlap') AND (
@@ -275,6 +359,62 @@ BEGIN
     THEN RAISE(ABORT,'bank statement fact requires offset-aware posting instant') END;
 END;
 
+-- Re-evaluate canonical lineage inside the same D1 transaction that inserts a
+-- new Bank Fact. A repository read is advisory until these guards succeed.
+CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_statement_lineage_insert_guard`
+BEFORE INSERT ON `finance_bank_facts_v2`
+WHEN NEW.source_type='bank_statement'
+BEGIN
+  SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM finance_bank_facts_v2 existing
+    WHERE existing.source_fingerprint=NEW.source_fingerprint
+      AND existing.source_identity_key<>NEW.source_identity_key
+  ) THEN RAISE(ABORT,'bank statement source fingerprint conflicts with another identity') END;
+  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NULL
+      AND NEW.reversal_of_bank_fact_id IS NULL
+      AND EXISTS (
+        SELECT 1 FROM finance_bank_facts_v2 existing
+        WHERE existing.financial_account_id=NEW.financial_account_id
+          AND existing.source_identity_key=NEW.source_identity_key
+      )
+    THEN RAISE(ABORT,'bank statement posting identity already exists') END;
+  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1
+    FROM finance_bank_fact_effective_states_v2 predecessor
+    WHERE predecessor.id=NEW.supersedes_bank_fact_id
+      AND predecessor.financial_account_id=NEW.financial_account_id
+      AND predecessor.source_identity_key=NEW.source_identity_key
+      AND predecessor.privacy_class=NEW.privacy_class
+      AND predecessor.effect_type IN ('posting','credit')
+      AND predecessor.effective_state='active'
+      AND 1=(
+        SELECT COUNT(*) FROM finance_bank_fact_effective_states_v2 active_leaf
+        WHERE active_leaf.financial_account_id=NEW.financial_account_id
+          AND active_leaf.source_identity_key=NEW.source_identity_key
+          AND active_leaf.effect_type IN ('posting','credit')
+          AND active_leaf.effective_state='active'
+      )
+  ) THEN RAISE(ABORT,'bank statement correction predecessor is no longer authoritative') END;
+  SELECT CASE WHEN NEW.reversal_of_bank_fact_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1
+    FROM finance_bank_fact_effective_states_v2 predecessor
+    WHERE predecessor.id=NEW.reversal_of_bank_fact_id
+      AND predecessor.financial_account_id=NEW.financial_account_id
+      AND predecessor.privacy_class=NEW.privacy_class
+      AND predecessor.effect_type IN ('posting','credit')
+      AND predecessor.effective_state='active'
+      AND predecessor.amount_rial=NEW.amount_rial
+      AND predecessor.direction<>NEW.direction
+      AND 1=(
+        SELECT COUNT(*) FROM finance_bank_fact_effective_states_v2 active_leaf
+        WHERE active_leaf.financial_account_id=predecessor.financial_account_id
+          AND active_leaf.source_identity_key=predecessor.source_identity_key
+          AND active_leaf.effect_type IN ('posting','credit')
+          AND active_leaf.effective_state='active'
+      )
+  ) THEN RAISE(ABORT,'bank statement reversal predecessor is no longer authoritative') END;
+END;
+
 CREATE TRIGGER IF NOT EXISTS `finance_bank_import_rows_v2_batch_insert_guard`
 BEFORE INSERT ON `finance_bank_import_rows_v2`
 WHEN NOT EXISTS (
@@ -293,6 +433,7 @@ BEGIN
     SELECT 1
     FROM finance_bank_import_batches_v2 batch
     JOIN finance_bank_facts_v2 fact ON fact.id=NEW.bank_fact_id
+    JOIN finance_idempotency_receipts_v2 fact_receipt ON fact_receipt.id=NEW.bank_fact_receipt_id
     WHERE batch.id=NEW.batch_id
       AND fact.financial_account_id=batch.financial_account_id
       AND fact.source_type='bank_statement'
@@ -305,11 +446,13 @@ BEGIN
       AND fact.privacy_class=batch.privacy_class
       AND (fact.source_artifact_hash=batch.artifact_hash
         OR fact.supersedes_bank_fact_id IS NOT NULL)
+      AND fact.idempotency_receipt_id=fact_receipt.id
   ) THEN RAISE(ABORT,'accepted import row requires matching canonical bank fact') END;
   SELECT CASE WHEN NOT EXISTS (
     SELECT 1
     FROM finance_bank_import_batches_v2 batch
-    JOIN finance_bank_fact_evidence_v2 evidence ON evidence.bank_fact_id=NEW.bank_fact_id
+    JOIN finance_bank_fact_evidence_v2 evidence
+      ON evidence.id=NEW.bank_fact_evidence_id AND evidence.bank_fact_id=NEW.bank_fact_id
     WHERE batch.id=NEW.batch_id
       AND evidence.evidence_type='bank_statement'
       AND evidence.evidence_hash=batch.artifact_hash
@@ -324,6 +467,52 @@ BEGIN
     WHERE batch.id=NEW.batch_id
       AND audit.actor_subject_id=batch.created_by_subject_id
   ) THEN RAISE(ABORT,'accepted import row requires finance audit event') END;
+END;
+
+-- Duplicate proof keeps the historical row that matched separate from the
+-- nullable currently effective leaf. Ambiguous active leaves cannot be written
+-- as a duplicate; the frozen Bank contract must surface them for review.
+CREATE TRIGGER IF NOT EXISTS `finance_bank_import_rows_v2_duplicate_insert_guard`
+BEFORE INSERT ON `finance_bank_import_rows_v2`
+WHEN NEW.effect_disposition='duplicate'
+BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1
+    FROM finance_bank_import_batches_v2 batch
+    JOIN finance_bank_facts_v2 matched ON matched.id=NEW.matched_bank_fact_id
+    WHERE batch.id=NEW.batch_id
+      AND matched.financial_account_id=batch.financial_account_id
+      AND matched.source_identity_key=NEW.source_identity_key
+      AND matched.source_fingerprint=NEW.source_fingerprint
+  ) THEN RAISE(ABORT,'duplicate import row requires matching historical bank fact') END;
+  SELECT CASE WHEN NEW.effective_bank_fact_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1
+    FROM finance_bank_import_batches_v2 batch
+    JOIN finance_bank_fact_effective_states_v2 effective
+      ON effective.id=NEW.effective_bank_fact_id
+    WHERE batch.id=NEW.batch_id
+      AND effective.financial_account_id=batch.financial_account_id
+      AND effective.source_identity_key=NEW.source_identity_key
+      AND effective.effect_type IN ('posting','credit')
+      AND effective.effective_state='active'
+      AND 1=(
+        SELECT COUNT(*) FROM finance_bank_fact_effective_states_v2 active_leaf
+        WHERE active_leaf.financial_account_id=batch.financial_account_id
+          AND active_leaf.source_identity_key=NEW.source_identity_key
+          AND active_leaf.effect_type IN ('posting','credit')
+          AND active_leaf.effective_state='active'
+      )
+  ) THEN RAISE(ABORT,'duplicate effective bank fact is no longer authoritative') END;
+  SELECT CASE WHEN NEW.effective_bank_fact_id IS NULL AND 0<>(
+    SELECT COUNT(*)
+    FROM finance_bank_import_batches_v2 batch
+    JOIN finance_bank_fact_effective_states_v2 active_leaf
+      ON active_leaf.financial_account_id=batch.financial_account_id
+    WHERE batch.id=NEW.batch_id
+      AND active_leaf.source_identity_key=NEW.source_identity_key
+      AND active_leaf.effect_type IN ('posting','credit')
+      AND active_leaf.effective_state='active'
+  ) THEN RAISE(ABORT,'duplicate null effective fact requires terminal lineage') END;
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_bank_import_review_items_v2_insert_guard`
@@ -382,6 +571,8 @@ BEGIN
     OR NEW.outcome_reason_code IS NOT OLD.outcome_reason_code
     OR NEW.review_state IS NOT OLD.review_state
     OR NEW.declared_source_row_count IS NOT OLD.declared_source_row_count
+    OR NEW.prior_coverage_segment_count IS NOT OLD.prior_coverage_segment_count
+    OR NEW.prior_coverage_watermark IS NOT OLD.prior_coverage_watermark
     OR NEW.created_by_subject_id IS NOT OLD.created_by_subject_id
     OR NEW.received_at IS NOT OLD.received_at
     OR NEW.created_at IS NOT OLD.created_at
@@ -430,6 +621,11 @@ BEGIN
         WHERE coverage.batch_id=OLD.id AND coverage.segment_kind='coverage'
       )
     THEN RAISE(ABORT,'bank import finalization requires coverage segment') END;
+  SELECT CASE WHEN NEW.outcome='overlap' AND NOT EXISTS (
+      SELECT 1 FROM finance_bank_coverage_segments_v2 coverage
+      WHERE coverage.batch_id=OLD.id AND coverage.segment_kind='overlap'
+    )
+    THEN RAISE(ABORT,'overlap import finalization requires overlap segment') END;
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_bank_import_batches_v2_completed_immutable`

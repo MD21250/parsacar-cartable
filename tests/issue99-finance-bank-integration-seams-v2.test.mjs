@@ -7,8 +7,10 @@ import { DatabaseSync } from "node:sqlite";
 import {
   FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION,
   FinanceBankStatementApplicationError,
-  applyBankStatementImport as applyBankStatementImportService,
 } from "../src/application/finance/index.js";
+import {
+  applyPreparedBankStatementImport,
+} from "../src/application/finance/bank-statement-application-service.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const drizzleDir = path.join(root, "drizzle");
@@ -20,8 +22,74 @@ const executionContext = Object.freeze({
   d1BatchStatementLimit: 500,
 });
 
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]));
+  }
+  return value;
+}
+
+function stableJson(value) {
+  return JSON.stringify(canonicalize(value));
+}
+
+function prepareTrustedCommand(database, input) {
+  const commandInput = structuredClone(input);
+  commandInput.idempotencyKey = digest(`subject:${actor}:${input.idempotencyKey}`);
+  commandInput.requestFingerprint = digest(stableJson({
+    artifactHash: input.batch.artifactHash,
+    mediaType: "text/csv",
+    receivedAt: input.batch.receivedAt,
+    sourceReference: input.batch.sourceReference,
+  }));
+  const coverageSnapshot = commandInput.batch.financialAccountId
+    ? database.raw.prepare(`SELECT COUNT(*) AS segment_count,COALESCE(MAX(coverage.rowid),0) AS watermark
+      FROM finance_bank_coverage_segments_v2 coverage
+      JOIN finance_bank_import_batches_v2 batch ON batch.id=coverage.batch_id
+      WHERE coverage.financial_account_id=? AND coverage.segment_kind='coverage'
+        AND batch.finalization_state='completed'`).get(commandInput.batch.financialAccountId)
+    : { segment_count: 0, watermark: 0 };
+  commandInput.batch.priorCoverageSegmentCount = coverageSnapshot.segment_count;
+  commandInput.batch.priorCoverageWatermark = coverageSnapshot.watermark;
+  for (const row of commandInput.rows) {
+    row.sourceEffectDisposition ??= row.effectDisposition;
+    if (row.accepted) {
+      const mapping = {
+        bankFactId: row.accepted.bankFact.id,
+        idempotencyReceiptId: row.accepted.receipt.id,
+        evidenceId: row.accepted.evidence.id,
+      };
+      row.bankFactMappingJson = stableJson(mapping);
+      row.bankFactMappingHash = digest(row.bankFactMappingJson);
+    }
+    if (row.duplicateProof) {
+      row.duplicateProof.proofJson = stableJson(row.duplicateProof.sourceProof);
+      row.duplicateProof.proofHash = digest(row.duplicateProof.proofJson);
+      delete row.duplicateProof.sourceProof;
+    }
+  }
+  const sourceReviewOrdinals = new Map();
+  for (const item of commandInput.reviewItems) {
+    const key = item.importRowId || "import";
+    item.sourceReviewOrdinal = sourceReviewOrdinals.get(key) || 0;
+    sourceReviewOrdinals.set(key, item.sourceReviewOrdinal + 1);
+    item.reviewPayloadJson = stableJson({
+      scope: item.scope,
+      disposition: "review_required",
+      code: item.reasonCode,
+    });
+    item.reviewPayloadHash = digest(item.reviewPayloadJson);
+  }
+  return commandInput;
+}
+
 function applyBankStatementImport(database, input, context = executionContext) {
-  return applyBankStatementImportService(database, input, context);
+  return applyPreparedBankStatementImport(
+    database,
+    prepareTrustedCommand(database, input),
+    context,
+  );
 }
 
 function migrationSql(file) {
@@ -368,8 +436,8 @@ test("accepted import atomically persists receipt, Bank Fact, evidence, audit, r
     SET result_hash=? WHERE id=?`).run(digest("mutated"), input.receiptId),
   /completed bank import receipt is immutable/);
   assert.throws(() => raw.prepare(`INSERT INTO finance_bank_import_rows_v2
-    (id,batch_id,row_ordinal,effect_disposition,effect_reason_code,review_state)
-    VALUES ('late-row',?,1,'not_processed','LATE_ROW','not_required')`).run(input.batch.id),
+    (id,batch_id,row_ordinal,source_effect_disposition,effect_disposition,effect_reason_code,review_state)
+    VALUES ('late-row',?,1,'not_processed','not_processed','LATE_ROW','not_required')`).run(input.batch.id),
   /bank import row requires pending batch/);
   assert.equal(raw.prepare("PRAGMA quick_check").get().quick_check, "ok");
   assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
@@ -475,8 +543,8 @@ test("service and database finalization both enforce contiguous source ordinals"
     .run(receiptId, fingerprint, digest("artifact:ordinal-database"), actor, receivedAt);
   for (const [id, ordinal] of [["row:ordinal-zero", 0], ["row:ordinal-two", 2]]) {
     raw.prepare(`INSERT INTO finance_bank_import_rows_v2
-      (id,batch_id,row_ordinal,effect_disposition,effect_reason_code,review_state)
-      VALUES (?,'bank-import:ordinal-database',?,'not_processed','ROW_NOT_PROCESSED','not_required')`)
+      (id,batch_id,row_ordinal,source_effect_disposition,effect_disposition,effect_reason_code,review_state)
+      VALUES (?,'bank-import:ordinal-database',?,'not_processed','not_processed','ROW_NOT_PROCESSED','not_required')`)
       .run(id, ordinal);
   }
   assert.throws(() => raw.prepare(`UPDATE finance_bank_import_batches_v2
@@ -589,6 +657,15 @@ test("zero-row, duplicate, ambiguous, review-required, and overlap outcomes rema
       effectDisposition: "duplicate",
       effectReasonCode: "EXACT_FILE_REIMPORT",
       reviewState: "not_required",
+      duplicateProof: {
+        matchedBankFactId: "bank-fact:outcome-original",
+        effectiveBankFactId: "bank-fact:outcome-original",
+        sourceProof: {
+          matchedBankFactId: "bank-fact:outcome-original",
+          effectiveBankFactId: "bank-fact:outcome-original",
+          reason: "exact_file_reimport",
+        },
+      },
     }],
   });
   await applyBankStatementImport(database, duplicate);
@@ -715,6 +792,15 @@ test("zero-row, duplicate, ambiguous, review-required, and overlap outcomes rema
         effectDisposition: "duplicate",
         effectReasonCode: "OVERLAPPING_STATEMENT_ROW",
         reviewState: "not_required",
+        duplicateProof: {
+          matchedBankFactId: "bank-fact:outcome-original",
+          effectiveBankFactId: "bank-fact:outcome-original",
+          sourceProof: {
+            matchedBankFactId: "bank-fact:outcome-original",
+            effectiveBankFactId: "bank-fact:outcome-original",
+            reason: "overlapping_statement_row",
+          },
+        },
       },
       acceptedRow({
         suffix: "overlap-new",

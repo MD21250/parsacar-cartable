@@ -6,7 +6,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
-- Add the Finance-owned Wave 1 bank integration seam: immutable statement artifact metadata/references, orthogonal row effect/review receipts, one-to-many review items, durable `not_processed`, reconciled batch finalization and source ordinals, coverage/overlap/gap segments, positive `bank_statement` amounts, server-normalized fingerprints, bounded atomic D1 preflight, and integrity views without raw-file bytes, runtime cutover, or Production execution.
+- Add the Finance-owned Wave 1 bank integration seam: deterministic frozen-#105 `rowResults` adaptation, separate matched/effective duplicate proof, exact Bank Fact mappings and ordered review payloads, authoritative Finance lineage/prior-coverage reads with transactional rechecks, subject-scoped framed idempotency, Security SDR capability consumption, bounded atomic D1 preflight, and coverage/overlap/gap persistence without raw-file bytes, transfer confirmation, runtime cutover, or Production execution.
 - Add the Issue #99 Finance Core V2 persistence foundation for explicit obligations/claims, financial accounts, bank facts, many-to-many allocations, residuals, open commitments, internal transfers, cycle attribution, idempotency/revision receipts, non-destructive audit, and Manager-Private storage isolation without legacy backfill or runtime cutover.
 
 ### Fixed

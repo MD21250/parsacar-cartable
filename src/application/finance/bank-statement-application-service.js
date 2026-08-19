@@ -12,6 +12,12 @@ const BATCH_OUTCOMES = Object.freeze([
   "overlap",
 ]);
 const ROW_EFFECT_DISPOSITIONS = Object.freeze(["accepted", "duplicate", "not_processed"]);
+const SOURCE_EFFECT_DISPOSITIONS = Object.freeze([
+  "accepted",
+  "duplicate",
+  "review_required",
+  "not_processed",
+]);
 const REVIEW_STATES = Object.freeze(["not_required", "required"]);
 const PRIVACY_CLASSES = Object.freeze(["financial", "manager_private"]);
 const BATCH_PRIVACY_CLASSES = Object.freeze([...PRIVACY_CLASSES, "unresolved"]);
@@ -125,20 +131,6 @@ function positiveInteger(value, code, field) {
     fail(code, `${field} must be a positive safe integer`, 400, { field, value });
   }
   return value;
-}
-
-function canonicalize(value) {
-  if (Array.isArray(value)) return value.map(canonicalize);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]),
-    );
-  }
-  return value;
-}
-
-function stableStringify(value) {
-  return JSON.stringify(canonicalize(value));
 }
 
 async function sha256(value) {
@@ -430,6 +422,12 @@ function validateRows(rows, batch, actor) {
           "BANK_IMPORT_ROW_FINGERPRINT_INVALID",
           `rows[${index}].sourceFingerprint`,
         ),
+      sourceEffectDisposition: member(
+        row.sourceEffectDisposition,
+        SOURCE_EFFECT_DISPOSITIONS,
+        "BANK_IMPORT_ROW_SOURCE_EFFECT_DISPOSITION_INVALID",
+        `rows[${index}].sourceEffectDisposition`,
+      ),
       effectDisposition: member(
         row.effectDisposition,
         ROW_EFFECT_DISPOSITIONS,
@@ -449,6 +447,7 @@ function validateRows(rows, batch, actor) {
         `rows[${index}].reviewState`,
       ),
       accepted: null,
+      duplicateProof: null,
     };
     if (ids.has(value.id)) {
       fail("BANK_IMPORT_ROW_DUPLICATE", "row ids must be unique inside a batch");
@@ -470,6 +469,13 @@ function validateRows(rows, batch, actor) {
       fail(
         "BANK_IMPORT_EFFECT_LINEAGE_REQUIRED",
         "accepted and duplicate rows require identity, key, hash, and fingerprint",
+      );
+    }
+    if ((value.sourceEffectDisposition === "accepted") !== (value.effectDisposition === "accepted")
+      || (value.sourceEffectDisposition === "duplicate") !== (value.effectDisposition === "duplicate")) {
+      fail(
+        "BANK_IMPORT_SOURCE_EFFECT_MISMATCH",
+        "frozen Bank source disposition must match the durable Finance effect",
       );
     }
     if (value.effectDisposition === "accepted") {
@@ -498,8 +504,55 @@ function validateRows(rows, batch, actor) {
       receiptIds.add(receipt.id);
       factIds.add(fact.id);
       value.accepted = { receipt, fact, evidence, auditEventId, auditReasonCode };
+      const mappingJson = string(
+        row.bankFactMappingJson,
+        "BANK_IMPORT_FACT_MAPPING_REQUIRED",
+        `rows[${index}].bankFactMappingJson`,
+        4096,
+      );
+      const mappingHash = hash(
+        row.bankFactMappingHash,
+        "BANK_IMPORT_FACT_MAPPING_HASH_REQUIRED",
+        `rows[${index}].bankFactMappingHash`,
+      );
+      value.accepted.bankFactMappingJson = mappingJson;
+      value.accepted.bankFactMappingHash = mappingHash;
     } else if (row.accepted != null) {
       fail("BANK_IMPORT_UNACCEPTED_EFFECT_FORBIDDEN", "non-accepted rows cannot carry Finance effects");
+    }
+    if (value.effectDisposition === "duplicate") {
+      const duplicate = object(
+        row.duplicateProof,
+        "BANK_IMPORT_DUPLICATE_PROOF_REQUIRED",
+        `rows[${index}].duplicateProof`,
+      );
+      value.duplicateProof = {
+        matchedBankFactId: string(
+          duplicate.matchedBankFactId,
+          "BANK_IMPORT_MATCHED_FACT_REQUIRED",
+          `rows[${index}].duplicateProof.matchedBankFactId`,
+          256,
+        ),
+        effectiveBankFactId: optionalString(
+          duplicate.effectiveBankFactId,
+          "BANK_IMPORT_EFFECTIVE_FACT_INVALID",
+          `rows[${index}].duplicateProof.effectiveBankFactId`,
+          256,
+        ),
+        proofJson: string(
+          duplicate.proofJson,
+          "BANK_IMPORT_DUPLICATE_PROOF_JSON_REQUIRED",
+          `rows[${index}].duplicateProof.proofJson`,
+          16384,
+        ),
+        proofHash: hash(
+          duplicate.proofHash,
+          "BANK_IMPORT_DUPLICATE_PROOF_HASH_REQUIRED",
+          `rows[${index}].duplicateProof.proofHash`,
+        ),
+      };
+    } else if (row.duplicateProof != null) {
+      fail("BANK_IMPORT_NON_DUPLICATE_PROOF_FORBIDDEN", "only duplicate rows may carry duplicate proof");
     }
     return value;
   });
@@ -521,6 +574,11 @@ function validateReviewItems(items, rows) {
         "BANK_IMPORT_REVIEW_ITEM_ORDINAL_INVALID",
         `reviewItems[${index}].itemOrdinal`,
       ),
+      sourceReviewOrdinal: nonNegativeInteger(
+        item.sourceReviewOrdinal,
+        "BANK_IMPORT_REVIEW_SOURCE_ORDINAL_INVALID",
+        `reviewItems[${index}].sourceReviewOrdinal`,
+      ),
       scope: member(
         item.scope,
         ["import", "row"],
@@ -538,6 +596,17 @@ function validateReviewItems(items, rows) {
         "BANK_IMPORT_REVIEW_ITEM_REASON_REQUIRED",
         `reviewItems[${index}].reasonCode`,
         128,
+      ),
+      reviewPayloadJson: string(
+        item.reviewPayloadJson,
+        "BANK_IMPORT_REVIEW_PAYLOAD_REQUIRED",
+        `reviewItems[${index}].reviewPayloadJson`,
+        16384,
+      ),
+      reviewPayloadHash: hash(
+        item.reviewPayloadHash,
+        "BANK_IMPORT_REVIEW_PAYLOAD_HASH_REQUIRED",
+        `reviewItems[${index}].reviewPayloadHash`,
       ),
     };
     if (ids.has(value.id)) fail("BANK_IMPORT_REVIEW_ITEM_DUPLICATE", "review item ids must be unique");
@@ -558,6 +627,14 @@ function validateReviewItems(items, rows) {
   });
 
   const rowItems = new Set(normalized.filter((item) => item.importRowId).map((item) => item.importRowId));
+  const reviewOrdinals = new Set();
+  for (const item of normalized) {
+    const scopeKey = `${item.scope}:${item.importRowId || "import"}:${item.sourceReviewOrdinal}`;
+    if (reviewOrdinals.has(scopeKey)) {
+      fail("BANK_IMPORT_REVIEW_SOURCE_ORDINAL_DUPLICATE", "source review ordinals must be unique per scope");
+    }
+    reviewOrdinals.add(scopeKey);
+  }
   for (const row of rows) {
     if ((row.reviewState === "required") !== rowItems.has(row.id)) {
       fail(
@@ -730,6 +807,16 @@ function validateCommand(input, actor) {
         "BANK_IMPORT_DECLARED_ROW_COUNT_INVALID",
         "command.batch.declaredSourceRowCount",
       ),
+    priorCoverageSegmentCount: nonNegativeInteger(
+      batchInput.priorCoverageSegmentCount,
+      "BANK_IMPORT_PRIOR_COVERAGE_COUNT_INVALID",
+      "command.batch.priorCoverageSegmentCount",
+    ),
+    priorCoverageWatermark: nonNegativeInteger(
+      batchInput.priorCoverageWatermark,
+      "BANK_IMPORT_PRIOR_COVERAGE_WATERMARK_INVALID",
+      "command.batch.priorCoverageWatermark",
+    ),
     createdBySubjectId: actor,
     receivedAt: offsetInstant(
       batchInput.receivedAt,
@@ -754,6 +841,10 @@ function validateCommand(input, actor) {
   }
   if (batch.accountResolutionState !== "unavailable" && !batch.accountIdentifierFingerprint) {
     fail("BANK_IMPORT_ACCOUNT_FINGERPRINT_REQUIRED", "account detection must retain its immutable fingerprint");
+  }
+  if (!batch.financialAccountId
+    && (batch.priorCoverageSegmentCount !== 0 || batch.priorCoverageWatermark !== 0)) {
+    fail("BANK_IMPORT_UNRESOLVED_COVERAGE_SNAPSHOT_INVALID", "unresolved imports cannot claim account coverage");
   }
   if (Boolean(batch.parserName) !== Boolean(batch.parserVersion)) {
     fail("BANK_IMPORT_PARSER_METADATA_INCOMPLETE", "parser name and version must be supplied together");
@@ -808,21 +899,26 @@ function validateCommand(input, actor) {
   if (batch.outcome === "duplicate" && rows.some((row) => row.effectDisposition !== "duplicate")) {
     fail("BANK_IMPORT_DUPLICATE_OUTCOME_MISMATCH", "duplicate batch may contain only duplicate rows");
   }
-  if (batch.outcome === "overlap" && duplicateRowCount === 0) {
-    fail("BANK_IMPORT_OVERLAP_OUTCOME_MISMATCH", "overlap batch requires a duplicate row");
-  }
   const coverageSegments = validateCoverage(command.coverageSegments, batch);
+  if (batch.outcome === "overlap"
+    && !coverageSegments.some((segment) => segment.segmentKind === "overlap")) {
+    fail("BANK_IMPORT_OVERLAP_OUTCOME_MISMATCH", "overlap batch requires a durable overlap segment");
+  }
   const receiptId = string(command.receiptId, "BANK_IMPORT_RECEIPT_ID_REQUIRED", "command.receiptId", 256);
   if (rows.some((row) => row.accepted?.receipt.id === receiptId)) {
     fail("BANK_IMPORT_RECEIPT_COLLISION", "batch and Bank Fact receipts must have distinct ids");
   }
   return {
     commandType: string(command.commandType, "BANK_IMPORT_COMMAND_TYPE_REQUIRED", "command.commandType", 128),
-    idempotencyKey: string(
+    idempotencyKey: hash(
       command.idempotencyKey,
       "BANK_IMPORT_IDEMPOTENCY_KEY_REQUIRED",
       "command.idempotencyKey",
-      256,
+    ),
+    requestFingerprint: hash(
+      command.requestFingerprint,
+      "BANK_IMPORT_NORMALIZED_FINGERPRINT_REQUIRED",
+      "command.requestFingerprint",
     ),
     receiptId,
     batch,
@@ -836,27 +932,27 @@ function validateCommand(input, actor) {
   };
 }
 
-function stripExecutionIdentity(value) {
-  if (Array.isArray(value)) return value.map(stripExecutionIdentity);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([key]) => key !== "createdBySubjectId")
-        .map(([key, item]) => [key, stripExecutionIdentity(item)]),
-    );
+async function validateDurablePayloadHashes(command) {
+  for (const row of command.rows) {
+    if (row.accepted) {
+      const actual = await sha256(row.accepted.bankFactMappingJson);
+      if (actual !== row.accepted.bankFactMappingHash) {
+        fail("BANK_IMPORT_FACT_MAPPING_HASH_MISMATCH", "Bank Fact mapping payload hash does not match");
+      }
+    }
+    if (row.duplicateProof) {
+      const actual = await sha256(row.duplicateProof.proofJson);
+      if (actual !== row.duplicateProof.proofHash) {
+        fail("BANK_IMPORT_DUPLICATE_PROOF_HASH_MISMATCH", "duplicate proof payload hash does not match");
+      }
+    }
   }
-  return value;
-}
-
-async function attachNormalizedBatchFingerprint(command) {
-  const normalizedPayload = stripExecutionIdentity({
-    contractVersion: FINANCE_BANK_STATEMENT_APPLICATION_CONTRACT_VERSION,
-    ...command,
-  });
-  return {
-    ...command,
-    requestFingerprint: await sha256(stableStringify(normalizedPayload)),
-  };
+  for (const item of command.reviewItems) {
+    const actual = await sha256(item.reviewPayloadJson);
+    if (actual !== item.reviewPayloadHash) {
+      fail("BANK_IMPORT_REVIEW_PAYLOAD_HASH_MISMATCH", "review payload hash does not match");
+    }
+  }
 }
 
 function validateExecutionContext(input) {
@@ -922,8 +1018,9 @@ function buildStatements(database, command) {
        account_resolution_state,artifact_hash,source_reference,
        parser_name,parser_version,statement_period_start,statement_period_end,privacy_class,
        attachment_id,storage_reference,outcome,outcome_reason_code,review_state,
-       declared_source_row_count,created_by_subject_id,received_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
+       declared_source_row_count,prior_coverage_segment_count,prior_coverage_watermark,
+       created_by_subject_id,received_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
       batch.id,
       command.receiptId,
       command.requestFingerprint,
@@ -944,6 +1041,8 @@ function buildStatements(database, command) {
       batch.outcomeReasonCode,
       batch.reviewState,
       nullable(batch.declaredSourceRowCount),
+      batch.priorCoverageSegmentCount,
+      batch.priorCoverageWatermark,
       batch.createdBySubjectId,
       batch.receivedAt,
     ]),
@@ -1022,8 +1121,11 @@ function buildStatements(database, command) {
 
     statements.push(statement(database, `INSERT INTO finance_bank_import_rows_v2
       (id,batch_id,row_ordinal,source_row_key,source_row_hash,source_identity_key,
-       source_fingerprint,effect_disposition,effect_reason_code,review_state,bank_fact_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [
+       source_fingerprint,source_effect_disposition,effect_disposition,effect_reason_code,
+       review_state,bank_fact_id,bank_fact_receipt_id,bank_fact_evidence_id,
+       bank_fact_mapping_json,bank_fact_mapping_hash,matched_bank_fact_id,effective_bank_fact_id,
+       duplicate_proof_json,duplicate_proof_hash)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
       row.id,
       batch.id,
       row.rowOrdinal,
@@ -1031,10 +1133,19 @@ function buildStatements(database, command) {
       nullable(row.sourceRowHash),
       nullable(row.sourceIdentityKey),
       nullable(row.sourceFingerprint),
+      row.sourceEffectDisposition,
       row.effectDisposition,
       row.effectReasonCode,
       row.reviewState,
       nullable(row.accepted?.fact.id),
+      nullable(row.accepted?.receipt.id),
+      nullable(row.accepted?.evidence.id),
+      nullable(row.accepted?.bankFactMappingJson),
+      nullable(row.accepted?.bankFactMappingHash),
+      nullable(row.duplicateProof?.matchedBankFactId),
+      nullable(row.duplicateProof?.effectiveBankFactId),
+      nullable(row.duplicateProof?.proofJson),
+      nullable(row.duplicateProof?.proofHash),
     ]));
 
     if (row.accepted) {
@@ -1052,14 +1163,18 @@ function buildStatements(database, command) {
 
   for (const item of reviewItems) {
     statements.push(statement(database, `INSERT INTO finance_bank_import_review_items_v2
-      (id,batch_id,import_row_id,item_ordinal,scope,reason_code)
-      VALUES (?,?,?,?,?,?)`, [
+      (id,batch_id,import_row_id,item_ordinal,source_review_ordinal,scope,reason_code,
+       review_payload_json,review_payload_hash)
+      VALUES (?,?,?,?,?,?,?,?,?)`, [
       item.id,
       batch.id,
       nullable(item.importRowId),
       item.itemOrdinal,
+      item.sourceReviewOrdinal,
       item.scope,
       item.reasonCode,
+      item.reviewPayloadJson,
+      item.reviewPayloadHash,
     ]));
   }
 
@@ -1114,13 +1229,14 @@ function replayResult(previous) {
   });
 }
 
-export async function applyBankStatementImport(database, input, executionContext) {
+/** @internal Canonical callers must use the Security-bound source service. */
+export async function applyPreparedBankStatementImport(database, input, executionContext) {
   if (!database || typeof database.prepare !== "function" || typeof database.batch !== "function") {
     fail("FINANCE_DATABASE_REQUIRED", "a D1-compatible database with atomic batch support is required", 500);
   }
   const execution = validateExecutionContext(executionContext);
-  const normalizedCommand = validateCommand(input, execution.actorSubjectId);
-  const command = await attachNormalizedBatchFingerprint(normalizedCommand);
+  const command = validateCommand(input, execution.actorSubjectId);
+  await validateDurablePayloadHashes(command);
   const d1StatementCount = preflightD1BatchSize(command, execution.d1BatchStatementLimit);
   const previous = await first(database, `SELECT id,request_fingerprint,state,target_id,result_hash
     FROM finance_idempotency_receipts_v2
