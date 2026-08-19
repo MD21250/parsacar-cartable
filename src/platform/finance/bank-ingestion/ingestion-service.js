@@ -476,6 +476,10 @@ export async function ingestBankStatement({
         || replacementSuccessors(matchingFact, workingFacts).length > 0;
       const duplicateProof = Object.freeze({
         ...sourceRowTrace(rowResult),
+        matchedBankFactId: matchingFact.id,
+        effectiveBankFactId: identityResolution.state === "effective"
+          ? identityResolution.fact.id
+          : null,
         existingBankFactId: matchingFact.id,
         matchingBankFactIds: Object.freeze(fingerprintMatches.map((fact) => fact.id)),
         reason: historical

@@ -302,6 +302,18 @@ test("exact-file reimport is idempotent and retains raw evidence metadata", asyn
   assert.equal(replay.duplicates.length, 2);
   assert.deepEqual(replay.duplicates.map((item) => item.sourceRowOrdinal), [0, 1]);
   assert.deepEqual(new Set(replay.duplicates.map((item) => item.reason)), new Set(["exact_file_reimport"]));
+  assert.deepEqual(
+    replay.duplicates.map((item) => item.matchedBankFactId),
+    first.commands.bankFacts.map((fact) => fact.id),
+  );
+  assert.deepEqual(
+    replay.duplicates.map((item) => item.effectiveBankFactId),
+    first.commands.bankFacts.map((fact) => fact.id),
+  );
+  assert.deepEqual(
+    replay.duplicates.map((item) => item.existingBankFactId),
+    replay.duplicates.map((item) => item.matchedBankFactId),
+  );
 });
 
 test("mixed source rows retain one ordered lossless result across effect and review dispositions", async () => {
@@ -470,6 +482,8 @@ test("overlapping statements dedupe shared identities but retain similar distinc
   assert.equal(overlap.state, "ready");
   assert.deepEqual(overlap.duplicates.map((item) => item.sourceRowKey), ["A-002"]);
   assert.equal(overlap.duplicates[0].reason, "overlapping_statement_row");
+  assert.equal(overlap.duplicates[0].matchedBankFactId, originalSimilar.id);
+  assert.equal(overlap.duplicates[0].effectiveBankFactId, originalSimilar.id);
   assert.ok(distinctSimilar);
   assert.notEqual(originalSimilar.sourceIdentityKey, distinctSimilar.sourceIdentityKey);
   assert.notEqual(originalSimilar.sourceFingerprint, distinctSimilar.sourceFingerprint);
@@ -614,11 +628,21 @@ test("replaying the original after two corrections is a historical duplicate", a
   const replay = await ingestRaw("lineage-original.csv", lineage.originalRaw, {
     existingFacts: lineage.facts,
   });
+  const original = lineage.original.commands.bankFacts[0];
+  const effective = lineage.correctionTwo.commands.bankFacts[0];
+  const proof = replay.duplicates[0];
 
   assert.equal(replay.commands.bankFacts.length, 0);
   assert.equal(replay.duplicates.length, 1);
-  assert.equal(replay.duplicates[0].existingBankFactId, lineage.original.commands.bankFacts[0].id);
-  assert.equal(replay.duplicates[0].reason, "historical_lineage_replay");
+  assert.equal(proof.matchedBankFactId, original.id);
+  assert.equal(proof.effectiveBankFactId, effective.id);
+  assert.equal(proof.existingBankFactId, proof.matchedBankFactId);
+  assert.notEqual(proof.matchedBankFactId, proof.effectiveBankFactId);
+  assert.equal(proof.sourceRowOrdinal, 0);
+  assert.equal(proof.sourceRowKey, original.sourceRowKey);
+  assert.equal(proof.sourceRowHash, original.sourceRowHash);
+  assert.equal(proof.sourceFingerprint, original.sourceFingerprint);
+  assert.equal(proof.reason, "historical_lineage_replay");
 });
 
 test("replaying correction one after correction two is a historical duplicate", async () => {
@@ -629,8 +653,27 @@ test("replaying correction one after correction two is a historical duplicate", 
 
   assert.equal(replay.commands.bankFacts.length, 0);
   assert.equal(replay.duplicates.length, 1);
+  assert.equal(replay.duplicates[0].matchedBankFactId, lineage.correctionOne.commands.bankFacts[0].id);
+  assert.equal(replay.duplicates[0].effectiveBankFactId, lineage.correctionTwo.commands.bankFacts[0].id);
   assert.equal(replay.duplicates[0].existingBankFactId, lineage.correctionOne.commands.bankFacts[0].id);
   assert.equal(replay.duplicates[0].reason, "historical_lineage_replay");
+});
+
+test("replaying the effective correction reports the same matched and effective fact", async () => {
+  const lineage = await twoCorrectionLineage();
+  const effectiveCorrection = lineage.correctionOne.commands.bankFacts[0];
+  const replay = await ingestRaw("lineage-correction-1.csv", lineage.correctionOneRaw, {
+    existingFacts: [
+      ...lineage.original.commands.bankFacts,
+      ...lineage.correctionOne.commands.bankFacts,
+    ],
+  });
+
+  assert.equal(replay.commands.bankFacts.length, 0);
+  assert.equal(replay.duplicates.length, 1);
+  assert.equal(replay.duplicates[0].matchedBankFactId, effectiveCorrection.id);
+  assert.equal(replay.duplicates[0].effectiveBankFactId, effectiveCorrection.id);
+  assert.equal(replay.duplicates[0].reason, "overlapping_statement_row");
 });
 
 test("posting to two corrections can reverse the effective leaf against actual 0034", async () => {
@@ -697,6 +740,36 @@ test("replaying a reversal after two corrections does not duplicate it", async (
   assert.equal(replay.commands.bankFacts.length, 0);
   assert.equal(replay.duplicates.length, 1);
   assert.equal(replay.duplicates[0].existingBankFactId, reversal.commands.bankFacts[0].id);
+});
+
+test("replaying a historical posting after reversal does not manufacture an effective fact", async () => {
+  const lineage = await twoCorrectionLineage();
+  const effectiveLeaf = lineage.correctionTwo.commands.bankFacts[0];
+  const reversalRaw = syntheticStatement({
+    periodStart: "2026-07-13",
+    rows: [{
+      sourceRowId: "LINEAGE-REV-HISTORICAL-REPLAY",
+      postingAt: "2026-07-13T11:00:00+03:30",
+      direction: "outflow",
+      amountRial: 1_200,
+      bankReference: "LINEAGE-REVERSAL-HISTORICAL-REPLAY",
+      lineageAction: "reversal",
+      relatedSourceRowId: "LINEAGE-001",
+    }],
+  });
+  const reversal = await ingestRaw("lineage-reversal-historical-replay.csv", reversalRaw, {
+    existingFacts: lineage.facts,
+  });
+  const replay = await ingestRaw("lineage-original.csv", lineage.originalRaw, {
+    existingFacts: [...lineage.facts, ...reversal.commands.bankFacts],
+  });
+
+  assert.equal(reversal.commands.bankFacts[0].reversalOfBankFactId, effectiveLeaf.id);
+  assert.equal(replay.commands.bankFacts.length, 0);
+  assert.equal(replay.duplicates.length, 1);
+  assert.equal(replay.duplicates[0].matchedBankFactId, lineage.original.commands.bankFacts[0].id);
+  assert.equal(replay.duplicates[0].effectiveBankFactId, null);
+  assert.equal(replay.duplicates[0].reason, "historical_lineage_replay");
 });
 
 test("legitimate multi-generation history does not emit SOURCE_IDENTITY_AMBIGUOUS", async () => {
