@@ -1,0 +1,8 @@
+# format=parsacar-redacted-bank-statement-v1
+# account_reference_type=synthetic_account
+# account_reference=SYNTH-A-0001
+# period_start=2026-07-02
+# period_end=2026-07-04
+source_row_id,posting_at,direction,amount_rial,bank_reference,description,counterparty_account_type,counterparty_account_reference,transfer_link_reference,lineage_action,related_source_row_id
+A-002,2026-07-02T11:30:00+03:30,outflow,900000,REF-SIMILAR,ردیف مشابه مصنوعی,,,,posting,
+A-003,2026-07-02T11:30:00+03:30,outflow,900000,REF-SIMILAR,ردیف مشابه مصنوعی,,,,posting,
