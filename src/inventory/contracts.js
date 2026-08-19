@@ -81,6 +81,19 @@ export function positiveQuantity(value, field = "quantity") {
   return value;
 }
 
+export function inventoryMovementIdentity(input) {
+  const movementId = requiredString(
+    typeof input === "string" ? input : input?.movementId,
+    "INVENTORY_MOVEMENT_ID_REQUIRED",
+    "movementId",
+  );
+  return Object.freeze({
+    identityScheme: "inventory_physical_movement.v1",
+    movementId,
+    movementKey: `inventory-movement:${movementId}`,
+  });
+}
+
 export function inventoryItemRef(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new ContractViolation("INVENTORY_ITEM_REF_REQUIRED", "inventory item reference is required");
@@ -405,9 +418,20 @@ export function inventoryMovementCommandContract(input) {
       409,
     );
   }
+  if (!Number.isSafeInteger(input.expectedLedgerRevision) || input.expectedLedgerRevision < 0) {
+    throw new ContractViolation(
+      "INVENTORY_EXPECTED_REVISION_REQUIRED",
+      "inventory movement commands require a non-negative expectedLedgerRevision",
+      400,
+      { expectedLedgerRevision: input.expectedLedgerRevision },
+    );
+  }
+  const physicalMovementIdentity = inventoryMovementIdentity(input);
   return Object.freeze({
     contractVersion: INVENTORY_CONTRACT_VERSION,
-    movementId: requiredString(input.movementId, "INVENTORY_MOVEMENT_ID_REQUIRED", "movementId"),
+    movementId: physicalMovementIdentity.movementId,
+    physicalMovementIdentity,
+    expectedLedgerRevision: input.expectedLedgerRevision,
     kind,
     actors: canonicalActorAssignments(input.actors),
     eventTime: canonicalEventTime(input.eventTime),

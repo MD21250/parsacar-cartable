@@ -20,6 +20,23 @@ const actors = Object.freeze([
     party: Object.freeze({ partyId: "party-inventory-recorder" }),
     authSubjectId: "subject-inventory-recorder",
   }),
+  Object.freeze({
+    role: "performer",
+    party: Object.freeze({ partyId: "party-inventory-performer" }),
+    authSubjectId: "subject-inventory-performer",
+  }),
+  Object.freeze({
+    role: "counterparty",
+    party: supplier,
+  }),
+  Object.freeze({
+    role: "payer",
+    party: Object.freeze({ partyId: "party-payer" }),
+  }),
+  Object.freeze({
+    role: "custodian",
+    party: Object.freeze({ partyId: "party-custodian" }),
+  }),
 ]);
 
 function eventTime(index = 0) {
@@ -136,14 +153,21 @@ function install({
   };
 }
 
+function execute(ledger, movement) {
+  return applyInventoryMovement(ledger, {
+    expectedLedgerRevision: ledger.revision,
+    ...movement,
+  });
+}
+
 function apply(ledger, movement) {
-  return applyInventoryMovement(ledger, movement).ledger;
+  return execute(ledger, movement).ledger;
 }
 
 test("receipt 5 then install 2 leaves stock 3 without a second purchase expense", () => {
   let ledger = createInventoryLedger();
   ledger = apply(ledger, receipt({ movementId: "movement-receipt-5", lotId: "lot-five", quantity: 5 }));
-  const installed = applyInventoryMovement(ledger, install({
+  const installed = execute(ledger, install({
     movementId: "movement-install-2",
     lotId: "lot-five",
     quantity: 2,
@@ -161,6 +185,58 @@ test("receipt 5 then install 2 leaves stock 3 without a second purchase expense"
   assert.equal(installed.result.financeIntents[0].createsPurchaseExpense, false);
   assert.equal(ledger.financeIntents.every((intent) => intent.createsPurchaseExpense === false), true);
   assert.equal(ledger.financeIntents.filter((intent) => intent.intentKind === "inventory_lot_cost_linkage").length, 1);
+});
+
+test("one obligation lot supports two separate installs to the same cycle without collapsing history", () => {
+  let ledger = createInventoryLedger();
+  ledger = apply(ledger, receipt({
+    movementId: "movement-same-cycle-receipt",
+    lotId: "lot-same-cycle",
+    quantity: 5,
+  }));
+  const firstInstall = execute(ledger, install({
+    movementId: "movement-same-cycle-install-1",
+    lotId: "lot-same-cycle",
+    quantity: 1,
+    ownershipCycleId: "ownership-cycle:x",
+    parentMovementId: "movement-same-cycle-receipt",
+  }));
+  ledger = firstInstall.ledger;
+  const secondInstall = execute(ledger, install({
+    movementId: "movement-same-cycle-install-2",
+    lotId: "lot-same-cycle",
+    quantity: 1,
+    ownershipCycleId: "ownership-cycle:x",
+    parentMovementId: "movement-same-cycle-receipt",
+    index: 2,
+  }));
+  ledger = secondInstall.ledger;
+
+  assert.equal(stockQuantityForLot(ledger, "lot-same-cycle"), 3);
+  assert.equal(installedQuantityForCycle(ledger, "lot-same-cycle", {
+    vehicleAssetId: "vehicle-asset:shared-vin",
+    ownershipCycleId: "ownership-cycle:x",
+  }), 2);
+  assert.deepEqual(
+    ledger.movements.map((movement) => movement.movementId),
+    ["movement-same-cycle-receipt", "movement-same-cycle-install-1", "movement-same-cycle-install-2"],
+  );
+  assert.notEqual(
+    firstInstall.result.physicalMovementIdentity.movementKey,
+    secondInstall.result.physicalMovementIdentity.movementKey,
+  );
+  assert.notEqual(
+    firstInstall.result.financeIntents[0].movementAttributionIntent.attributionKey,
+    secondInstall.result.financeIntents[0].movementAttributionIntent.attributionKey,
+  );
+  assert.equal(
+    ledger.financeIntents.filter((intent) => intent.economicIntentKind === "purchase_obligation_link").length,
+    1,
+  );
+  assert.equal(new Set(ledger.financeIntents.map(
+    (intent) => intent.purchaseEconomicObligationIntentId,
+  )).size, 1);
+  assert.equal(ledger.financeIntents.every((intent) => intent.createsPurchaseExpense === false), true);
 });
 
 test("one bulk receipt can be consumed by multiple explicit ownership cycles", () => {
@@ -254,7 +330,7 @@ test("return from vehicle appends history and reverses the original cycle attrib
     parentMovementId: "movement-return-receipt",
   }));
   const originalInstall = ledger.movements[1];
-  const returned = applyInventoryMovement(ledger, {
+  const returned = execute(ledger, {
     movementId: "movement-return-one",
     kind: "return_from_vehicle",
     inventoryLotId: "lot-return",
@@ -284,11 +360,55 @@ test("return from vehicle appends history and reverses the original cycle attrib
   assert.strictEqual(ledger.movements[1], originalInstall);
   assert.equal(returned.result.financeIntents[0].reversesFinanceIntentId,
     "movement-return-install:finance:cycle-cost-attribution");
+  assert.equal(returned.result.movement.lineage.parentMovementId, "movement-return-install");
+  assert.equal(returned.result.financeIntents[0].reversesInventoryMovementId, "movement-return-install");
+});
+
+test("return quantity is bounded by its explicit original install, not cycle aggregate", () => {
+  let ledger = createInventoryLedger();
+  ledger = apply(ledger, receipt({ movementId: "movement-bounded-return-receipt", lotId: "lot-bounded-return", quantity: 2 }));
+  for (const suffix of ["a", "b"]) {
+    ledger = apply(ledger, install({
+      movementId: `movement-bounded-return-install-${suffix}`,
+      lotId: "lot-bounded-return",
+      quantity: 1,
+      ownershipCycleId: "ownership-cycle:bounded-return",
+      parentMovementId: "movement-bounded-return-receipt",
+      index: suffix === "a" ? 1 : 2,
+    }));
+  }
+  assert.throws(
+    () => execute(ledger, {
+      movementId: "movement-bounded-return-too-large",
+      kind: "return_from_vehicle",
+      inventoryLotId: "lot-bounded-return",
+      quantity: 2,
+      toNode: warehouse,
+      vehicleRef: {
+        vehicleAssetId: "vehicle-asset:shared-vin",
+        ownershipCycleId: "ownership-cycle:bounded-return",
+      },
+      lineage: {
+        parentMovementId: "movement-bounded-return-install-a",
+        relationKind: "return",
+        reason: "Synthetic return must target exactly one install",
+      },
+      actors,
+      eventTime: eventTime(3),
+      command: command("return_from_vehicle", "movement-bounded-return-too-large"),
+    }),
+    (error) => error.code === "RETURN_EXCEEDS_ORIGINAL_MOVEMENT"
+      && error.details.originalMovementId === "movement-bounded-return-install-a",
+  );
+  assert.equal(ledger.movements.length, 3);
 });
 
 test("movement commands replay idempotently and reject key reuse with changed payload", () => {
   const ledger = createInventoryLedger();
-  const input = receipt({ movementId: "movement-idempotent", lotId: "lot-idempotent", quantity: 2 });
+  const input = {
+    expectedLedgerRevision: 0,
+    ...receipt({ movementId: "movement-idempotent", lotId: "lot-idempotent", quantity: 2 }),
+  };
   const first = applyInventoryMovement(ledger, input);
   const replay = applyInventoryMovement(first.ledger, input);
 
@@ -297,8 +417,57 @@ test("movement commands replay idempotently and reject key reuse with changed pa
   assert.strictEqual(replay.ledger, first.ledger);
   assert.strictEqual(replay.result, first.result);
   assert.equal(replay.ledger.movements.length, 1);
+  assert.equal(first.result.requestFingerprint, replay.result.requestFingerprint);
+  assert.equal(first.result.movement.requestFingerprint, first.result.requestFingerprint);
+  assert.deepEqual(first.result.physicalMovementIdentity, {
+    identityScheme: "inventory_physical_movement.v1",
+    movementId: "movement-idempotent",
+    movementKey: "inventory-movement:movement-idempotent",
+  });
   assert.throws(
     () => applyInventoryMovement(first.ledger, { ...input, quantity: 3 }),
+    (error) => error.code === "IDEMPOTENCY_KEY_REUSED",
+  );
+});
+
+test("concurrent issue uses expected revision while an exact retry still replays", () => {
+  let ledger = createInventoryLedger();
+  ledger = apply(ledger, receipt({ movementId: "movement-concurrent-receipt", lotId: "lot-concurrent", quantity: 3 }));
+  const issueAtRevisionOne = {
+    expectedLedgerRevision: 1,
+    ...install({
+      movementId: "movement-concurrent-issue-a",
+      lotId: "lot-concurrent",
+      quantity: 1,
+      ownershipCycleId: "ownership-cycle:concurrent",
+      parentMovementId: "movement-concurrent-receipt",
+    }),
+  };
+  const first = applyInventoryMovement(ledger, issueAtRevisionOne);
+  const replay = applyInventoryMovement(first.ledger, issueAtRevisionOne);
+
+  assert.equal(first.ledger.revision, 2);
+  assert.equal(replay.replayed, true);
+  assert.strictEqual(replay.result, first.result);
+  assert.equal(replay.ledger.movements.length, 2);
+  assert.throws(
+    () => applyInventoryMovement(first.ledger, {
+      expectedLedgerRevision: 1,
+      ...install({
+        movementId: "movement-concurrent-issue-b",
+        lotId: "lot-concurrent",
+        quantity: 1,
+        ownershipCycleId: "ownership-cycle:concurrent",
+        parentMovementId: "movement-concurrent-receipt",
+        index: 2,
+      }),
+    }),
+    (error) => error.code === "STALE_INVENTORY_REVISION"
+      && error.details.expectedRevision === 1
+      && error.details.currentRevision === 2,
+  );
+  assert.throws(
+    () => applyInventoryMovement(first.ledger, { ...issueAtRevisionOne, quantity: 2 }),
     (error) => error.code === "IDEMPOTENCY_KEY_REUSED",
   );
 });
@@ -307,7 +476,7 @@ test("insufficient stock is rejected without appending a movement", () => {
   let ledger = createInventoryLedger();
   ledger = apply(ledger, receipt({ movementId: "movement-small-receipt", lotId: "lot-small", quantity: 1 }));
   assert.throws(
-    () => applyInventoryMovement(ledger, install({
+    () => execute(ledger, install({
       movementId: "movement-too-large-install",
       lotId: "lot-small",
       quantity: 2,
@@ -321,7 +490,7 @@ test("insufficient stock is rejected without appending a movement", () => {
 });
 
 test("unknown cost remains unpriced with no fake zero", () => {
-  const result = applyInventoryMovement(createInventoryLedger(), receipt({
+  const result = execute(createInventoryLedger(), receipt({
     movementId: "movement-unpriced-receipt",
     lotId: "lot-unpriced",
     quantity: 3,
@@ -334,8 +503,14 @@ test("unknown cost remains unpriced with no fake zero", () => {
   assert.equal(Object.hasOwn(lot.costBasis, "amountRial"), false);
   assert.equal(Object.hasOwn(intent, "lotTotalAmountRial"), false);
   assert.match(intent.amountPersistenceRequirement, /amount_rial=NULL/);
+  assert.equal(result.result.movement.costState, "unpriced");
+  assert.deepEqual(result.result.movement.unpricedFollowUp, lot.costBasis.followUp);
+  assert.equal(result.result.closeImpactEvidence.evidenceOnly, true);
+  assert.equal(result.result.closeImpactEvidence.unresolvedCost, true);
+  assert.equal(result.result.closeImpactEvidence.policyOwner, "issue-99");
+  assert.equal(Object.hasOwn(result.result.closeImpactEvidence, "blocksClose"), false);
   assert.throws(
-    () => applyInventoryMovement(createInventoryLedger(), receipt({
+    () => execute(createInventoryLedger(), receipt({
       movementId: "movement-fake-zero",
       lotId: "lot-fake-zero",
       quantity: 1,
@@ -360,7 +535,7 @@ test("correction reverses physical effect without deleting or editing history", 
     parentMovementId: "movement-correction-receipt",
   }));
   const original = ledger.movements[1];
-  const corrected = applyInventoryMovement(ledger, {
+  const corrected = execute(ledger, {
     movementId: "movement-correction-marker",
     kind: "correction",
     correctsMovementId: "movement-correction-install",
@@ -382,6 +557,8 @@ test("correction reverses physical effect without deleting or editing history", 
     ["movement-correction-install:finance:cycle-cost-attribution"]);
   assert.equal(corrected.result.financeIntents[0].correctionPersistencePolicy,
     "append_reversal_or_supersession_never_delete");
+  assert.equal(corrected.result.movement.lineage.parentMovementId, original.movementId);
+  assert.notEqual(corrected.result.movement.requestFingerprint, original.requestFingerprint);
 });
 
 test("transfer, supplier return, scrap and salvage preserve lot lineage", () => {
@@ -487,7 +664,7 @@ test("warranty and rework lineage stays on the Provider service order ownership 
   assert.equal(replacement.lineage.parentMovementId, "movement-rework-install");
   assert.equal(replacement.providerServiceOrderRef.ownershipCycleId, "ownership-cycle:warranty");
   assert.throws(
-    () => applyInventoryMovement(ledger, install({
+    () => execute(ledger, install({
       movementId: "movement-warranty-cycle-mismatch",
       lotId: "lot-warranty-replacement",
       quantity: 1,
@@ -526,4 +703,30 @@ test("transfer between two locations remains cost-neutral and append-only", () =
   assert.equal(stockQuantityAtNode(ledger, "lot-location", secondaryWarehouse), 3);
   assert.equal(stockQuantityForLot(ledger, "lot-location"), 4);
   assert.equal(ledger.financeIntents.length, beforeFinanceIntentCount);
+  const transfer = ledger.movements.at(-1);
+  assert.equal(transfer.transferDomain, "inventory_physical_custody");
+  assert.equal(ledger.operationalAuditIntents.at(-1).auditBoundary, "inventory_operations");
+  assert.equal(ledger.operationalAuditIntents.at(-1).financeAudit, false);
+  assert.equal(ledger.financeIntents.some((intent) =>
+    intent.intentKind === "bank_internal_transfer" || intent.transferDomain === "bank"), false);
+});
+
+test("recorder, performer, custodian, supplier counterparty and payer stay separate role facts", () => {
+  const result = execute(createInventoryLedger(), receipt({
+    movementId: "movement-actor-boundaries",
+    lotId: "lot-actor-boundaries",
+    quantity: 1,
+    toNode: custodian,
+  }));
+  const assignments = result.result.operationalAuditIntent.actorRoleAssignments;
+  const partyFor = (role) => assignments.find((actor) => actor.role === role)?.partyId;
+
+  assert.equal(partyFor("recorder"), "party-inventory-recorder");
+  assert.equal(partyFor("performer"), "party-inventory-performer");
+  assert.equal(partyFor("custodian"), "party-custodian");
+  assert.equal(partyFor("counterparty"), "party-supplier");
+  assert.equal(partyFor("payer"), "party-payer");
+  assert.notEqual(partyFor("counterparty"), partyFor("payer"));
+  assert.equal(result.result.financeIntents[0].auditBoundary, "finance_core");
+  assert.notStrictEqual(result.result.operationalAuditIntent, result.result.financeIntents[0]);
 });

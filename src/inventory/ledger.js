@@ -41,6 +41,70 @@ function deepFreeze(value) {
   return Object.freeze(value);
 }
 
+function actorsForRole(movement, role) {
+  return movement.actors.filter((actor) => actor.role === role);
+}
+
+function requireSingleActorRole(movement, role) {
+  const matches = actorsForRole(movement, role);
+  if (matches.length !== 1) {
+    throw new ContractViolation(
+      "INVENTORY_ACTOR_ROLE_CARDINALITY",
+      `inventory movement requires exactly one ${role} actor assignment`,
+      400,
+      { movementId: movement.movementId, role, count: matches.length },
+    );
+  }
+  return matches[0];
+}
+
+function validateOperationalActors(movement) {
+  requireSingleActorRole(movement, "recorder");
+  requireSingleActorRole(movement, "performer");
+  for (const role of ["payer", "counterparty"]) {
+    if (actorsForRole(movement, role).length > 1) {
+      throw new ContractViolation(
+        "INVENTORY_ACTOR_ROLE_CARDINALITY",
+        `inventory movement accepts at most one ${role} actor assignment`,
+        400,
+        { movementId: movement.movementId, role },
+      );
+    }
+  }
+
+  const supplier = movement.kind === "receipt"
+    ? movement.provenance?.supplier
+    : movement.kind === "supplier_return" ? movement.toNode.party : undefined;
+  if (supplier) {
+    const counterparty = requireSingleActorRole(movement, "counterparty");
+    if (counterparty.party.partyId !== supplier.partyId) {
+      throw new ContractViolation(
+        "INVENTORY_COUNTERPARTY_SUPPLIER_MISMATCH",
+        "supplier and counterparty references must match without being inferred from payer",
+        409,
+        { supplierPartyId: supplier.partyId, counterpartyPartyId: counterparty.party.partyId },
+      );
+    }
+  }
+
+  const requiredCustodians = [movement.fromNode, movement.toNode]
+    .filter((node) => node?.kind === "custodian")
+    .map((node) => node.party.partyId);
+  const assignedCustodians = new Set(
+    actorsForRole(movement, "custodian").map((actor) => actor.party.partyId),
+  );
+  for (const partyId of requiredCustodians) {
+    if (!assignedCustodians.has(partyId)) {
+      throw new ContractViolation(
+        "INVENTORY_CUSTODIAN_ACTOR_REQUIRED",
+        "each custodian node requires its own explicit custodian actor assignment",
+        400,
+        { partyId },
+      );
+    }
+  }
+}
+
 function stableSerialize(value) {
   if (value == null || typeof value === "boolean" || typeof value === "string") {
     return JSON.stringify(value);
@@ -65,9 +129,12 @@ function stableSerialize(value) {
 function emptyLedger() {
   return Object.freeze({
     contractVersion: INVENTORY_CONTRACT_VERSION,
+    revision: 0,
     lots: Object.freeze([]),
     movements: Object.freeze([]),
     financeIntents: Object.freeze([]),
+    operationalAuditIntents: Object.freeze([]),
+    closeImpactEvidence: Object.freeze([]),
     idempotencyReceipts: Object.freeze([]),
   });
 }
@@ -78,11 +145,22 @@ export function createInventoryLedger() {
 
 function assertLedger(ledger) {
   if (!ledger || ledger.contractVersion !== INVENTORY_CONTRACT_VERSION
+    || !Number.isSafeInteger(ledger.revision)
+    || ledger.revision < 0
     || !Array.isArray(ledger.lots)
     || !Array.isArray(ledger.movements)
     || !Array.isArray(ledger.financeIntents)
+    || !Array.isArray(ledger.operationalAuditIntents)
+    || !Array.isArray(ledger.closeImpactEvidence)
     || !Array.isArray(ledger.idempotencyReceipts)) {
     throw new ContractViolation("INVENTORY_LEDGER_INVALID", "a valid Inventory V2 ledger is required", 500);
+  }
+  if (ledger.revision !== ledger.movements.length) {
+    throw new ContractViolation(
+      "INVENTORY_LEDGER_REVISION_INVALID",
+      "ledger revision must equal the append-only movement count",
+      500,
+    );
   }
 }
 
@@ -247,6 +325,10 @@ function normalizeCommand(input) {
   return normalizeCorrection(input, base);
 }
 
+export function inventoryRequestFingerprint(input) {
+  return `inventory-request.v1:${stableSerialize(normalizeCommand(input))}`;
+}
+
 function lotById(ledger, inventoryLotId) {
   return ledger.lots.find((lot) => lot.inventoryLotId === inventoryLotId);
 }
@@ -342,6 +424,25 @@ function validateLineage(ledger, movement) {
         409,
       );
     }
+    const alreadyReturned = ledger.movements
+      .filter((candidate) => candidate.kind === "return_from_vehicle"
+        && candidate.lineage.parentMovementId === parent.movementId
+        && !ledger.movements.some((correction) => correction.kind === "correction"
+          && correction.correctsMovementId === candidate.movementId))
+      .reduce((quantity, candidate) => quantity + candidate.quantity, 0);
+    if (alreadyReturned + movement.quantity > parent.quantity) {
+      throw new ContractViolation(
+        "RETURN_EXCEEDS_ORIGINAL_MOVEMENT",
+        "return quantity must be bounded by the explicitly referenced install movement",
+        409,
+        {
+          originalMovementId: parent.movementId,
+          installedQuantity: parent.quantity,
+          alreadyReturned,
+          requested: movement.quantity,
+        },
+      );
+    }
   }
   if (["warranty", "rework"].includes(movement.lineage.relationKind)) {
     if (!movement.providerServiceOrderRef) {
@@ -372,7 +473,7 @@ function externalReceiptNode(provenance) {
   });
 }
 
-function movementFromCommand(ledger, normalized) {
+function movementFromCommand(ledger, normalized, requestFingerprint) {
   if (normalized.kind === "correction") {
     const target = movementById(ledger, normalized.correctsMovementId);
     if (!target) {
@@ -396,7 +497,11 @@ function movementFromCommand(ledger, normalized) {
     return deepFreeze({
       contractVersion: INVENTORY_CONTRACT_VERSION,
       sequence: ledger.movements.length + 1,
+      ledgerRevision: ledger.revision + 1,
+      expectedLedgerRevision: normalized.expectedLedgerRevision,
       movementId: normalized.movementId,
+      physicalMovementIdentity: normalized.physicalMovementIdentity,
+      requestFingerprint,
       kind: "correction",
       inventoryLotId: target.inventoryLotId,
       itemRef: target.itemRef,
@@ -412,6 +517,10 @@ function movementFromCommand(ledger, normalized) {
       ...(target.vehicleRef ? { vehicleRef: target.vehicleRef } : {}),
       ...(target.providerServiceOrderRef ? { providerServiceOrderRef: target.providerServiceOrderRef } : {}),
       costSnapshot: target.costSnapshot,
+      costState: target.costSnapshot.amountState,
+      ...(target.costSnapshot.amountState === "unpriced"
+        ? { unpricedFollowUp: target.costSnapshot.followUp }
+        : {}),
       actors: normalized.actors,
       eventTime: normalized.eventTime,
       command: normalized.command,
@@ -427,7 +536,11 @@ function movementFromCommand(ledger, normalized) {
   return deepFreeze({
     contractVersion: INVENTORY_CONTRACT_VERSION,
     sequence: ledger.movements.length + 1,
+    ledgerRevision: ledger.revision + 1,
+    expectedLedgerRevision: normalized.expectedLedgerRevision,
     movementId: normalized.movementId,
+    physicalMovementIdentity: normalized.physicalMovementIdentity,
+    requestFingerprint,
     kind: normalized.kind,
     inventoryLotId: normalized.inventoryLotId,
     itemRef: inventoryItemRef(item),
@@ -439,6 +552,9 @@ function movementFromCommand(ledger, normalized) {
     ...(normalized.vehicleRef ? { vehicleRef: normalized.vehicleRef } : {}),
     ...(normalized.providerServiceOrderRef ? { providerServiceOrderRef: normalized.providerServiceOrderRef } : {}),
     costSnapshot: costBasis,
+    costState: costBasis.amountState,
+    ...(costBasis.amountState === "unpriced" ? { unpricedFollowUp: costBasis.followUp } : {}),
+    ...(normalized.kind === "transfer" ? { transferDomain: "inventory_physical_custody" } : {}),
     actors: normalized.actors,
     eventTime: normalized.eventTime,
     command: normalized.command,
@@ -451,12 +567,26 @@ function commonFinanceIntent(movement, lot) {
     contractVersion: INVENTORY_CONTRACT_VERSION,
     financePersistenceOwner: FINANCE_PERSISTENCE_OWNER,
     inventoryMovementId: movement.movementId,
+    physicalMovementIdentity: movement.physicalMovementIdentity,
+    requestFingerprint: movement.requestFingerprint,
+    expectedLedgerRevision: movement.expectedLedgerRevision,
+    appliedLedgerRevision: movement.ledgerRevision,
+    movementAttributionIntent: Object.freeze({
+      identityScheme: "inventory_finance_attribution.v1",
+      attributionKey: `inventory-finance-attribution:${movement.movementId}`,
+      inventoryMovementId: movement.movementId,
+    }),
     inventoryLotId: lot.inventoryLotId,
     receiptId: lot.provenance.receiptId,
     costState: cost.amountState,
     currency: cost.currency,
     createsPurchaseExpense: false,
     purchaseExpensePolicy: "link_only_never_recreate_on_inventory_movement",
+    receiptEconomicSourceIntentId: `${lot.receiptMovementId}:finance:lot-cost-linkage`,
+    ...(lot.purchaseEconomicObligationIntentId
+      ? { purchaseEconomicObligationIntentId: lot.purchaseEconomicObligationIntentId }
+      : {}),
+    auditBoundary: "finance_core",
     ...(cost.amountRial != null ? { lotTotalAmountRial: cost.amountRial } : {}),
     ...(cost.financeSourceRef ? { financeSourceRef: cost.financeSourceRef } : {}),
     ...(cost.followUp ? { followUp: cost.followUp } : {}),
@@ -470,6 +600,9 @@ function financeIntentsForMovement(ledger, movement, lot) {
       ...common,
       financeIntentId: `${movement.movementId}:finance:lot-cost-linkage`,
       intentKind: "inventory_lot_cost_linkage",
+      economicIntentKind: movement.provenance.sourceKind === "purchase"
+        ? "purchase_obligation_link"
+        : "receipt_cost_source_link",
       receivedQuantity: movement.quantity,
       sourceKind: movement.provenance.sourceKind,
       ...(movement.provenance.purchaseId ? { purchaseId: movement.provenance.purchaseId } : {}),
@@ -483,6 +616,7 @@ function financeIntentsForMovement(ledger, movement, lot) {
       ...common,
       financeIntentId: `${movement.movementId}:finance:cycle-cost-attribution`,
       intentKind: "ownership_cycle_inventory_cost_attribution",
+      economicIntentKind: "movement_cost_attribution_only",
       vehicleAssetId: movement.vehicleRef.vehicleAssetId,
       ownershipCycleId: movement.vehicleRef.ownershipCycleId,
       quantity: movement.quantity,
@@ -492,6 +626,8 @@ function financeIntentsForMovement(ledger, movement, lot) {
         ? "unpriced"
         : common.financeSourceRef?.recordKind === "obligation" ? "linked" : "needs_review",
       amountAllocationOwner: FINANCE_PERSISTENCE_OWNER,
+      movementLevelPersistenceRequirement:
+        "Finance bridge must persist this attribution by inventoryMovementId without collapsing same-cycle movements",
     })]);
   }
   if (movement.kind === "return_from_vehicle") {
@@ -499,6 +635,7 @@ function financeIntentsForMovement(ledger, movement, lot) {
       ...common,
       financeIntentId: `${movement.movementId}:finance:cycle-cost-reversal`,
       intentKind: "ownership_cycle_inventory_cost_reversal",
+      economicIntentKind: "movement_cost_attribution_reversal_only",
       vehicleAssetId: movement.vehicleRef.vehicleAssetId,
       ownershipCycleId: movement.vehicleRef.ownershipCycleId,
       quantity: movement.quantity,
@@ -544,6 +681,48 @@ function financeIntentsForMovement(ledger, movement, lot) {
   return Object.freeze([]);
 }
 
+function operationalAuditIntentForMovement(movement) {
+  const roleAssignments = Object.freeze(movement.actors.map((actor) => Object.freeze({
+    role: actor.role,
+    partyId: actor.party.partyId,
+    ...(actor.authSubjectId ? { authSubjectId: actor.authSubjectId } : {}),
+  })));
+  return deepFreeze({
+    contractVersion: INVENTORY_CONTRACT_VERSION,
+    auditIntentId: `${movement.movementId}:inventory:operational-audit`,
+    intentKind: "inventory_operational_audit",
+    auditBoundary: "inventory_operations",
+    financeAudit: false,
+    inventoryMovementId: movement.movementId,
+    physicalMovementIdentity: movement.physicalMovementIdentity,
+    requestFingerprint: movement.requestFingerprint,
+    movementKind: movement.kind,
+    fromNodeKey: movement.fromNode.nodeKey,
+    toNodeKey: movement.toNode.nodeKey,
+    actorRoleAssignments: roleAssignments,
+    ...(movement.lineage ? { lineage: movement.lineage } : {}),
+  });
+}
+
+function closeImpactEvidenceForMovement(movement, financeIntents) {
+  return deepFreeze({
+    contractVersion: INVENTORY_CONTRACT_VERSION,
+    evidenceId: `${movement.movementId}:inventory:close-impact`,
+    evidenceKind: "inventory_close_impact",
+    evidenceOnly: true,
+    policyOwner: FINANCE_PERSISTENCE_OWNER,
+    inventoryMovementId: movement.movementId,
+    physicalMovementIdentity: movement.physicalMovementIdentity,
+    inventoryLotId: movement.inventoryLotId,
+    movementKind: movement.kind,
+    costState: movement.costState,
+    unresolvedCost: movement.costState === "unpriced",
+    financeIntentIds: Object.freeze(financeIntents.map((intent) => intent.financeIntentId)),
+    ...(movement.unpricedFollowUp ? { followUp: movement.unpricedFollowUp } : {}),
+    ...(movement.vehicleRef ? { vehicleRef: movement.vehicleRef } : {}),
+  });
+}
+
 function createLot(normalized) {
   return deepFreeze({
     contractVersion: INVENTORY_CONTRACT_VERSION,
@@ -553,6 +732,10 @@ function createLot(normalized) {
     provenance: normalized.provenance,
     costBasis: normalized.costBasis,
     receiptMovementId: normalized.movementId,
+    receiptPhysicalMovementIdentity: normalized.physicalMovementIdentity,
+    ...(normalized.provenance.sourceKind === "purchase"
+      ? { purchaseEconomicObligationIntentId: `${normalized.movementId}:finance:lot-cost-linkage` }
+      : {}),
     receivedToNode: normalized.toNode,
   });
 }
@@ -588,13 +771,24 @@ export function movementsForLot(ledger, inventoryLotId) {
 export function applyInventoryMovement(ledger, input) {
   assertLedger(ledger);
   const normalized = normalizeCommand(input);
-  const requestFingerprint = stableSerialize(normalized);
+  const requestFingerprint = `inventory-request.v1:${stableSerialize(normalized)}`;
   const previous = ledger.idempotencyReceipts.find(
     (receipt) => receipt.idempotencyKey === normalized.command.idempotencyKey,
   );
   const resolution = resolveIdempotentReplay(previous, requestFingerprint);
   if (resolution.state === "replay") {
     return Object.freeze({ ledger, result: resolution.result, replayed: true });
+  }
+  if (normalized.expectedLedgerRevision !== ledger.revision) {
+    throw new ContractViolation(
+      "STALE_INVENTORY_REVISION",
+      "inventory ledger revision changed before the movement could be appended",
+      409,
+      {
+        expectedRevision: normalized.expectedLedgerRevision,
+        currentRevision: ledger.revision,
+      },
+    );
   }
   if (movementById(ledger, normalized.movementId)) {
     throw new ContractViolation("INVENTORY_MOVEMENT_ID_DUPLICATE", "movementId already exists", 409);
@@ -603,26 +797,45 @@ export function applyInventoryMovement(ledger, input) {
     throw new ContractViolation("INVENTORY_LOT_ID_DUPLICATE", "inventoryLotId already exists", 409);
   }
 
-  const movement = movementFromCommand(ledger, normalized);
+  const movement = movementFromCommand(ledger, normalized, requestFingerprint);
+  validateOperationalActors(movement);
   validateLineage(ledger, movement);
   ensureAvailable(ledger, movement);
 
   const newLot = normalized.kind === "receipt" ? createLot(normalized) : undefined;
   const lot = newLot ?? lotById(ledger, movement.inventoryLotId);
   const financeIntents = financeIntentsForMovement(ledger, movement, lot);
+  const operationalAuditIntent = operationalAuditIntentForMovement(movement);
+  const closeImpactEvidence = closeImpactEvidenceForMovement(movement, financeIntents);
   const nextMovements = Object.freeze([...ledger.movements, movement]);
   const nextLots = newLot ? Object.freeze([...ledger.lots, newLot]) : ledger.lots;
   const nextFinanceIntents = Object.freeze([...ledger.financeIntents, ...financeIntents]);
+  const nextOperationalAuditIntents = Object.freeze([
+    ...ledger.operationalAuditIntents,
+    operationalAuditIntent,
+  ]);
+  const nextCloseImpactEvidence = Object.freeze([
+    ...ledger.closeImpactEvidence,
+    closeImpactEvidence,
+  ]);
   const ledgerWithoutReceipt = Object.freeze({
     contractVersion: INVENTORY_CONTRACT_VERSION,
+    revision: ledger.revision + 1,
     lots: nextLots,
     movements: nextMovements,
     financeIntents: nextFinanceIntents,
+    operationalAuditIntents: nextOperationalAuditIntents,
+    closeImpactEvidence: nextCloseImpactEvidence,
     idempotencyReceipts: ledger.idempotencyReceipts,
   });
   const result = deepFreeze({
     movement,
+    physicalMovementIdentity: movement.physicalMovementIdentity,
+    requestFingerprint,
     financeIntents,
+    operationalAuditIntent,
+    closeImpactEvidence,
+    appliedLedgerRevision: ledgerWithoutReceipt.revision,
     stockQuantityForLot: stockQuantityForLot(ledgerWithoutReceipt, movement.inventoryLotId),
   });
   const idempotencyReceipt = deepFreeze({
@@ -631,6 +844,9 @@ export function applyInventoryMovement(ledger, input) {
     requestFingerprint,
     targetKind: "inventory_movement",
     targetId: movement.movementId,
+    physicalMovementIdentity: movement.physicalMovementIdentity,
+    appliedLedgerRevision: ledgerWithoutReceipt.revision,
+    expectedLedgerRevision: normalized.expectedLedgerRevision,
     result,
   });
   const nextLedger = Object.freeze({
