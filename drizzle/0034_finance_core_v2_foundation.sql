@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS `finance_bank_facts_v2` (
   FOREIGN KEY (`reversal_of_bank_fact_id`) REFERENCES `finance_bank_facts_v2`(`id`) ON DELETE RESTRICT,
   FOREIGN KEY (`supersedes_bank_fact_id`) REFERENCES `finance_bank_facts_v2`(`id`) ON DELETE RESTRICT,
   CHECK ((`effect_type`='reversal')=(`reversal_of_bank_fact_id` IS NOT NULL)),
+  CHECK (NOT (`reversal_of_bank_fact_id` IS NOT NULL AND `supersedes_bank_fact_id` IS NOT NULL)),
   CHECK (`reversal_of_bank_fact_id` IS NULL OR `reversal_of_bank_fact_id`<>`id`),
   CHECK (`supersedes_bank_fact_id` IS NULL OR `supersedes_bank_fact_id`<>`id`)
 );
@@ -296,6 +297,7 @@ CREATE TABLE IF NOT EXISTS `finance_open_commitments_v2` (
   ),
   CHECK ((`party_resolution_state`='linked')=(`party_id` IS NOT NULL)),
   CHECK ((`status`='resolved')=(`resolved_obligation_id` IS NOT NULL)),
+  CHECK (NOT (`supersedes_commitment_id` IS NOT NULL AND `reversal_of_commitment_id` IS NOT NULL)),
   CHECK (`supersedes_commitment_id` IS NULL OR `supersedes_commitment_id`<>`id`),
   CHECK (`reversal_of_commitment_id` IS NULL OR `reversal_of_commitment_id`<>`id`)
 );
@@ -417,6 +419,24 @@ WHEN EXISTS (
 )
 BEGIN SELECT RAISE(ABORT,'obligation privacy conflicts with allocations'); END;
 
+CREATE TRIGGER IF NOT EXISTS `finance_obligation_private_details_v2_parent_insert_guard`
+BEFORE INSERT ON `finance_obligation_private_details_v2`
+BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM finance_obligations_v2
+    WHERE id=NEW.obligation_id AND sensitivity='manager_private'
+  ) THEN RAISE(ABORT,'private finance detail requires manager-private obligation') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_obligation_private_details_v2_parent_update_guard`
+BEFORE UPDATE OF `obligation_id` ON `finance_obligation_private_details_v2`
+BEGIN
+  SELECT CASE WHEN NOT EXISTS (
+    SELECT 1 FROM finance_obligations_v2
+    WHERE id=NEW.obligation_id AND sensitivity='manager_private'
+  ) THEN RAISE(ABORT,'private finance detail requires manager-private obligation') END;
+END;
+
 -- Canonical identity and economic fields are append-only. Corrections create a
 -- positive reversal or superseding row; in-place updates are limited to state,
 -- revision, and explicitly operational metadata.
@@ -432,6 +452,13 @@ BEFORE UPDATE OF `record_kind`,`direction`,`effect_type`,`obligation_type`,`amou
   `source_hash`,`reversal_of_obligation_id`,`supersedes_obligation_id`
 ON `finance_obligations_v2`
 BEGIN SELECT RAISE(ABORT,'finance obligation economic fields require reversal or supersede'); END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_obligations_v2_private_detail_parent_update_guard`
+BEFORE UPDATE OF `sensitivity` ON `finance_obligations_v2`
+WHEN NEW.sensitivity<>'manager_private' AND EXISTS (
+  SELECT 1 FROM finance_obligation_private_details_v2 d WHERE d.obligation_id=OLD.id
+)
+BEGIN SELECT RAISE(ABORT,'manager-private obligation has private finance detail'); END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_movement_immutable`
 BEFORE UPDATE OF `financial_account_id`,`direction`,`effect_type`,`amount_rial`,`currency`,`posting_at`,
@@ -475,8 +502,184 @@ CREATE TRIGGER IF NOT EXISTS `finance_audit_events_v2_immutable`
 BEFORE UPDATE ON `finance_audit_events_v2`
 BEGIN SELECT RAISE(ABORT,'finance audit event is append-only'); END;
 
+-- Mutable labels may mirror derived truth, but they cannot create it. Terminal
+-- obligation labels require allocation or lineage evidence already present.
+CREATE TRIGGER IF NOT EXISTS `finance_obligations_v2_terminal_state_insert_guard`
+BEFORE INSERT ON `finance_obligations_v2`
+WHEN NEW.recognition_state IN ('settled','superseded','reversed')
+BEGIN
+  SELECT CASE WHEN NEW.recognition_state IN ('superseded','reversed')
+    THEN RAISE(ABORT,'terminal obligation state requires canonical lineage') END;
+  SELECT CASE WHEN NEW.recognition_state='settled'
+      AND (NEW.effect_type='reversal' OR NEW.amount_rial<>0)
+    THEN RAISE(ABORT,'obligation settlement requires zero outstanding') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_obligations_v2_terminal_state_update_guard`
+BEFORE UPDATE OF `recognition_state` ON `finance_obligations_v2`
+WHEN NEW.recognition_state<>OLD.recognition_state
+BEGIN
+  SELECT CASE WHEN NEW.recognition_state='settled' AND (
+    NEW.effect_type='reversal' OR NEW.amount_rial<>COALESCE((
+      SELECT SUM(CASE WHEN effect_type='apply' THEN amount_rial ELSE -amount_rial END)
+      FROM finance_allocations_v2
+      WHERE obligation_id=OLD.id AND record_state='active'
+    ),0)
+  ) THEN RAISE(ABORT,'obligation settlement requires zero outstanding') END;
+  SELECT CASE WHEN NEW.recognition_state='reversed' AND NOT EXISTS (
+    SELECT 1 FROM finance_obligations_v2 successor
+    WHERE successor.reversal_of_obligation_id=OLD.id AND successor.effect_type='reversal'
+  ) THEN RAISE(ABORT,'reversed obligation state requires canonical reversal') END;
+  SELECT CASE WHEN NEW.recognition_state='superseded' AND NOT EXISTS (
+    SELECT 1 FROM finance_obligations_v2 successor
+    WHERE successor.supersedes_obligation_id=OLD.id AND successor.effect_type='correction'
+  ) THEN RAISE(ABORT,'superseded obligation state requires canonical successor') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_obligations_v2_lineage_insert_guard`
+BEFORE INSERT ON `finance_obligations_v2`
+WHEN NEW.reversal_of_obligation_id IS NOT NULL OR NEW.supersedes_obligation_id IS NOT NULL
+BEGIN
+  SELECT CASE WHEN NEW.reversal_of_obligation_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM finance_obligations_v2 original
+    WHERE original.id=NEW.reversal_of_obligation_id
+      AND original.effect_type IN ('recognition','correction')
+      AND original.record_kind=NEW.record_kind
+      AND original.direction=NEW.direction
+      AND original.obligation_type=NEW.obligation_type
+      AND original.amount_rial=NEW.amount_rial
+      AND original.currency=NEW.currency
+      AND original.sensitivity=NEW.sensitivity
+  ) THEN RAISE(ABORT,'incompatible obligation reversal lineage') END;
+  SELECT CASE WHEN NEW.supersedes_obligation_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM finance_obligations_v2 original
+    WHERE original.id=NEW.supersedes_obligation_id
+      AND original.effect_type IN ('recognition','correction')
+      AND original.record_kind=NEW.record_kind
+      AND original.direction=NEW.direction
+      AND original.obligation_type=NEW.obligation_type
+      AND original.currency=NEW.currency
+      AND original.sensitivity=NEW.sensitivity
+  ) THEN RAISE(ABORT,'incompatible obligation supersession lineage') END;
+  SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM finance_obligations_v2 successor
+    WHERE successor.reversal_of_obligation_id=COALESCE(NEW.reversal_of_obligation_id,NEW.supersedes_obligation_id)
+       OR successor.supersedes_obligation_id=COALESCE(NEW.reversal_of_obligation_id,NEW.supersedes_obligation_id)
+  ) THEN RAISE(ABORT,'obligation predecessor already has canonical replacement') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_terminal_state_insert_guard`
+BEFORE INSERT ON `finance_bank_facts_v2`
+WHEN NEW.record_state='superseded'
+BEGIN SELECT RAISE(ABORT,'superseded bank fact state requires canonical successor'); END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_terminal_state_update_guard`
+BEFORE UPDATE OF `record_state` ON `finance_bank_facts_v2`
+WHEN NEW.record_state='superseded' AND OLD.record_state<>'superseded'
+  AND NOT EXISTS (
+    SELECT 1 FROM finance_bank_facts_v2 successor
+    WHERE successor.supersedes_bank_fact_id=OLD.id
+  )
+BEGIN SELECT RAISE(ABORT,'superseded bank fact state requires canonical successor'); END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_lineage_insert_guard`
+BEFORE INSERT ON `finance_bank_facts_v2`
+WHEN NEW.reversal_of_bank_fact_id IS NOT NULL OR NEW.supersedes_bank_fact_id IS NOT NULL
+BEGIN
+  SELECT CASE WHEN NEW.reversal_of_bank_fact_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM finance_bank_facts_v2 original
+    WHERE original.id=NEW.reversal_of_bank_fact_id
+      AND original.effect_type IN ('posting','credit')
+      AND original.financial_account_id=NEW.financial_account_id
+      AND original.currency=NEW.currency
+      AND original.amount_rial=NEW.amount_rial
+      AND original.direction<>NEW.direction
+      AND original.privacy_class=NEW.privacy_class
+  ) THEN RAISE(ABORT,'incompatible bank fact reversal lineage') END;
+  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NOT NULL AND (
+    NEW.effect_type='reversal' OR NOT EXISTS (
+      SELECT 1 FROM finance_bank_facts_v2 original
+      WHERE original.id=NEW.supersedes_bank_fact_id
+        AND original.effect_type IN ('posting','credit')
+        AND original.financial_account_id=NEW.financial_account_id
+        AND original.currency=NEW.currency
+        AND original.direction=NEW.direction
+        AND original.privacy_class=NEW.privacy_class
+    )
+  ) THEN RAISE(ABORT,'incompatible bank fact supersession lineage') END;
+  SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM finance_bank_facts_v2 successor
+    WHERE successor.reversal_of_bank_fact_id=COALESCE(NEW.reversal_of_bank_fact_id,NEW.supersedes_bank_fact_id)
+       OR successor.supersedes_bank_fact_id=COALESCE(NEW.reversal_of_bank_fact_id,NEW.supersedes_bank_fact_id)
+  ) THEN RAISE(ABORT,'bank fact predecessor already has canonical replacement') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_open_commitments_v2_terminal_state_insert_guard`
+BEFORE INSERT ON `finance_open_commitments_v2`
+WHEN NEW.status IN ('superseded','reversed')
+BEGIN SELECT RAISE(ABORT,'terminal commitment state requires canonical lineage'); END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_open_commitments_v2_terminal_state_update_guard`
+BEFORE UPDATE OF `status` ON `finance_open_commitments_v2`
+WHEN NEW.status<>OLD.status
+BEGIN
+  SELECT CASE WHEN NEW.status='reversed' AND NOT EXISTS (
+    SELECT 1 FROM finance_open_commitments_v2 successor
+    WHERE successor.reversal_of_commitment_id=OLD.id
+  ) THEN RAISE(ABORT,'reversed commitment state requires canonical reversal') END;
+  SELECT CASE WHEN NEW.status='superseded' AND NOT EXISTS (
+    SELECT 1 FROM finance_open_commitments_v2 successor
+    WHERE successor.supersedes_commitment_id=OLD.id
+  ) THEN RAISE(ABORT,'superseded commitment state requires canonical successor') END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_open_commitments_v2_lineage_insert_guard`
+BEFORE INSERT ON `finance_open_commitments_v2`
+WHEN NEW.reversal_of_commitment_id IS NOT NULL OR NEW.supersedes_commitment_id IS NOT NULL
+BEGIN
+  SELECT CASE WHEN NEW.reversal_of_commitment_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM finance_open_commitments_v2 original
+    WHERE original.id=NEW.reversal_of_commitment_id
+      AND original.commitment_type=NEW.commitment_type
+      AND original.amount_state=NEW.amount_state
+      AND original.amount_rial IS NEW.amount_rial
+      AND original.currency=NEW.currency
+      AND original.party_id IS NEW.party_id
+      AND original.sensitivity=NEW.sensitivity
+  ) THEN RAISE(ABORT,'incompatible commitment reversal lineage') END;
+  SELECT CASE WHEN NEW.supersedes_commitment_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM finance_open_commitments_v2 original
+    WHERE original.id=NEW.supersedes_commitment_id
+      AND original.commitment_type=NEW.commitment_type
+      AND original.currency=NEW.currency
+      AND original.party_id IS NEW.party_id
+      AND original.sensitivity=NEW.sensitivity
+  ) THEN RAISE(ABORT,'incompatible commitment supersession lineage') END;
+  SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM finance_open_commitments_v2 successor
+    WHERE successor.reversal_of_commitment_id=COALESCE(NEW.reversal_of_commitment_id,NEW.supersedes_commitment_id)
+       OR successor.supersedes_commitment_id=COALESCE(NEW.reversal_of_commitment_id,NEW.supersedes_commitment_id)
+  ) THEN RAISE(ABORT,'commitment predecessor already has canonical replacement') END;
+END;
+
 -- Prevent allocation overflow while preserving non-negative money. Reversals are
 -- separate positive rows and never encode a negative amount.
+CREATE TRIGGER IF NOT EXISTS `finance_allocations_v2_settled_obligation_insert_guard`
+BEFORE INSERT ON `finance_allocations_v2`
+WHEN EXISTS (
+  SELECT 1 FROM finance_obligations_v2 o
+  WHERE o.id=NEW.obligation_id AND o.recognition_state='settled'
+)
+BEGIN
+  SELECT CASE WHEN (
+    COALESCE((SELECT SUM(CASE WHEN effect_type='apply' THEN amount_rial ELSE -amount_rial END)
+      FROM finance_allocations_v2
+      WHERE obligation_id=NEW.obligation_id AND record_state='active'),0)
+    + CASE WHEN NEW.effect_type='apply' THEN NEW.amount_rial ELSE -NEW.amount_rial END
+  )<>(SELECT amount_rial FROM finance_obligations_v2 WHERE id=NEW.obligation_id)
+  THEN RAISE(ABORT,'settled obligation must retain zero outstanding') END;
+END;
+
 CREATE TRIGGER IF NOT EXISTS `finance_allocations_v2_apply_insert_guard`
 BEFORE INSERT ON `finance_allocations_v2`
 WHEN NEW.effect_type='apply' AND NEW.record_state='active'
@@ -561,6 +764,13 @@ BEGIN
     WHERE outgoing.id=NEW.outflow_bank_fact_id
       AND outgoing.privacy_class=incoming.privacy_class
   ) THEN RAISE(ABORT,'internal transfer privacy boundary mismatch') END;
+  SELECT CASE WHEN NEW.pair_state='confirmed' AND NOT EXISTS (
+    SELECT 1
+    FROM finance_bank_facts_v2 outgoing
+    JOIN finance_bank_facts_v2 incoming ON incoming.id=NEW.inflow_bank_fact_id
+    WHERE outgoing.id=NEW.outflow_bank_fact_id
+      AND outgoing.amount_rial=incoming.amount_rial
+  ) THEN RAISE(ABORT,'confirmed internal transfer requires equal principal amounts') END;
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_internal_transfer_pairs_v2_facts_immutable`
@@ -575,6 +785,17 @@ WHEN NEW.fee_obligation_id IS NOT NULL AND NOT EXISTS (
   WHERE id=NEW.fee_obligation_id AND obligation_type='bank_fee' AND direction='payable'
 )
 BEGIN SELECT RAISE(ABORT,'internal transfer fee requires explicit bank-fee obligation'); END;
+
+CREATE TRIGGER IF NOT EXISTS `finance_internal_transfer_pairs_v2_confirmed_amount_update_guard`
+BEFORE UPDATE OF `pair_state` ON `finance_internal_transfer_pairs_v2`
+WHEN NEW.pair_state='confirmed' AND NOT EXISTS (
+  SELECT 1
+  FROM finance_bank_facts_v2 outgoing
+  JOIN finance_bank_facts_v2 incoming ON incoming.id=NEW.inflow_bank_fact_id
+  WHERE outgoing.id=NEW.outflow_bank_fact_id
+    AND outgoing.amount_rial=incoming.amount_rial
+)
+BEGIN SELECT RAISE(ABORT,'confirmed internal transfer requires equal principal amounts'); END;
 
 -- Optimistic revisions must advance exactly once per update. The caller still
 -- supplies expectedRevision in its WHERE clause; these guards prevent silent
@@ -656,8 +877,56 @@ CREATE TRIGGER IF NOT EXISTS `finance_audit_events_v2_no_delete`
 BEFORE DELETE ON `finance_audit_events_v2`
 BEGIN SELECT RAISE(ABORT,'hard delete forbidden for finance audit event'); END;
 
--- Restricted/core residual. Bank facts contain no business-purpose, party, or
--- ownership-cycle attribution; those enter only through obligations/allocations.
+-- Effective states are derived from immutable money and explicit lineage. The
+-- mutable labels remain workflow metadata and cannot erase economic truth.
+CREATE VIEW IF NOT EXISTS `finance_obligation_effective_states_v2` AS
+SELECT
+  o.*,
+  CASE WHEN o.effect_type='reversal' THEN -o.amount_rial ELSE o.amount_rial END AS effective_amount_rial,
+  COALESCE((SELECT SUM(CASE WHEN a.effect_type='apply' THEN a.amount_rial ELSE -a.amount_rial END)
+    FROM finance_allocations_v2 a
+    WHERE a.obligation_id=o.id AND a.record_state='active'),0) AS allocated_amount_rial,
+  CASE WHEN o.effect_type='reversal' THEN -o.amount_rial ELSE o.amount_rial END
+    - COALESCE((SELECT SUM(CASE WHEN a.effect_type='apply' THEN a.amount_rial ELSE -a.amount_rial END)
+      FROM finance_allocations_v2 a
+      WHERE a.obligation_id=o.id AND a.record_state='active'),0) AS outstanding_amount_rial,
+  CASE
+    WHEN o.effect_type='reversal' THEN 'lineage_reversal'
+    WHEN EXISTS (SELECT 1 FROM finance_obligations_v2 r WHERE r.reversal_of_obligation_id=o.id) THEN 'reversed'
+    WHEN EXISTS (SELECT 1 FROM finance_obligations_v2 s WHERE s.supersedes_obligation_id=o.id) THEN 'superseded'
+    WHEN o.amount_rial=COALESCE((SELECT SUM(CASE WHEN a.effect_type='apply' THEN a.amount_rial ELSE -a.amount_rial END)
+      FROM finance_allocations_v2 a
+      WHERE a.obligation_id=o.id AND a.record_state='active'),0) THEN 'settled'
+    WHEN o.recognition_state IN ('claimed','confirmed','disputed') THEN o.recognition_state
+    ELSE 'confirmed'
+  END AS effective_state
+FROM finance_obligations_v2 o;
+
+CREATE VIEW IF NOT EXISTS `finance_bank_fact_effective_states_v2` AS
+SELECT
+  b.*,
+  CASE
+    WHEN EXISTS (SELECT 1 FROM finance_bank_facts_v2 s WHERE s.supersedes_bank_fact_id=b.id) THEN 'superseded'
+    WHEN EXISTS (SELECT 1 FROM finance_bank_facts_v2 r WHERE r.reversal_of_bank_fact_id=b.id) THEN 'reversed'
+    WHEN b.effect_type='reversal' THEN 'lineage_reversal'
+    ELSE 'active'
+  END AS effective_state
+FROM finance_bank_facts_v2 b;
+
+CREATE VIEW IF NOT EXISTS `finance_open_commitment_effective_states_v2` AS
+SELECT
+  c.*,
+  CASE
+    WHEN c.reversal_of_commitment_id IS NOT NULL THEN 'lineage_reversal'
+    WHEN EXISTS (SELECT 1 FROM finance_open_commitments_v2 r WHERE r.reversal_of_commitment_id=c.id) THEN 'reversed'
+    WHEN EXISTS (SELECT 1 FROM finance_open_commitments_v2 s WHERE s.supersedes_commitment_id=c.id) THEN 'superseded'
+    WHEN c.resolved_obligation_id IS NOT NULL THEN 'resolved'
+    ELSE 'open'
+  END AS effective_state
+FROM finance_open_commitments_v2 c;
+
+-- Restricted/core residual. Reversal movements remain visible; only a valid
+-- explicit superseding fact removes its predecessor from current residual truth.
 CREATE VIEW IF NOT EXISTS `finance_bank_fact_residuals_v2` AS
 SELECT
   b.id AS bank_fact_id,
@@ -690,10 +959,11 @@ SELECT
   END AS reconciliation_state,
   b.posting_at,
   b.privacy_class,
-  b.revision
-FROM finance_bank_facts_v2 b
+  b.revision,
+  b.effective_state
+FROM finance_bank_fact_effective_states_v2 b
 LEFT JOIN finance_allocations_v2 a ON a.bank_fact_id=b.id
-WHERE b.record_state='active'
+WHERE b.effective_state<>'superseded'
 GROUP BY b.id;
 
 -- General Finance never receives Manager-Private rows, even as redacted
@@ -708,7 +978,8 @@ WHERE privacy_class='financial';
 CREATE VIEW IF NOT EXISTS `finance_bank_fact_residuals_general_v2` AS
 SELECT
   r.bank_fact_id,r.financial_account_id,r.direction,r.effect_type,r.gross_amount_rial,
-  r.allocated_amount_rial,r.unallocated_amount_rial,r.reconciliation_state,r.posting_at,r.revision
+  r.allocated_amount_rial,r.unallocated_amount_rial,r.reconciliation_state,r.posting_at,r.revision,
+  r.effective_state
 FROM finance_bank_fact_residuals_v2 r
 JOIN finance_accounts_v2 a ON a.id=r.financial_account_id
 WHERE r.privacy_class='financial' AND a.privacy_class='financial';
@@ -716,58 +987,23 @@ WHERE r.privacy_class='financial' AND a.privacy_class='financial';
 CREATE VIEW IF NOT EXISTS `finance_bank_fact_evidence_general_v2` AS
 SELECT e.id,e.bank_fact_id,e.attachment_id,e.evidence_type,e.evidence_reference,e.evidence_hash,e.created_at
 FROM finance_bank_fact_evidence_v2 e
-JOIN finance_bank_facts_v2 b ON b.id=e.bank_fact_id
-WHERE e.sensitivity='financial' AND b.privacy_class='financial' AND b.record_state='active';
+JOIN finance_bank_fact_effective_states_v2 b ON b.id=e.bank_fact_id
+WHERE e.sensitivity='financial' AND b.privacy_class='financial' AND b.effective_state<>'superseded';
 
 CREATE VIEW IF NOT EXISTS `finance_obligation_balances_v2` AS
 SELECT
-  o.id AS obligation_id,
-  o.record_kind,
-  o.direction,
-  o.effect_type,
-  o.amount_rial,
-  CASE WHEN o.effect_type='reversal' THEN -o.amount_rial ELSE o.amount_rial END AS effective_amount_rial,
-  COALESCE(SUM(CASE
-    WHEN a.record_state='active' AND a.effect_type='apply' THEN a.amount_rial
-    WHEN a.record_state='active' AND a.effect_type='reversal' THEN -a.amount_rial
-    ELSE 0 END),0) AS allocated_amount_rial,
-  CASE WHEN o.effect_type='reversal' THEN -o.amount_rial ELSE o.amount_rial END
-    - COALESCE(SUM(CASE
-      WHEN a.record_state='active' AND a.effect_type='apply' THEN a.amount_rial
-      WHEN a.record_state='active' AND a.effect_type='reversal' THEN -a.amount_rial
-      ELSE 0 END),0) AS outstanding_amount_rial,
-  o.recognition_state,
-  o.sensitivity,
-  o.revision
-FROM finance_obligations_v2 o
-LEFT JOIN finance_allocations_v2 a ON a.obligation_id=o.id
-WHERE o.recognition_state NOT IN ('superseded','reversed')
-GROUP BY o.id;
+  id AS obligation_id,record_kind,direction,effect_type,amount_rial,effective_amount_rial,
+  allocated_amount_rial,outstanding_amount_rial,recognition_state,effective_state,sensitivity,revision
+FROM finance_obligation_effective_states_v2
+WHERE effective_state NOT IN ('superseded','reversed','lineage_reversal');
 
 CREATE VIEW IF NOT EXISTS `finance_obligation_balances_general_v2` AS
 SELECT
-  o.id AS obligation_id,
-  o.record_kind,
-  o.direction,
-  o.effect_type,
-  o.amount_rial,
-  CASE WHEN o.effect_type='reversal' THEN -o.amount_rial ELSE o.amount_rial END AS effective_amount_rial,
-  COALESCE(SUM(CASE
-    WHEN b.privacy_class='financial' AND a.record_state='active' AND a.effect_type='apply' THEN a.amount_rial
-    WHEN b.privacy_class='financial' AND a.record_state='active' AND a.effect_type='reversal' THEN -a.amount_rial
-    ELSE 0 END),0) AS allocated_amount_rial,
-  CASE WHEN o.effect_type='reversal' THEN -o.amount_rial ELSE o.amount_rial END
-    - COALESCE(SUM(CASE
-      WHEN b.privacy_class='financial' AND a.record_state='active' AND a.effect_type='apply' THEN a.amount_rial
-      WHEN b.privacy_class='financial' AND a.record_state='active' AND a.effect_type='reversal' THEN -a.amount_rial
-      ELSE 0 END),0) AS outstanding_amount_rial,
-  o.recognition_state,
-  o.revision
-FROM finance_obligations_v2 o
-LEFT JOIN finance_allocations_v2 a ON a.obligation_id=o.id
-LEFT JOIN finance_bank_facts_v2 b ON b.id=a.bank_fact_id
-WHERE o.recognition_state NOT IN ('superseded','reversed') AND o.sensitivity='financial'
-GROUP BY o.id;
+  id AS obligation_id,record_kind,direction,effect_type,amount_rial,effective_amount_rial,
+  allocated_amount_rial,outstanding_amount_rial,recognition_state,effective_state,revision
+FROM finance_obligation_effective_states_v2
+WHERE effective_state NOT IN ('superseded','reversed','lineage_reversal')
+  AND sensitivity='financial';
 
 CREATE VIEW IF NOT EXISTS `finance_current_accounts_general_v2` AS
 SELECT
@@ -791,26 +1027,33 @@ SELECT
   o.effect_type,
   o.obligation_type,
   o.recognition_state,
+  o.effective_state,
   o.sensitivity
 FROM finance_obligation_cycles_v2 c
-JOIN finance_obligations_v2 o ON o.id=c.obligation_id
-WHERE o.recognition_state NOT IN ('superseded','reversed');
+JOIN finance_obligation_effective_states_v2 o ON o.id=c.obligation_id
+WHERE o.effective_state NOT IN ('superseded','reversed','lineage_reversal');
 
 CREATE VIEW IF NOT EXISTS `finance_link_gaps_v2` AS
 SELECT 'obligation_party' AS gap_type,o.id AS record_id,o.party_resolution_state AS state
-FROM finance_obligations_v2 o
-WHERE (o.party_resolution_state='linked' AND NOT EXISTS (
-  SELECT 1 FROM finance_obligation_parties_v2 p WHERE p.obligation_id=o.id
-)) OR (o.party_resolution_state='unresolved')
+FROM finance_obligation_effective_states_v2 o
+WHERE o.effective_state NOT IN ('superseded','reversed','lineage_reversal') AND (
+  (o.party_resolution_state='linked' AND NOT EXISTS (
+    SELECT 1 FROM finance_obligation_parties_v2 p WHERE p.obligation_id=o.id
+  )) OR o.party_resolution_state='unresolved'
+)
 UNION ALL
 SELECT 'obligation_cycle',o.id,o.cycle_scope_state
-FROM finance_obligations_v2 o
-WHERE (o.cycle_scope_state='linked' AND NOT EXISTS (
-  SELECT 1 FROM finance_obligation_cycles_v2 c WHERE c.obligation_id=o.id
-)) OR o.cycle_scope_state='unresolved'
+FROM finance_obligation_effective_states_v2 o
+WHERE o.effective_state NOT IN ('superseded','reversed','lineage_reversal') AND (
+  (o.cycle_scope_state='linked' AND NOT EXISTS (
+    SELECT 1 FROM finance_obligation_cycles_v2 c WHERE c.obligation_id=o.id
+  )) OR o.cycle_scope_state='unresolved'
+)
 UNION ALL
 SELECT 'commitment_cycle',c.id,c.cycle_scope_state
-FROM finance_open_commitments_v2 c
-WHERE (c.cycle_scope_state='linked' AND NOT EXISTS (
-  SELECT 1 FROM finance_commitment_cycles_v2 x WHERE x.commitment_id=c.id
-)) OR c.cycle_scope_state='unresolved';
+FROM finance_open_commitment_effective_states_v2 c
+WHERE c.effective_state='open' AND (
+  (c.cycle_scope_state='linked' AND NOT EXISTS (
+    SELECT 1 FROM finance_commitment_cycles_v2 x WHERE x.commitment_id=c.id
+  )) OR c.cycle_scope_state='unresolved'
+);
