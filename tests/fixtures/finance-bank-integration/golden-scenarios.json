@@ -1,0 +1,106 @@
+[
+  {
+    "id": "BANK-001",
+    "kind": "historical_replay",
+    "description": "posting to correction to correction to historical replay",
+    "accountId": "finance-account-bank-001",
+    "privacyClass": "financial",
+    "rawSource": "BANK-001 historical replay source",
+    "periodStart": "2026-07-10",
+    "periodEnd": "2026-07-10"
+  },
+  {
+    "id": "BANK-002",
+    "kind": "identity_ambiguity",
+    "description": "multiple active leaves remain review-only",
+    "accountId": "finance-account-bank-002",
+    "privacyClass": "financial",
+    "rawSource": "BANK-002 ambiguous identity source",
+    "periodStart": "2026-07-11",
+    "periodEnd": "2026-07-11"
+  },
+  {
+    "id": "BANK-003",
+    "kind": "accepted_counterparty_review",
+    "description": "accepted movement plus counterparty review",
+    "accountId": "finance-account-bank-003",
+    "privacyClass": "manager_private",
+    "rawSource": "BANK-003 accepted private movement with counterparty review",
+    "periodStart": "2026-07-12",
+    "periodEnd": "2026-07-12"
+  },
+  {
+    "id": "BANK-004",
+    "kind": "overlap",
+    "description": "overlapping statements retain one new movement",
+    "accountId": "finance-account-bank-004",
+    "privacyClass": "financial",
+    "rawSource": "BANK-004 overlapping statement source",
+    "periodStart": "2026-07-02",
+    "periodEnd": "2026-07-04",
+    "priorCoverage": [["2026-07-01", "2026-07-03"]]
+  },
+  {
+    "id": "BANK-005",
+    "kind": "pre_parser_rejection",
+    "description": "pre-parser rejection remains durable without invented metadata",
+    "accountId": "finance-account-bank-005",
+    "privacyClass": "financial",
+    "rawSource": "BANK-005 unsupported bytes before parser selection",
+    "periodStart": null,
+    "periodEnd": null
+  },
+  {
+    "id": "BANK-006",
+    "kind": "not_processed",
+    "description": "row-level parser review persists as not_processed",
+    "accountId": "finance-account-bank-006",
+    "privacyClass": "financial",
+    "rawSource": "BANK-006 malformed row source",
+    "periodStart": "2026-07-14",
+    "periodEnd": "2026-07-14"
+  },
+  {
+    "id": "BANK-007",
+    "kind": "prior_coverage_gap_overlap",
+    "description": "prior coverage plus new statement yields explicit overlap and gap",
+    "accountId": "finance-account-bank-007",
+    "privacyClass": "financial",
+    "rawSource": "BANK-007 coverage bridge source",
+    "periodStart": "2026-07-02",
+    "periodEnd": "2026-07-04",
+    "priorCoverage": [["2026-07-01", "2026-07-02"], ["2026-07-06", "2026-07-07"]]
+  },
+  {
+    "id": "BANK-008",
+    "kind": "exact_replay",
+    "description": "exact source replay returns the completed durable batch",
+    "accountId": "finance-account-bank-008",
+    "privacyClass": "financial",
+    "rawSource": "BANK-008 exact replay source",
+    "periodStart": "2026-07-16",
+    "periodEnd": "2026-07-16"
+  },
+  {
+    "id": "BANK-009",
+    "kind": "idempotency_conflict",
+    "description": "same logical key plus changed normalized source conflicts",
+    "accountId": "finance-account-bank-009",
+    "privacyClass": "financial",
+    "rawSource": "BANK-009 original normalized source",
+    "changedRawSource": "BANK-009 changed normalized source",
+    "periodStart": "2026-07-17",
+    "periodEnd": "2026-07-17"
+  },
+  {
+    "id": "BANK-010",
+    "kind": "oversized",
+    "description": "oversized command rejects before the first D1 write",
+    "accountId": "finance-account-bank-010",
+    "privacyClass": "financial",
+    "rawSource": "BANK-010 oversized source",
+    "periodStart": "2026-07-18",
+    "periodEnd": "2026-07-18",
+    "rowCount": 20
+  }
+]
