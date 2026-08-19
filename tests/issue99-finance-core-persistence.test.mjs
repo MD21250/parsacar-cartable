@@ -45,13 +45,25 @@ function vehicleCycle(db, vehicleId, cycleId, number = 1) {
     VALUES (?,?,?,'مالکیتی','2026-08-01','فعال','test')`).run(cycleId, vehicleId, number);
 }
 
-function account(db, id, ownerPartyId, privacyClass = "financial") {
+function account(db, id, ownerPartyId, privacyClass = "financial", options = {}) {
+  const predecessor = options.supersedes == null
+    ? null
+    : db.prepare("SELECT * FROM finance_accounts_v2 WHERE id=?").get(options.supersedes);
+  const canonicalIdentityKey = options.canonicalIdentityKey
+    ?? predecessor?.canonical_identity_key
+    ?? `canonical-account:${id}`;
+  const identifierFingerprint = options.identifierFingerprint
+    ?? predecessor?.identifier_fingerprint
+    ?? `identifier:${canonicalIdentityKey}`;
   const receiptId = receipt(db, `receipt-${id}`);
   db.prepare(`INSERT INTO finance_accounts_v2
-    (id,account_kind,display_name,legal_owner_party_id,privacy_class,idempotency_receipt_id,
-     source_type,source_reference,created_by_subject_id)
-    VALUES (?,'bank',?,?,?,?,?,?,'subject-test')`)
-    .run(id, id, ownerPartyId, privacyClass, receiptId, "synthetic", `account:${id}`);
+    (id,account_kind,display_name,legal_owner_party_id,canonical_identity_key,identifier_fingerprint,
+     privacy_class,status,idempotency_receipt_id,source_type,source_reference,supersedes_account_id,
+     created_by_subject_id)
+    VALUES (?,?,?,?,?,?,?,?,?,'synthetic',?,?, 'subject-test')`)
+    .run(id, options.accountKind ?? predecessor?.account_kind ?? "bank", id, ownerPartyId,
+      canonicalIdentityKey, identifierFingerprint, privacyClass, options.status ?? "active", receiptId,
+      `account:${id}`, options.supersedes ?? null);
   return id;
 }
 
@@ -64,15 +76,32 @@ function bankFact(db, {
   effectType = "posting",
   reversalOf = null,
   supersedes = null,
+  sourceIdentity = null,
+  artifactHash = null,
+  rowKey = null,
+  rowHash = null,
+  sourceFingerprint = null,
+  sourceReference = null,
+  parserVersion = "1.0.0",
 }) {
+  const predecessor = supersedes == null
+    ? null
+    : db.prepare("SELECT * FROM finance_bank_facts_v2 WHERE id=?").get(supersedes);
+  const effectiveSourceIdentity = sourceIdentity ?? predecessor?.source_identity_key ?? `source:${id}`;
+  const effectiveArtifactHash = artifactHash ?? predecessor?.source_artifact_hash ?? `artifact-${id}`;
+  const effectiveRowKey = rowKey ?? predecessor?.source_row_key ?? `row-${id}`;
+  const effectiveRowHash = rowHash ?? predecessor?.source_row_hash ?? `rowhash-${id}`;
+  const effectiveSourceFingerprint = sourceFingerprint ?? predecessor?.source_fingerprint ?? `fingerprint-${id}`;
+  const effectiveSourceReference = sourceReference ?? predecessor?.source_reference ?? "fixture";
   const receiptId = receipt(db, `receipt-${id}`);
   db.prepare(`INSERT INTO finance_bank_facts_v2
     (id,financial_account_id,direction,effect_type,amount_rial,posting_at,source_type,source_reference,
-     source_artifact_hash,source_row_key,source_row_hash,source_fingerprint,parser_name,parser_version,
+     source_artifact_hash,source_row_key,source_row_hash,source_identity_key,source_fingerprint,parser_name,parser_version,
      privacy_class,idempotency_receipt_id,reversal_of_bank_fact_id,supersedes_bank_fact_id,created_by_subject_id)
-    VALUES (?,?,?,?,?,'2026-08-19T08:00:00+03:30','synthetic-bank','fixture',?,?,?,?,?,?,?, ?,?,?,'subject-test')`)
-    .run(id, accountId, direction, effectType, amount, `artifact-${id}`, `row-${id}`, `rowhash-${id}`,
-      `fingerprint-${id}`, "fixture-parser", "1.0.0", privacyClass, receiptId, reversalOf, supersedes);
+    VALUES (?,?,?,?,?,'2026-08-19T08:00:00+03:30','synthetic-bank',?,?,?,?,?,?,?,? ,?, ?,?,?,'subject-test')`)
+    .run(id, accountId, direction, effectType, amount, effectiveSourceReference, effectiveArtifactHash,
+      effectiveRowKey, effectiveRowHash, effectiveSourceIdentity, effectiveSourceFingerprint,
+      "fixture-parser", parserVersion, privacyClass, receiptId, reversalOf, supersedes);
   return id;
 }
 
@@ -138,6 +167,24 @@ function allocation(db, { id, bankFactId, obligationId, amount, effectType = "ap
   return id;
 }
 
+function transferPair(db, {
+  id,
+  outflowBankFactId,
+  inflowBankFactId,
+  pairState = "confirmed",
+  feeObligationId = null,
+  supersedes = null,
+  reversalOf = null,
+}) {
+  const receiptId = receipt(db, `receipt-${id}`);
+  db.prepare(`INSERT INTO finance_internal_transfer_pairs_v2
+    (id,outflow_bank_fact_id,inflow_bank_fact_id,pair_state,fee_obligation_id,
+     supersedes_transfer_pair_id,reversal_of_transfer_pair_id,idempotency_receipt_id,created_by_subject_id)
+    VALUES (?,?,?,?,?,?,?,?, 'subject-test')`)
+    .run(id, outflowBankFactId, inflowBankFactId, pairState, feeObligationId, supersedes, reversalOf, receiptId);
+  return id;
+}
+
 function plain(row) {
   return row == null ? row : { ...row };
 }
@@ -190,17 +237,17 @@ test("bank facts persist movement truth only and reject float, negative, Toman, 
   const duplicateReceipt = receipt(db, "receipt-bank-duplicate");
   assert.throws(() => db.prepare(`INSERT INTO finance_bank_facts_v2
     (id,financial_account_id,direction,effect_type,amount_rial,currency,posting_at,source_type,source_reference,
-     source_artifact_hash,source_row_key,source_fingerprint,privacy_class,idempotency_receipt_id,created_by_subject_id)
+     source_artifact_hash,source_row_key,source_identity_key,source_fingerprint,privacy_class,idempotency_receipt_id,created_by_subject_id)
     VALUES ('bank-duplicate',?,'inflow','posting',100,'IRR','2026-08-19','synthetic','fixture',
-      'artifact-bank-valid','row-bank-valid','different-fingerprint','financial',?,'subject-test')`)
-    .run(accountId, duplicateReceipt), /UNIQUE constraint failed/);
+      'artifact-bank-valid','row-bank-valid','different-source-identity','different-fingerprint','financial',?,'subject-test')`)
+    .run(accountId, duplicateReceipt), /bank source row already has canonical interpretation/);
   assert.throws(() => {
     const r = receipt(db, "receipt-bank-toman");
     db.prepare(`INSERT INTO finance_bank_facts_v2
       (id,financial_account_id,direction,effect_type,amount_rial,currency,posting_at,source_type,source_reference,
-       source_fingerprint,privacy_class,idempotency_receipt_id,created_by_subject_id)
+       source_identity_key,source_fingerprint,privacy_class,idempotency_receipt_id,created_by_subject_id)
       VALUES ('bank-toman',?,'inflow','posting',100,'TOMAN','2026-08-19','synthetic','fixture',
-       'fingerprint-toman','financial',?,'subject-test')`).run(accountId, r);
+       'source-toman','fingerprint-toman','financial',?,'subject-test')`).run(accountId, r);
   }, /CHECK constraint failed/);
 });
 
@@ -222,6 +269,141 @@ test("many-to-many allocation preserves exact residuals and prevents over-alloca
   );
   assert.equal(db.prepare("SELECT allocated_amount_rial FROM finance_obligation_balances_v2 WHERE obligation_id='obl-a'").get().allocated_amount_rial, 800_000);
   assert.throws(() => allocation(db, { id: "alloc-over", bankFactId: "bank-b", obligationId: "obl-b", amount: 200_000 }), /bank fact overallocation/);
+});
+
+test("allocation truth requires effective records and explicit movement-direction compatibility", () => {
+  const db = fullDb();
+  const owner = party(db, "party-effective-allocation");
+  const accountId = account(db, "account-effective-allocation", owner);
+
+  bankFact(db, { id: "bank-compatible-in", accountId, direction: "inflow", amount: 100_000 });
+  obligation(db, { id: "obl-compatible-receivable", direction: "receivable", amount: 100_000 });
+  allocation(db, {
+    id: "alloc-compatible-in",
+    bankFactId: "bank-compatible-in",
+    obligationId: "obl-compatible-receivable",
+    amount: 100_000,
+  });
+  bankFact(db, { id: "bank-compatible-out", accountId, direction: "outflow", amount: 100_000 });
+  obligation(db, { id: "obl-compatible-payable", direction: "payable", amount: 100_000 });
+  allocation(db, {
+    id: "alloc-compatible-out",
+    bankFactId: "bank-compatible-out",
+    obligationId: "obl-compatible-payable",
+    amount: 100_000,
+  });
+
+  bankFact(db, { id: "bank-bad-in", accountId, direction: "inflow", amount: 10_000 });
+  obligation(db, { id: "obl-bad-payable", direction: "payable", amount: 10_000 });
+  assert.throws(() => allocation(db, {
+    id: "alloc-inflow-payable",
+    bankFactId: "bank-bad-in",
+    obligationId: "obl-bad-payable",
+    amount: 10_000,
+  }), /allocation direction incompatible with obligation/);
+  bankFact(db, { id: "bank-bad-out", accountId, direction: "outflow", amount: 10_000 });
+  obligation(db, { id: "obl-bad-receivable", direction: "receivable", amount: 10_000 });
+  assert.throws(() => allocation(db, {
+    id: "alloc-outflow-receivable",
+    bankFactId: "bank-bad-out",
+    obligationId: "obl-bad-receivable",
+    amount: 10_000,
+  }), /allocation direction incompatible with obligation/);
+
+  bankFact(db, { id: "bank-corrected-old", accountId, direction: "inflow", amount: 100_000 });
+  obligation(db, { id: "obl-corrected-bank", direction: "receivable", amount: 100_000 });
+  allocation(db, {
+    id: "alloc-corrected-old",
+    bankFactId: "bank-corrected-old",
+    obligationId: "obl-corrected-bank",
+    amount: 100_000,
+  });
+  assert.equal(db.prepare("SELECT effective_state FROM finance_obligation_effective_states_v2 WHERE id='obl-corrected-bank'").get().effective_state, "settled");
+  bankFact(db, {
+    id: "bank-corrected-current",
+    accountId,
+    direction: "inflow",
+    amount: 80_000,
+    supersedes: "bank-corrected-old",
+    parserVersion: "2.0.0",
+  });
+  assert.deepEqual(
+    plain(db.prepare(`SELECT allocated_amount_rial,outstanding_amount_rial,effective_state
+      FROM finance_obligation_effective_states_v2 WHERE id='obl-corrected-bank'`).get()),
+    { allocated_amount_rial: 0, outstanding_amount_rial: 100_000, effective_state: "confirmed" },
+  );
+  assert.deepEqual(
+    plain(db.prepare(`SELECT allocated_amount_rial,unallocated_amount_rial
+      FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id='bank-corrected-current'`).get()),
+    { allocated_amount_rial: 0, unallocated_amount_rial: 80_000 },
+  );
+  assert.throws(() => allocation(db, {
+    id: "alloc-superseded-bank",
+    bankFactId: "bank-corrected-old",
+    obligationId: "obl-corrected-bank",
+    amount: 1,
+  }), /allocation requires effective bank fact/);
+
+  obligation(db, { id: "obl-superseded-old", direction: "receivable", amount: 50_000 });
+  obligation(db, {
+    id: "obl-superseded-current",
+    direction: "receivable",
+    amount: 40_000,
+    effectType: "correction",
+    supersedes: "obl-superseded-old",
+  });
+  assert.throws(() => allocation(db, {
+    id: "alloc-superseded-obligation",
+    bankFactId: "bank-corrected-current",
+    obligationId: "obl-superseded-old",
+    amount: 1,
+  }), /allocation requires effective obligation/);
+
+  bankFact(db, { id: "bank-reversed-source", accountId, direction: "outflow", amount: 70_000 });
+  obligation(db, { id: "obl-reversed-bank", direction: "payable", amount: 70_000 });
+  allocation(db, {
+    id: "alloc-before-bank-reversal",
+    bankFactId: "bank-reversed-source",
+    obligationId: "obl-reversed-bank",
+    amount: 70_000,
+  });
+  bankFact(db, {
+    id: "bank-reversal-marker",
+    accountId,
+    direction: "inflow",
+    amount: 70_000,
+    effectType: "reversal",
+    reversalOf: "bank-reversed-source",
+  });
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_effective_allocations_v2 WHERE id='alloc-before-bank-reversal'").get().c, 0);
+  assert.equal(db.prepare("SELECT outstanding_amount_rial FROM finance_obligation_balances_v2 WHERE obligation_id='obl-reversed-bank'").get().outstanding_amount_rial, 70_000);
+  assert.throws(() => allocation(db, {
+    id: "alloc-reversed-bank",
+    bankFactId: "bank-reversed-source",
+    obligationId: "obl-reversed-bank",
+    amount: 1,
+  }), /allocation requires effective bank fact/);
+  assert.throws(() => allocation(db, {
+    id: "alloc-reversal-marker",
+    bankFactId: "bank-reversal-marker",
+    obligationId: "obl-compatible-receivable",
+    amount: 1,
+  }), /allocation requires effective bank fact/);
+
+  obligation(db, { id: "obl-reversed-source", direction: "receivable", amount: 30_000 });
+  obligation(db, {
+    id: "obl-reversal-marker",
+    direction: "receivable",
+    amount: 30_000,
+    effectType: "reversal",
+    reversalOf: "obl-reversed-source",
+  });
+  assert.throws(() => allocation(db, {
+    id: "alloc-reversed-obligation",
+    bankFactId: "bank-corrected-current",
+    obligationId: "obl-reversed-source",
+    amount: 1,
+  }), /allocation requires effective obligation/);
 });
 
 test("allocation reversal is positive, auditable, non-destructive, and restores residual", () => {
@@ -596,6 +778,167 @@ test("internal transfers create no income or expense and require a separately pr
   }, /internal transfer fee requires explicit bank-fee obligation/);
 });
 
+test("internal transfer effective truth requires proven fees, effective facts, and explicit correction lineage", () => {
+  const db = fullDb();
+  const owner = party(db, "party-transfer-lineage-owner");
+  const source = account(db, "account-transfer-lineage-source", owner);
+  const destination = account(db, "account-transfer-lineage-destination", owner);
+
+  bankFact(db, { id: "transfer-fee-out", accountId: source, direction: "outflow", amount: 100_000 });
+  bankFact(db, { id: "transfer-fee-in", accountId: destination, direction: "inflow", amount: 100_000 });
+  const disputedFee = obligation(db, {
+    id: "transfer-fee-disputed",
+    direction: "payable",
+    amount: 1_000,
+    obligationType: "bank_fee",
+    recognitionState: "disputed",
+  });
+  assert.throws(() => transferPair(db, {
+    id: "transfer-disputed-fee-pair",
+    outflowBankFactId: "transfer-fee-out",
+    inflowBankFactId: "transfer-fee-in",
+    feeObligationId: disputedFee,
+  }), /confirmed internal transfer requires effective proven fee in same privacy boundary/);
+
+  const supersededFee = obligation(db, {
+    id: "transfer-fee-superseded",
+    direction: "payable",
+    amount: 1_000,
+    obligationType: "bank_fee",
+  });
+  obligation(db, {
+    id: "transfer-fee-superseded-current",
+    direction: "payable",
+    amount: 1_000,
+    obligationType: "bank_fee",
+    effectType: "correction",
+    supersedes: supersededFee,
+  });
+  assert.throws(() => transferPair(db, {
+    id: "transfer-superseded-fee-pair",
+    outflowBankFactId: "transfer-fee-out",
+    inflowBankFactId: "transfer-fee-in",
+    feeObligationId: supersededFee,
+  }), /confirmed internal transfer requires effective proven fee in same privacy boundary/);
+
+  const reversedFee = obligation(db, {
+    id: "transfer-fee-reversed",
+    direction: "payable",
+    amount: 1_000,
+    obligationType: "bank_fee",
+  });
+  obligation(db, {
+    id: "transfer-fee-reversal-marker",
+    direction: "payable",
+    amount: 1_000,
+    obligationType: "bank_fee",
+    effectType: "reversal",
+    reversalOf: reversedFee,
+  });
+  assert.throws(() => transferPair(db, {
+    id: "transfer-reversed-fee-pair",
+    outflowBankFactId: "transfer-fee-out",
+    inflowBankFactId: "transfer-fee-in",
+    feeObligationId: reversedFee,
+  }), /confirmed internal transfer requires effective proven fee in same privacy boundary/);
+
+  const privateFee = obligation(db, {
+    id: "transfer-fee-private",
+    direction: "payable",
+    amount: 1_000,
+    obligationType: "bank_fee",
+    sensitivity: "manager_private",
+  });
+  assert.throws(() => transferPair(db, {
+    id: "transfer-private-fee-pair",
+    outflowBankFactId: "transfer-fee-out",
+    inflowBankFactId: "transfer-fee-in",
+    feeObligationId: privateFee,
+  }), /confirmed internal transfer requires effective proven fee in same privacy boundary/);
+
+  bankFact(db, { id: "transfer-later-corrected-out", accountId: source, direction: "outflow", amount: 200_000 });
+  bankFact(db, { id: "transfer-later-corrected-in", accountId: destination, direction: "inflow", amount: 200_000 });
+  transferPair(db, {
+    id: "transfer-later-corrected-pair",
+    outflowBankFactId: "transfer-later-corrected-out",
+    inflowBankFactId: "transfer-later-corrected-in",
+  });
+  assert.equal(db.prepare(`SELECT effective_state FROM finance_internal_transfer_pair_effective_states_v2
+    WHERE id='transfer-later-corrected-pair'`).get().effective_state, "confirmed");
+  bankFact(db, {
+    id: "transfer-later-corrected-out-current",
+    accountId: source,
+    direction: "outflow",
+    amount: 200_000,
+    supersedes: "transfer-later-corrected-out",
+    parserVersion: "2.0.0",
+  });
+  assert.equal(db.prepare(`SELECT effective_state FROM finance_internal_transfer_pair_effective_states_v2
+    WHERE id='transfer-later-corrected-pair'`).get().effective_state, "invalid_bank_lineage");
+  assert.throws(() => db.prepare(`UPDATE finance_internal_transfer_pairs_v2
+    SET pair_state='superseded',revision=1 WHERE id='transfer-later-corrected-pair'`).run(),
+  /superseded internal transfer state requires canonical successor/);
+  assert.throws(() => db.prepare(`UPDATE finance_internal_transfer_pairs_v2
+    SET pair_state='reversed',revision=1 WHERE id='transfer-later-corrected-pair'`).run(),
+  /reversed internal transfer state requires canonical reversal/);
+
+  bankFact(db, { id: "transfer-supersede-out", accountId: source, direction: "outflow", amount: 300_000 });
+  bankFact(db, { id: "transfer-supersede-in", accountId: destination, direction: "inflow", amount: 300_000 });
+  transferPair(db, {
+    id: "transfer-supersede-old",
+    outflowBankFactId: "transfer-supersede-out",
+    inflowBankFactId: "transfer-supersede-in",
+  });
+  bankFact(db, { id: "transfer-unrelated-out", accountId: source, direction: "outflow", amount: 300_000 });
+  bankFact(db, { id: "transfer-unrelated-in", accountId: destination, direction: "inflow", amount: 300_000 });
+  assert.throws(() => transferPair(db, {
+    id: "transfer-unrelated-successor",
+    outflowBankFactId: "transfer-unrelated-out",
+    inflowBankFactId: "transfer-unrelated-in",
+    supersedes: "transfer-supersede-old",
+  }), /incompatible internal transfer supersession lineage/);
+  transferPair(db, {
+    id: "transfer-supersede-current",
+    outflowBankFactId: "transfer-supersede-out",
+    inflowBankFactId: "transfer-supersede-in",
+    supersedes: "transfer-supersede-old",
+  });
+  assert.deepEqual(
+    db.prepare(`SELECT id,effective_state FROM finance_internal_transfer_pair_effective_states_v2
+      WHERE id IN ('transfer-supersede-old','transfer-supersede-current') ORDER BY id`).all().map(plain),
+    [
+      { id: "transfer-supersede-current", effective_state: "confirmed" },
+      { id: "transfer-supersede-old", effective_state: "superseded" },
+    ],
+  );
+  db.prepare(`UPDATE finance_internal_transfer_pairs_v2
+    SET pair_state='superseded',revision=1 WHERE id='transfer-supersede-old'`).run();
+
+  bankFact(db, { id: "transfer-reverse-out", accountId: source, direction: "outflow", amount: 400_000 });
+  bankFact(db, { id: "transfer-reverse-in", accountId: destination, direction: "inflow", amount: 400_000 });
+  transferPair(db, {
+    id: "transfer-reverse-old",
+    outflowBankFactId: "transfer-reverse-out",
+    inflowBankFactId: "transfer-reverse-in",
+  });
+  transferPair(db, {
+    id: "transfer-reversal-marker",
+    outflowBankFactId: "transfer-reverse-out",
+    inflowBankFactId: "transfer-reverse-in",
+    reversalOf: "transfer-reverse-old",
+  });
+  assert.deepEqual(
+    db.prepare(`SELECT id,effective_state FROM finance_internal_transfer_pair_effective_states_v2
+      WHERE id IN ('transfer-reverse-old','transfer-reversal-marker') ORDER BY id`).all().map(plain),
+    [
+      { id: "transfer-reversal-marker", effective_state: "lineage_reversal" },
+      { id: "transfer-reverse-old", effective_state: "reversed" },
+    ],
+  );
+  db.prepare(`UPDATE finance_internal_transfer_pairs_v2
+    SET pair_state='reversed',revision=1 WHERE id='transfer-reverse-old'`).run();
+});
+
 test("Manager-Private facts, details, evidence, obligations, and allocations do not change general result cardinality", () => {
   const db = fullDb();
   const owner = party(db, "party-private-owner");
@@ -660,6 +1003,108 @@ test("Manager-Private facts, details, evidence, obligations, and allocations do 
     plain(db.prepare("SELECT obligation_count,payable_rial FROM finance_current_accounts_general_v2 WHERE party_id=?").get(currentParty)),
     { obligation_count: 1, payable_rial: 100_000 },
   );
+});
+
+test("account and raw-row corrections preserve history with one compatible effective interpretation", () => {
+  const db = fullDb();
+  const owner = party(db, "party-correction-owner");
+  const canonicalIdentityKey = "canonical-account:correction";
+  const identifierFingerprint = "identifier:correction";
+  account(db, "account-correction-old", owner, "financial", {
+    canonicalIdentityKey,
+    identifierFingerprint,
+  });
+  assert.throws(() => account(db, "account-direct-superseded", owner, "financial", {
+    status: "superseded",
+  }), /superseded account state requires canonical successor/);
+  assert.throws(() => account(db, "account-unrelated-successor", owner, "financial", {
+    canonicalIdentityKey: "canonical-account:unrelated",
+    identifierFingerprint: "identifier:unrelated",
+    supersedes: "account-correction-old",
+  }), /incompatible financial account supersession lineage/);
+  account(db, "account-correction-current", owner, "financial", {
+    canonicalIdentityKey,
+    identifierFingerprint,
+    supersedes: "account-correction-old",
+  });
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_accounts_v2 WHERE canonical_identity_key=?").get(canonicalIdentityKey).c, 2);
+  assert.deepEqual(
+    db.prepare(`SELECT id,effective_state FROM finance_account_effective_states_v2
+      WHERE canonical_identity_key=? ORDER BY id`).all(canonicalIdentityKey).map(plain),
+    [
+      { id: "account-correction-current", effective_state: "active" },
+      { id: "account-correction-old", effective_state: "superseded" },
+    ],
+  );
+  assert.equal(db.prepare(`SELECT COUNT(*) c FROM finance_account_effective_states_v2
+    WHERE canonical_identity_key=? AND effective_state<>'superseded'`).get(canonicalIdentityKey).c, 1);
+  assert.throws(() => account(db, "account-duplicate-current", owner, "financial", {
+    canonicalIdentityKey,
+    identifierFingerprint,
+  }), /financial account canonical identity already exists/);
+  assert.throws(() => account(db, "account-duplicate-fingerprint", owner, "financial", {
+    canonicalIdentityKey: "canonical-account:different",
+    identifierFingerprint,
+  }), /financial account identifier fingerprint already exists/);
+
+  const rawAccount = account(db, "account-raw-correction", owner);
+  bankFact(db, {
+    id: "bank-raw-old",
+    accountId: rawAccount,
+    direction: "inflow",
+    amount: 100_000,
+    sourceIdentity: "raw-source:statement-a:row-17",
+    artifactHash: "sha256:statement-a",
+    rowKey: "17",
+    rowHash: "sha256:raw-row-17",
+    sourceFingerprint: "sha256:interpretation-v1",
+  });
+  bankFact(db, {
+    id: "bank-raw-current",
+    accountId: rawAccount,
+    direction: "inflow",
+    amount: 80_000,
+    supersedes: "bank-raw-old",
+    sourceFingerprint: "sha256:interpretation-v1",
+    parserVersion: "2.0.0",
+  });
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM finance_bank_facts_v2 WHERE source_identity_key='raw-source:statement-a:row-17'").get().c, 2);
+  assert.deepEqual(
+    db.prepare(`SELECT id,effective_state FROM finance_bank_fact_effective_states_v2
+      WHERE source_identity_key='raw-source:statement-a:row-17' ORDER BY id`).all().map(plain),
+    [
+      { id: "bank-raw-current", effective_state: "active" },
+      { id: "bank-raw-old", effective_state: "superseded" },
+    ],
+  );
+  assert.equal(db.prepare(`SELECT COUNT(*) c FROM finance_bank_fact_effective_states_v2
+    WHERE source_identity_key='raw-source:statement-a:row-17' AND effective_state='active'`).get().c, 1);
+  assert.throws(() => bankFact(db, {
+    id: "bank-raw-duplicate-active",
+    accountId: rawAccount,
+    direction: "inflow",
+    amount: 80_000,
+    sourceIdentity: "raw-source:statement-a:row-17",
+  }), /bank source identity already has canonical interpretation/);
+  assert.throws(() => bankFact(db, {
+    id: "bank-raw-duplicate-fingerprint",
+    accountId: rawAccount,
+    direction: "inflow",
+    amount: 80_000,
+    sourceIdentity: "raw-source:independent",
+    sourceFingerprint: "sha256:interpretation-v1",
+  }), /bank source fingerprint already has canonical interpretation/);
+  assert.throws(() => bankFact(db, {
+    id: "bank-raw-unrelated-successor",
+    accountId: rawAccount,
+    direction: "inflow",
+    amount: 70_000,
+    supersedes: "bank-raw-old",
+    sourceIdentity: "raw-source:unrelated",
+    artifactHash: "sha256:unrelated",
+    rowKey: "99",
+    sourceFingerprint: "sha256:unrelated",
+  }), /incompatible bank fact supersession lineage/);
 });
 
 test("idempotency keys conflict deterministically and revisions cannot skip", () => {
