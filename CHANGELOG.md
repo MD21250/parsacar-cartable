@@ -10,6 +10,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Fixed
 
+- Require exact Open Commitment-to-obligation resolution lineage, auditable approved Provider Claim source/evidence lineage, and reason/source/evidence on approved corrections while preserving supersession and previous-amount history.
 - Preserve the authoritative gross bank movement while exposing allocated, unallocated and inconsistent amounts separately; any residual now remains review-required and blocks the “ready for Sepidar control” state until the full bank amount is accounted for.
 - Add a synthetic regression fixture for an economic payment with a small residual, without modifying any historical bank or master-review row.
 

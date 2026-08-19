@@ -14,12 +14,13 @@ This document freezes the schema-free Provider / Chagini V2 boundary against the
 | Provider concept | Finance 0034 target | Frozen mapping |
 | --- | --- | --- |
 | Pending/rejected Provider Claim | none | Provider-domain fact only. It must not emit or consume an effective Finance obligation. |
-| First approved/partially approved claim | finance_obligations_v2 | record_kind=claim, direction=payable, obligation_type=provider_service_claim, recognition_state=confirmed, effect_type=recognition. |
-| Changed approved claim record | finance_obligations_v2 | A new effect_type=correction row with supersedes_obligation_id. Previous approval state and amount are explicit evidence; no in-place amount edit. |
+| First approved/partially approved claim | finance_obligations_v2 | record_kind=claim, direction=payable, obligation_type=provider_service_claim, recognition_state=confirmed, effect_type=recognition. The exact Provider Claim ID, typed claim/invoice/evidence source reference, and evidence records cross the boundary explicitly. |
+| Changed approved claim record | finance_obligations_v2 | A new effect_type=correction row with supersedes_obligation_id. Previous approval state/amount, correction reason, correction source, and correction evidence are mandatory; no in-place amount edit. |
 | Claim Party roles | finance_obligation_parties_v2 | Provider Party is explicitly provider, creditor, and current_account_party; debtor, payer, recipient, and beneficiary remain separate and are never inferred. |
 | Provider/service roles | Provider contract | Provider, performer, invoice issuer, payer, recipient, customer relationship owner, and service responsible are independently assigned. |
 | Ownership cycle | finance_obligation_cycles_v2 / finance_commitment_cycles_v2 | A V1 claim references exactly one service order and one ownership_cycle_id; multi-job/multi-cycle claims are rejected explicitly. |
 | Open Commitment | finance_open_commitments_v2 | Exact states are confirmed, estimated, and unpriced. Unpriced means absent/null money, never zero. |
+| Open Commitment resolution | finance_open_commitments_v2.resolved_obligation_id | Resolution carries the exact commitment_id and confirmed obligation_id plus the recorded Provider Profile/Party, service_order_id, vehicle_asset_id, and ownership_cycle_id as cross-checks. None may be inferred to discover a commitment. |
 | Commitment lineage | supersedes_commitment_id / reversal_of_commitment_id | Corrections and reversals are append-only and mutually exclusive. |
 | Settlement | finance_allocations_v2 | An intent connects an existing active canonical outflow Bank Fact to an approved payable obligation using positive integer IRR. |
 | Paid/outstanding | finance_obligation_balances_v2 | Finance projection only: paid is effective allocated money and outstanding is the current effective residual obligation. |
@@ -46,8 +47,8 @@ No role is inferred from another role. One Party may occupy multiple business ro
 ## Claim lifecycle and component split
 
 1. Pending and rejected claims stay in Provider domain and carry financeDisposition; they create no Finance obligation.
-2. First approval emits a confirmed payable recognition using approved money.
-3. A subsequent approved record requires Finance correction/supersession lineage. The prior approval state and amount are explicit transition evidence.
+2. First approval emits a confirmed payable recognition using approved money and explicit typed claim/invoice/evidence source lineage. The source Provider Claim ID must exactly equal the approved claim identity.
+3. A subsequent approved record requires Finance correction/supersession lineage. The prior approval state/amount and correction reason/source/evidence are explicit transition evidence.
 4. Settlement can target only approved or partially_approved claims and their exact canonical obligation IDs.
 5. Superseded, reversed, or lineage-reversal obligations cannot project paid/outstanding values.
 
@@ -65,6 +66,8 @@ V1 deliberately rejects multi-job/multi-cycle fields. Supporting aggregate provi
 Completed-work evidence is mandatory and contains an explicit evidence ID, kind, and source reference. Follow-up owner subject and a valid ISO due date or offset-aware instant are mandatory.
 
 Provider emits the evidence and commitment intent. Provider cannot send closeImpact, closeDecision, or closePolicy. Finance alone decides whether unresolved commitments block close, warn, or permit close, and owns the final policy/audit behavior.
+
+When a confirmed obligation resolves an Open Commitment, the resolution intent preserves the exact commitment identity and exact obligation identity. Provider Profile/Party, service order, vehicle asset, and ownership cycle are supplied as explicit recorded references and validated only as equality cross-checks; they are never used to search for or infer which commitment should resolve.
 
 ## Settlement and residual rules
 

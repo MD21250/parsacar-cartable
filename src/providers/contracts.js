@@ -61,6 +61,11 @@ export const FINANCE_OBLIGATION_EFFECT_TYPES = Object.freeze(["recognition", "co
 export const FINANCE_ALLOCATION_EFFECT_TYPES = Object.freeze(["apply", "reversal"]);
 export const SERVICE_LINEAGE_KINDS = Object.freeze(["correction", "rework", "warranty"]);
 export const PROVIDER_CLAIM_COMPONENT_KINDS = Object.freeze(["labor", "parts"]);
+export const PROVIDER_CLAIM_SOURCE_TYPES = Object.freeze([
+  "provider_claim",
+  "provider_invoice",
+  "provider_evidence",
+]);
 export const PROVIDER_EVIDENCE_KINDS = Object.freeze([
   "work_completion",
   "provider_invoice",
@@ -477,6 +482,164 @@ function financeObligationLineage(input, obligationId) {
   });
 }
 
+function providerSourcePointerContract(input, field, requiredCode) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ContractViolation(requiredCode, field + " is required", 400, { field });
+  }
+  const sourceHash = optionalString(
+    input.sourceHash,
+    "PROVIDER_SOURCE_HASH_INVALID",
+    field + ".sourceHash",
+  );
+  return Object.freeze({
+    sourceType: requiredEnum(
+      input.sourceType,
+      PROVIDER_CLAIM_SOURCE_TYPES,
+      "PROVIDER_SOURCE_TYPE_UNSUPPORTED",
+      field + ".sourceType",
+    ),
+    sourceReference: requiredString(
+      input.sourceReference,
+      "PROVIDER_SOURCE_REFERENCE_REQUIRED",
+      field + ".sourceReference",
+    ),
+    ...(sourceHash ? { sourceHash } : {}),
+  });
+}
+
+function providerClaimSourceLineageContract(input, providerClaimId) {
+  const source = providerSourcePointerContract(
+    input,
+    "claimSourceLineage",
+    "PROVIDER_CLAIM_SOURCE_LINEAGE_REQUIRED",
+  );
+  const sourceClaimId = requiredString(
+    input.providerClaimId,
+    "PROVIDER_CLAIM_SOURCE_ID_REQUIRED",
+    "claimSourceLineage.providerClaimId",
+  );
+  if (sourceClaimId !== providerClaimId) {
+    throw new ContractViolation(
+      "PROVIDER_CLAIM_SOURCE_ID_MISMATCH",
+      "claim source lineage must preserve the exact Provider Claim identity",
+      409,
+      { providerClaimId, sourceClaimId },
+    );
+  }
+  return Object.freeze({
+    providerClaimId: sourceClaimId,
+    ...source,
+    evidence: providerEvidenceContract(input.evidence, "claimSourceLineage.evidence"),
+  });
+}
+
+function correctionLineageContract(input, effectType) {
+  const correctionReason = optionalString(
+    input?.correctionReason,
+    "PROVIDER_CORRECTION_REASON_INVALID",
+    "financeObligation.correctionReason",
+  );
+  const correctionSource = input?.correctionSource == null
+    ? undefined
+    : providerSourcePointerContract(
+      input.correctionSource,
+      "financeObligation.correctionSource",
+      "PROVIDER_CORRECTION_SOURCE_REQUIRED",
+    );
+  const correctionEvidence = input?.correctionEvidence == null
+    ? undefined
+    : providerEvidenceContract(
+      input.correctionEvidence,
+      "financeObligation.correctionEvidence",
+    );
+  if (effectType === "correction") {
+    if (!correctionReason) {
+      throw new ContractViolation(
+        "PROVIDER_CORRECTION_REASON_REQUIRED",
+        "approved corrections require an explicit correction reason",
+      );
+    }
+    if (!correctionSource) {
+      throw new ContractViolation(
+        "PROVIDER_CORRECTION_SOURCE_REQUIRED",
+        "approved corrections require an explicit correction source",
+      );
+    }
+    if (!correctionEvidence) {
+      throw new ContractViolation(
+        "PROVIDER_CORRECTION_EVIDENCE_REQUIRED",
+        "approved corrections require explicit correction evidence",
+      );
+    }
+  } else if (correctionReason || correctionSource || correctionEvidence) {
+    throw new ContractViolation(
+      "PROVIDER_CORRECTION_LINEAGE_NOT_ALLOWED",
+      "correction reason, source and evidence are allowed only on a Finance correction",
+    );
+  }
+  return Object.freeze({
+    ...(correctionReason ? { correctionReason } : {}),
+    ...(correctionSource ? { correctionSource } : {}),
+    ...(correctionEvidence ? { correctionEvidence } : {}),
+  });
+}
+
+function openCommitmentResolutionLineageContract(input, obligationId, claimServiceOrderRef) {
+  if (input == null) return undefined;
+  if (typeof input !== "object" || Array.isArray(input)) {
+    throw new ContractViolation(
+      "OPEN_COMMITMENT_RESOLUTION_LINEAGE_REQUIRED",
+      "open commitment resolution lineage must be explicit",
+    );
+  }
+  const commitmentId = requiredString(
+    input.commitmentId,
+    "OPEN_COMMITMENT_RESOLUTION_ID_REQUIRED",
+    "financeObligation.openCommitmentResolution.commitmentId",
+  );
+  const resolvedObligationId = requiredString(
+    input.resolvedObligationId,
+    "OPEN_COMMITMENT_RESOLVED_OBLIGATION_ID_REQUIRED",
+    "financeObligation.openCommitmentResolution.resolvedObligationId",
+  );
+  if (resolvedObligationId !== obligationId) {
+    throw new ContractViolation(
+      "OPEN_COMMITMENT_RESOLVED_OBLIGATION_MISMATCH",
+      "open commitment resolution must reference the exact confirmed Finance obligation",
+      409,
+      { obligationId, resolvedObligationId },
+    );
+  }
+  const commitmentServiceOrderRef = canonicalServiceOrderRef(
+    input.serviceOrderRef,
+    "financeObligation.openCommitmentResolution.serviceOrderRef",
+  );
+  if (
+    commitmentServiceOrderRef.serviceOrderId !== claimServiceOrderRef.serviceOrderId
+    || commitmentServiceOrderRef.vehicleAssetId !== claimServiceOrderRef.vehicleAssetId
+    || commitmentServiceOrderRef.ownershipCycleId !== claimServiceOrderRef.ownershipCycleId
+    || commitmentServiceOrderRef.providerRef.providerProfileId !== claimServiceOrderRef.providerRef.providerProfileId
+    || commitmentServiceOrderRef.providerRef.providerParty.partyId !== claimServiceOrderRef.providerRef.providerParty.partyId
+  ) {
+    throw new ContractViolation(
+      "OPEN_COMMITMENT_RESOLUTION_SCOPE_MISMATCH",
+      "commitment resolution requires the exact recorded Provider, service order and ownership cycle",
+      409,
+    );
+  }
+  return Object.freeze({
+    commitmentId,
+    resolvedObligationId,
+    expectedCommitmentRevision: nonNegativeInteger(
+      input.expectedCommitmentRevision,
+      "OPEN_COMMITMENT_EXPECTED_REVISION_REQUIRED",
+      "financeObligation.openCommitmentResolution.expectedCommitmentRevision",
+    ),
+    serviceOrderRef: commitmentServiceOrderRef,
+    resolutionKind: "explicit_commitment_to_confirmed_obligation",
+  });
+}
+
 function validateClaimFinanceParties(assignments, providerPartyId) {
   for (const role of ["current_account_party", "debtor", "creditor", "provider"]) {
     requireSingleRoleParty(assignments, role, "PROVIDER_CLAIM_FINANCE_ROLE_SINGLE_REQUIRED");
@@ -598,6 +761,7 @@ export function providerClaimIntentContract(input) {
       );
     }
   }
+  const providerClaimId = requiredString(input.providerClaimId, "PROVIDER_CLAIM_ID_REQUIRED", "providerClaimId");
   const approvalState = requiredEnum(
     input.approvalState,
     PROVIDER_CLAIM_APPROVAL_STATES,
@@ -647,7 +811,7 @@ export function providerClaimIntentContract(input) {
   if (!approved) {
     return Object.freeze({
       contractVersion: PROVIDER_CONTRACT_VERSION,
-      providerClaimId: requiredString(input.providerClaimId, "PROVIDER_CLAIM_ID_REQUIRED", "providerClaimId"),
+      providerClaimId,
       scopePolicy: "single_service_order_single_ownership_cycle",
       serviceOrderRef,
       providerParty,
@@ -671,6 +835,13 @@ export function providerClaimIntentContract(input) {
   }
   const obligationId = requiredString(financeInput.obligationId, "FINANCE_OBLIGATION_ID_REQUIRED", "financeObligation.obligationId");
   const lineage = financeObligationLineage(financeInput, obligationId);
+  const claimSourceLineage = providerClaimSourceLineageContract(input.claimSourceLineage, providerClaimId);
+  const correctionLineage = correctionLineageContract(financeInput, lineage.effectType);
+  const openCommitmentResolution = openCommitmentResolutionLineageContract(
+    financeInput.openCommitmentResolution,
+    obligationId,
+    serviceOrderRef,
+  );
   const financePartyAssignments = providerFinancePartyAssignments(financeInput.partyAssignments);
   validateClaimFinanceParties(financePartyAssignments, providerParty.partyId);
   const sensitivity = requiredEnum(
@@ -716,7 +887,7 @@ export function providerClaimIntentContract(input) {
 
   return Object.freeze({
     contractVersion: PROVIDER_CONTRACT_VERSION,
-    providerClaimId: requiredString(input.providerClaimId, "PROVIDER_CLAIM_ID_REQUIRED", "providerClaimId"),
+    providerClaimId,
     scopePolicy: "single_service_order_single_ownership_cycle",
     serviceOrderRef,
     providerParty,
@@ -726,6 +897,7 @@ export function providerClaimIntentContract(input) {
     requestedAmount,
     approvedAmount,
     components,
+    claimSourceLineage,
     financeObligation: Object.freeze({
       obligationId,
       recordKind: "claim",
@@ -749,7 +921,13 @@ export function providerClaimIntentContract(input) {
         attributedAmount: approvedAmount,
         attributionState: "linked",
       }),
+      sourceType: claimSourceLineage.sourceType,
+      sourceReference: claimSourceLineage.sourceReference,
+      ...(claimSourceLineage.sourceHash ? { sourceHash: claimSourceLineage.sourceHash } : {}),
+      claimSourceLineage,
+      ...(openCommitmentResolution ? { openCommitmentResolution } : {}),
       ...lineage,
+      ...correctionLineage,
     }),
     actors: governance.actors,
     proposer: governance.proposer,
@@ -856,21 +1034,21 @@ function commitmentLineage(input, commitmentId) {
   });
 }
 
-function providerEvidenceContract(input) {
-  return Object.freeze(requiredArray(input, "PROVIDER_EVIDENCE_REQUIRED", "evidence").map((entry, index) => {
-    const field = "evidence[" + index + "]";
+function providerEvidenceContract(input, field = "evidence") {
+  return Object.freeze(requiredArray(input, "PROVIDER_EVIDENCE_REQUIRED", field).map((entry, index) => {
+    const entryField = field + "[" + index + "]";
     return Object.freeze({
-      evidenceId: requiredString(entry?.evidenceId, "PROVIDER_EVIDENCE_ID_REQUIRED", field + ".evidenceId"),
+      evidenceId: requiredString(entry?.evidenceId, "PROVIDER_EVIDENCE_ID_REQUIRED", entryField + ".evidenceId"),
       evidenceKind: requiredEnum(
         entry?.evidenceKind,
         PROVIDER_EVIDENCE_KINDS,
         "PROVIDER_EVIDENCE_KIND_UNSUPPORTED",
-        field + ".evidenceKind",
+        entryField + ".evidenceKind",
       ),
       sourceReference: requiredString(
         entry?.sourceReference,
         "PROVIDER_EVIDENCE_SOURCE_REQUIRED",
-        field + ".sourceReference",
+        entryField + ".sourceReference",
       ),
     });
   }));

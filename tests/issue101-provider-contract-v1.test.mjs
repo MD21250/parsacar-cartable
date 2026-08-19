@@ -7,6 +7,7 @@ import { ContractViolation, assertCurrentRevision, resolveIdempotentReplay } fro
 import {
   FINANCE_ACCESS_SCOPES,
   OPEN_COMMITMENT_AMOUNT_STATES,
+  PROVIDER_CLAIM_SOURCE_TYPES,
   PROVIDER_FINANCE_PORT_METHODS,
   PROVIDER_SERVICE_MODES,
   assertServiceOrderCycle,
@@ -107,6 +108,20 @@ function components({ approvedLabor, approvedParts } = {}) {
     },
   ];
 }
+function claimSourceLineage(overrides = {}) {
+  return {
+    providerClaimId: "provider-claim-101",
+    sourceType: "provider_invoice",
+    sourceReference: "provider-invoice-101",
+    sourceHash: "synthetic-provider-invoice-101-hash",
+    evidence: [{
+      evidenceId: "claim-evidence-101",
+      evidenceKind: "provider_invoice",
+      sourceReference: "provider-invoice-101",
+    }],
+    ...overrides,
+  };
+}
 function serviceOrder(mode = "provider_led_invoice_facilitation", overrides = {}) {
   return externalServiceOrderContract({
     ...serviceOrderRef(),
@@ -148,6 +163,7 @@ function approvedClaim(overrides = {}) {
     requestedAmount: money(100_000_000),
     approvedAmount: money(90_000_000),
     components: components({ approvedLabor: 50_000_000, approvedParts: 40_000_000 }),
+    claimSourceLineage: claimSourceLineage(),
     financeObligation: {
       obligationId: "finance-provider-claim-101-v1",
       effectType: "recognition",
@@ -172,10 +188,30 @@ function correctedClaim(overrides = {}) {
     requestedAmount: money(100_000_000),
     approvedAmount: money(80_000_000),
     components: components({ approvedLabor: 40_000_000, approvedParts: 40_000_000 }),
+    claimSourceLineage: claimSourceLineage({
+      sourceReference: "provider-invoice-101-correction",
+      sourceHash: "synthetic-provider-invoice-101-correction-hash",
+      evidence: [{
+        evidenceId: "claim-evidence-101-correction",
+        evidenceKind: "provider_invoice",
+        sourceReference: "provider-invoice-101-correction",
+      }],
+    }),
     financeObligation: {
       obligationId: "finance-provider-claim-101-v2",
       effectType: "correction",
       supersedesObligationId: "finance-provider-claim-101-v1",
+      correctionReason: "approved amount corrected to the reviewed provider invoice",
+      correctionSource: {
+        sourceType: "provider_invoice",
+        sourceReference: "provider-invoice-101-correction",
+        sourceHash: "synthetic-provider-invoice-101-correction-hash",
+      },
+      correctionEvidence: [{
+        evidenceId: "correction-evidence-101",
+        evidenceKind: "provider_invoice",
+        sourceReference: "provider-invoice-101-correction",
+      }],
       sensitivity: "financial",
       partyAssignments: claimFinanceParties(),
     },
@@ -404,6 +440,49 @@ test("first approval is recognition; later approved records require correction/s
     violation("PREVIOUS_APPROVED_AMOUNT_REQUIRED"));
 });
 
+test("approved and partially-approved claims carry explicit claim/invoice/evidence source lineage", () => {
+  assert.deepEqual(PROVIDER_CLAIM_SOURCE_TYPES, ["provider_claim", "provider_invoice", "provider_evidence"]);
+  for (const approvalState of ["approved", "partially_approved"]) {
+    const claim = approvedClaim({ approvalState });
+    assert.equal(claim.claimSourceLineage.providerClaimId, claim.providerClaimId);
+    assert.equal(claim.claimSourceLineage.sourceType, "provider_invoice");
+    assert.equal(claim.claimSourceLineage.sourceReference, "provider-invoice-101");
+    assert.equal(claim.claimSourceLineage.evidence[0].evidenceId, "claim-evidence-101");
+    assert.equal(claim.financeObligation.sourceReference, "provider-invoice-101");
+    assert.equal(claim.financeObligation.claimSourceLineage, claim.claimSourceLineage);
+  }
+  assert.throws(() => approvedClaim({ claimSourceLineage: undefined }),
+    violation("PROVIDER_CLAIM_SOURCE_LINEAGE_REQUIRED"));
+  assert.throws(() => approvedClaim({
+    claimSourceLineage: claimSourceLineage({ providerClaimId: "provider-claim-other" }),
+  }), violation("PROVIDER_CLAIM_SOURCE_ID_MISMATCH", 409));
+  assert.throws(() => approvedClaim({
+    claimSourceLineage: claimSourceLineage({ evidence: [] }),
+  }), violation("PROVIDER_EVIDENCE_REQUIRED"));
+});
+
+test("approved correction requires reason, correction source/evidence, supersession, and previous amount", () => {
+  const correction = correctedClaim();
+  assert.equal(correction.financeObligation.correctionReason,
+    "approved amount corrected to the reviewed provider invoice");
+  assert.equal(correction.financeObligation.correctionSource.sourceReference,
+    "provider-invoice-101-correction");
+  assert.equal(correction.financeObligation.correctionEvidence[0].evidenceId,
+    "correction-evidence-101");
+  assert.equal(correction.financeObligation.supersedesObligationId,
+    "finance-provider-claim-101-v1");
+  assert.equal(correction.previousApprovedAmount.amountRial, 90_000_000);
+  assert.throws(() => correctedClaim({
+    financeObligation: { ...correctedClaim().financeObligation, correctionReason: undefined },
+  }), violation("PROVIDER_CORRECTION_REASON_REQUIRED"));
+  assert.throws(() => correctedClaim({
+    financeObligation: { ...correctedClaim().financeObligation, correctionSource: undefined },
+  }), violation("PROVIDER_CORRECTION_SOURCE_REQUIRED"));
+  assert.throws(() => correctedClaim({
+    financeObligation: { ...correctedClaim().financeObligation, correctionEvidence: undefined },
+  }), violation("PROVIDER_CORRECTION_EVIDENCE_REQUIRED"));
+});
+
 test("mixed labor/parts claims expose Inventory-safe cost recognition split", () => {
   const breakdown = approvedClaim().financeObligation.componentCostBreakdown;
   assert.deepEqual(breakdown.map(({ componentKind, costRecognition }) => [componentKind, costRecognition]), [
@@ -561,6 +640,59 @@ test("Open Commitment requires evidence and follow-up; Finance owns close policy
     violation("COMMITMENT_FOLLOW_UP_DUE_INVALID"));
   assert.throws(() => openCommitmentIntentContract(commitmentInput({ closeImpact: "block" })),
     violation("PROVIDER_CLOSE_POLICY_FORBIDDEN"));
+});
+
+test("Open Commitment resolution preserves exact commitment-to-obligation lineage", () => {
+  const claim = approvedClaim({
+    financeObligation: {
+      ...approvedClaim().financeObligation,
+      openCommitmentResolution: {
+        commitmentId: "commitment-101",
+        resolvedObligationId: "finance-provider-claim-101-v1",
+        expectedCommitmentRevision: 2,
+        serviceOrderRef: serviceOrderRef(),
+      },
+    },
+  });
+  assert.deepEqual(claim.financeObligation.openCommitmentResolution, {
+    commitmentId: "commitment-101",
+    resolvedObligationId: "finance-provider-claim-101-v1",
+    expectedCommitmentRevision: 2,
+    serviceOrderRef: serviceOrderRef(),
+    resolutionKind: "explicit_commitment_to_confirmed_obligation",
+  });
+  assert.throws(() => approvedClaim({
+    financeObligation: {
+      ...approvedClaim().financeObligation,
+      openCommitmentResolution: {
+        resolvedObligationId: "finance-provider-claim-101-v1",
+        expectedCommitmentRevision: 2,
+        serviceOrderRef: serviceOrderRef(),
+      },
+    },
+  }), violation("OPEN_COMMITMENT_RESOLUTION_ID_REQUIRED"));
+  assert.throws(() => approvedClaim({
+    financeObligation: {
+      ...approvedClaim().financeObligation,
+      openCommitmentResolution: {
+        commitmentId: "commitment-101",
+        resolvedObligationId: "finance-provider-claim-other",
+        expectedCommitmentRevision: 2,
+        serviceOrderRef: serviceOrderRef(),
+      },
+    },
+  }), violation("OPEN_COMMITMENT_RESOLVED_OBLIGATION_MISMATCH", 409));
+  assert.throws(() => approvedClaim({
+    financeObligation: {
+      ...approvedClaim().financeObligation,
+      openCommitmentResolution: {
+        commitmentId: "commitment-101",
+        resolvedObligationId: "finance-provider-claim-101-v1",
+        expectedCommitmentRevision: 2,
+        serviceOrderRef: serviceOrderRef({ ownershipCycleId: "cycle-a-3" }),
+      },
+    },
+  }), violation("OPEN_COMMITMENT_RESOLUTION_SCOPE_MISMATCH", 409));
 });
 
 test("unknown completed-work cost is unpriced/null, never zero", () => {
