@@ -6,10 +6,12 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Add the local-only R1 G05 backend closeout spine: membership/role/capability/object-scope authorization, canonical event revisions and projections, recoverable content-hashed D1/R2 attachment linkage, Finance Core V2 obligation/bank/allocation APIs, Party and inventory-aware vehicle-profit evidence trace, and an atomically guarded immutable idempotent closeout receipt.
 - Add the Issue #99 Finance Core V2 persistence foundation for explicit obligations/claims, financial accounts, bank facts, many-to-many allocations, residuals, open commitments, internal transfers, cycle attribution, idempotency/revision receipts, non-destructive audit, and Manager-Private storage isolation without legacy backfill or runtime cutover.
 
 ### Fixed
 
+- Separate canonical Event recorder, performer, task assignee, business date and recorded time; reject alternate-key duplicate G05 economic sources at the database boundary; bind synthetic PB-01 Bank Facts to server-owned account provenance; and keep Finance read-only for Event creation/correction.
 - Preserve the authoritative gross bank movement while exposing allocated, unallocated and inconsistent amounts separately; any residual now remains review-required and blocks the “ready for Sepidar control” state until the full bank amount is accounted for.
 - Add a synthetic regression fixture for an economic payment with a small residual, without modifying any historical bank or master-review row.
 
@@ -20,6 +22,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Security
 
+- Enforce R1 G05 finance and server-derived attachment authorization in the Worker/API, revalidate current R2 bytes before evidence use, block ordinary post-close mutations, and return a uniform unavailable response to technical/self-service roles so protected amounts, identifiers, metadata, bytes, counts, and existence are not disclosed.
 - Hardened the recurring Production D1 backup workflow so Wrangler export output is captured on the runner and URL-shaped values are redacted before any failure log is emitted.
 - Kept all 2,318 uncertain master-review rows outside repository maintenance: no automatic resolution, merge, deletion, re-import or canonicalization.
 

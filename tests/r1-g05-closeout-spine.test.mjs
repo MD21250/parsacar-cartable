@@ -1,0 +1,986 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import worker from "../worker/index.ts";
+import { handleR1G05Api, R1_G05_CAPABILITIES, R1_G05_ROLES } from "../src/r1-g05-closeout-spine.js";
+
+const root = path.resolve(import.meta.dirname, "..");
+const drizzleDir = path.join(root, "drizzle");
+const candidateMigration = "0036_r1_g05_closeout_spine.sql";
+const baseMigrations = fs.readdirSync(drizzleDir)
+  .filter((name) => /^\d+.*\.sql$/.test(name) && Number(name.slice(0, 4)) <= 34)
+  .sort();
+const ORGANIZATION_ID = "synthetic-parsacar-r1";
+
+function migrationSql(file) {
+  return fs.readFileSync(path.join(drizzleDir, file), "utf8").replaceAll("--> statement-breakpoint", ";");
+}
+
+function baseDb() {
+  const raw = new DatabaseSync(":memory:");
+  raw.exec("PRAGMA foreign_keys=ON");
+  for (const file of baseMigrations) raw.exec(migrationSql(file));
+  return raw;
+}
+
+function candidateDb() {
+  const raw = baseDb();
+  raw.exec(migrationSql(candidateMigration));
+  return { raw, DB: new D1Database(raw) };
+}
+
+class D1Statement {
+  constructor(raw, sql, args = []) { this.raw = raw; this.sql = sql; this.args = args; }
+  bind(...args) { return new D1Statement(this.raw, this.sql, args); }
+  async first(column) {
+    const row = this.raw.prepare(this.sql).get(...this.args) ?? null;
+    return column == null ? row : row?.[column] ?? null;
+  }
+  async all() { return { results: this.raw.prepare(this.sql).all(...this.args) }; }
+  async run() {
+    const result = this.raw.prepare(this.sql).run(...this.args);
+    return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
+  }
+}
+
+class D1Database {
+  constructor(raw) {
+    this.raw = raw;
+    this.beforeBatch = null;
+    this.batchFailure = null;
+  }
+  prepare(sql) { return new D1Statement(this.raw, sql); }
+  withSession(bookmark) {
+    assert.equal(bookmark, "first-primary");
+    return this;
+  }
+  failNextBatchContaining(fragment, message = "injected D1 batch failure") {
+    this.batchFailure = { fragment, message };
+  }
+  async batch(statements) {
+    const hook = this.beforeBatch;
+    this.beforeBatch = null;
+    if (hook) await hook();
+    if (this.batchFailure && statements.some((statement) => statement.sql.includes(this.batchFailure.fragment))) {
+      const failure = this.batchFailure;
+      this.batchFailure = null;
+      throw new Error(failure.message);
+    }
+    this.raw.exec("BEGIN");
+    try {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      this.raw.exec("COMMIT");
+      return results;
+    } catch (error) {
+      this.raw.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
+
+class SyntheticR2Bucket {
+  constructor() {
+    this.objects = new Map();
+    this.putCount = 0;
+    this.sequence = 0;
+    this.failNextPut = false;
+  }
+  async put(key, value, options = {}) {
+    if (this.failNextPut) {
+      this.failNextPut = false;
+      throw new Error("injected R2 put failure");
+    }
+    const body = new Uint8Array(value);
+    const version = `synthetic-version-${++this.sequence}`;
+    const etag = createHash("md5").update(body).digest("hex");
+    const sha256Bytes = options.sha256 ? new Uint8Array(options.sha256).slice() : createHash("sha256").update(body).digest();
+    this.putCount += 1;
+    this.objects.set(key, {
+      body: body.slice(), size: body.byteLength, version, etag,
+      httpMetadata: options.httpMetadata ?? {}, customMetadata: options.customMetadata ?? {},
+      checksums: { sha256: sha256Bytes.buffer.slice(sha256Bytes.byteOffset, sha256Bytes.byteOffset + sha256Bytes.byteLength) },
+    });
+    return this.head(key);
+  }
+  async head(key) {
+    const object = this.objects.get(key);
+    if (!object) return null;
+    return {
+      size: object.size, version: object.version, etag: object.etag,
+      httpMetadata: object.httpMetadata, customMetadata: object.customMetadata,
+      checksums: object.checksums,
+    };
+  }
+  async get(key) {
+    const object = this.objects.get(key);
+    if (!object) return null;
+    return {
+      ...(await this.head(key)),
+      bytes: async () => object.body.slice(),
+      arrayBuffer: async () => object.body.slice().buffer,
+    };
+  }
+}
+
+function profile(id, fullName) {
+  return { id, fullName };
+}
+
+function seedAuthorizationFoundation(raw) {
+  const roles = [
+    R1_G05_ROLES.MANAGEMENT, R1_G05_ROLES.FINANCE, R1_G05_ROLES.OPERATIONS,
+    R1_G05_ROLES.TECH_ASSIGNED, R1_G05_ROLES.SELF_SERVICE,
+  ];
+  for (const role of roles) {
+    raw.prepare("INSERT INTO authorization_roles (id,label_fa,is_active) VALUES (?,?,1)").run(role, `نقش مصنوعی ${role}`);
+  }
+  for (const capability of Object.values(R1_G05_CAPABILITIES)) {
+    const sensitivity = capability.includes("finance") || capability.includes("financial") || capability.includes("closeout") ? "financial" : "normal";
+    raw.prepare("INSERT INTO authorization_capabilities (id,description,sensitivity) VALUES (?,?,?)")
+      .run(capability, `قابلیت مصنوعی ${capability}`, sensitivity);
+  }
+  const grants = new Map([
+    [R1_G05_ROLES.MANAGEMENT, Object.values(R1_G05_CAPABILITIES)],
+    [R1_G05_ROLES.FINANCE, [
+      R1_G05_CAPABILITIES.ACCESS, R1_G05_CAPABILITIES.EVENT_READ,
+      R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_READ,
+      R1_G05_CAPABILITIES.ATTACHMENT_FINANCIAL_READ,
+      R1_G05_CAPABILITIES.ATTACHMENT_FINANCIAL_WRITE,
+      R1_G05_CAPABILITIES.FINANCE_READ, R1_G05_CAPABILITIES.FINANCE_WRITE,
+    ]],
+    [R1_G05_ROLES.OPERATIONS, [
+      R1_G05_CAPABILITIES.ACCESS, R1_G05_CAPABILITIES.EVENT_CREATE,
+      R1_G05_CAPABILITIES.EVENT_READ, R1_G05_CAPABILITIES.EVENT_CORRECT,
+      R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_READ,
+      R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_WRITE,
+    ]],
+    [R1_G05_ROLES.TECH_ASSIGNED, []],
+    [R1_G05_ROLES.SELF_SERVICE, []],
+  ]);
+  for (const [role, capabilities] of grants) {
+    for (const capability of capabilities) {
+      raw.prepare("INSERT INTO authorization_role_capabilities (role_id,capability_id) VALUES (?,?)").run(role, capability);
+    }
+  }
+}
+
+function seedIdentity(raw, id, fullName, roleId, scopes = []) {
+  raw.prepare(`INSERT OR IGNORE INTO people (id,full_name,role,access_level,active)
+    VALUES (?,?,?,'test',1)`).run(id, fullName, roleId);
+  const membershipId = `membership-${id}`;
+  raw.prepare(`INSERT INTO r1_g05_organization_memberships
+    (id,organization_id,subject_id,valid_from,assigned_by_subject_id,reason)
+    VALUES (?,?,?,'2026-01-01T00:00:00.000Z','test-authority','synthetic membership')`)
+    .run(membershipId, ORGANIZATION_ID, id);
+  raw.prepare(`INSERT INTO r1_g05_membership_role_assignments
+    (id,membership_id,role_id,valid_from,assigned_by_subject_id,reason)
+    VALUES (?,?,?,'2026-01-01T00:00:00.000Z','test-authority','synthetic role assignment')`)
+    .run(`role-assignment-${id}`, membershipId, roleId);
+  for (const [kind, objectId] of scopes) grantScope(raw, membershipId, kind, objectId);
+  return profile(id, fullName);
+}
+
+function grantScope(raw, membershipId, kind, objectId) {
+  raw.prepare(`INSERT INTO r1_g05_membership_object_scopes
+    (id,membership_id,scope_kind,object_id,valid_from,granted_by_subject_id,reason)
+    VALUES (?,?,?,?, '2026-01-01T00:00:00.000Z','test-authority','synthetic object scope')`)
+    .run(`scope-${membershipId}-${kind}-${objectId}`, membershipId, kind, objectId);
+}
+
+function seedCanonicalFixture(raw) {
+  for (const [id, name, plate, vin, last9, cycleId] of [
+    ["vehicle-g05", "خودروی مصنوعی G05", "R1-G05-TEST", "1HGCM82633A004352", "33A004352", "cycle-g05"],
+    ["vehicle-other", "خودروی مصنوعی خارج از scope", "R1-G05-OTHER", "1HGCM82633A004353", "33A004353", "cycle-other"],
+  ]) {
+    raw.prepare(`INSERT INTO vehicles
+      (id,name,plate,lifecycle_stage,status,status_tone,current_location,sold)
+      VALUES (?, ?, ?,'ورود','موجود','green','آزمایشگاه',0)`).run(id, name, plate);
+    raw.prepare(`INSERT INTO vehicle_asset_identities
+      (vehicle_id,full_vin,vin_last9,identity_status,identity_source)
+      VALUES (?,?,?,'تأییدشده','synthetic-g05')`).run(id, vin, last9);
+    raw.prepare(`INSERT INTO vehicle_ownership_cycles
+      (id,vehicle_id,cycle_number,cycle_type,opened_on,status,created_by)
+      VALUES (?,?,1,'مالکیتی','2026-08-01','فعال','synthetic-g05')`).run(cycleId, id);
+  }
+  for (const [id, name] of [
+    ["party-owner", "مالک حساب مصنوعی"], ["party-seller", "فروشنده مصنوعی"],
+    ["party-parts", "قطعه‌فروش مصنوعی"], ["party-buyer", "خریدار مصنوعی"],
+  ]) {
+    raw.prepare(`INSERT INTO contact_entities
+      (id,display_name,entity_group,identity_status,active) VALUES (?,?,'آزمایشی','تأییدشده',1)`).run(id, name);
+  }
+  raw.prepare(`INSERT INTO finance_idempotency_receipts_v2
+    (id,command_type,idempotency_key,request_fingerprint,state,target_kind,target_id,target_revision,result_hash,created_by_subject_id,completed_at)
+    VALUES ('seed-account-receipt','test.account.seed','seed-account','seed-account-hash','completed','account','account-pb01',0,'seed-account-hash','subject-finance',CURRENT_TIMESTAMP)`).run();
+  raw.prepare(`INSERT INTO finance_accounts_v2
+    (id,account_kind,display_name,legal_owner_party_id,canonical_identity_key,bank_name,masked_identifier,
+     identifier_fingerprint,privacy_class,currency,status,revision,idempotency_receipt_id,source_type,
+     source_reference,source_hash,created_by_subject_id)
+    VALUES ('account-pb01','bank','حساب مصنوعی PB-01','party-owner','synthetic:pb01','Synthetic Bank',
+      '****0001','sha256:synthetic-pb01','financial','IRR','active',0,'seed-account-receipt',
+      'synthetic_fixture','PB-01','sha256:synthetic-account','subject-finance')`).run();
+  raw.prepare(`INSERT INTO finance_idempotency_receipts_v2
+    (id,command_type,idempotency_key,request_fingerprint,state,target_kind,target_id,target_revision,result_hash,created_by_subject_id,completed_at)
+    VALUES ('seed-other-account-receipt','test.account.seed','seed-other-account','seed-other-account-hash',
+      'completed','account','account-other',0,'seed-other-account-hash','subject-finance',CURRENT_TIMESTAMP)`).run();
+  raw.prepare(`INSERT INTO finance_accounts_v2
+    (id,account_kind,display_name,legal_owner_party_id,canonical_identity_key,bank_name,masked_identifier,
+     identifier_fingerprint,privacy_class,currency,status,revision,idempotency_receipt_id,source_type,
+     source_reference,source_hash,created_by_subject_id)
+    VALUES ('account-other','bank','حساب مصنوعی غیر PB-01','party-owner','synthetic:other-account','Synthetic Other Bank',
+      '****0099','sha256:synthetic-other','financial','IRR','active',0,'seed-other-account-receipt',
+      'synthetic_fixture','OTHER-01','sha256:synthetic-other-account','subject-finance')`).run();
+  raw.prepare(`INSERT INTO inventory_items (id,name,unit,quantity,minimum_quantity)
+    VALUES (9001,'قطعه مصنوعی نصب‌شده','عدد',0,0)`).run();
+  raw.prepare(`INSERT INTO inventory_movements
+    (id,item_id,vehicle_id,movement_type,quantity,performed_by,note)
+    VALUES (9101,9001,'vehicle-g05','install',1,'عملیات مصنوعی','G05 direct installed part')`).run();
+  raw.prepare(`INSERT INTO inventory_movements
+    (id,item_id,vehicle_id,movement_type,quantity,performed_by,note)
+    VALUES (9102,9001,'vehicle-g05','install',1,'عملیات مصنوعی','G05 second direct installed part source')`).run();
+  raw.prepare(`INSERT INTO inventory_movement_cycles (movement_id,ownership_cycle_id)
+    VALUES (9101,'cycle-g05')`).run();
+  raw.prepare(`INSERT INTO inventory_movement_cycles (movement_id,ownership_cycle_id)
+    VALUES (9102,'cycle-g05')`).run();
+}
+
+function setup() {
+  const { raw, DB } = candidateDb();
+  seedAuthorizationFoundation(raw);
+  seedCanonicalFixture(raw);
+  const management = seedIdentity(raw, "subject-management", "مدیر مصنوعی", R1_G05_ROLES.MANAGEMENT,
+    [["organization", ORGANIZATION_ID]]);
+  const finance = seedIdentity(raw, "subject-finance", "مالی مصنوعی", R1_G05_ROLES.FINANCE,
+    [["organization", ORGANIZATION_ID]]);
+  const operations = seedIdentity(raw, "subject-operations", "عملیات مصنوعی", R1_G05_ROLES.OPERATIONS,
+    [["vehicle", "vehicle-g05"], ["ownership_cycle", "cycle-g05"]]);
+  const tech = seedIdentity(raw, "subject-tech-assigned", "فنی مصنوعی", R1_G05_ROLES.TECH_ASSIGNED);
+  const selfService = seedIdentity(raw, "subject-self-service", "خودخدمت مصنوعی", R1_G05_ROLES.SELF_SERVICE);
+  const bucket = new SyntheticR2Bucket();
+  return { raw, DB, bucket, env: { DB, BUCKET: bucket }, management, finance, operations, tech, selfService };
+}
+
+async function callJson(env, actor, method, pathname, body, key) {
+  const headers = new Headers();
+  let requestBody;
+  if (body !== undefined) {
+    headers.set("content-type", "application/json");
+    requestBody = JSON.stringify(body);
+  }
+  if (key) headers.set("idempotency-key", key);
+  const response = await handleR1G05Api(new Request(`https://candidate.test${pathname}`, { method, headers, body: requestBody }), env, actor);
+  const text = await response.text();
+  let payload = null;
+  if (text && response.headers.get("content-type")?.includes("json")) payload = JSON.parse(text);
+  return { status: response.status, text, payload, headers: response.headers };
+}
+
+async function callAttachment(env, actor, eventId, bytes, key, authorizationClass) {
+  const headers = new Headers({
+    "content-type": "image/jpeg",
+    "x-file-name": `synthetic-${key}.jpg`,
+    "idempotency-key": key,
+  });
+  if (authorizationClass) headers.set("x-authorization-class", authorizationClass);
+  const response = await handleR1G05Api(new Request(`https://candidate.test/api/r1/g05/events/${eventId}/attachments`, {
+    method: "POST", headers, body: bytes,
+  }), env, actor);
+  const text = await response.text();
+  return { status: response.status, text, payload: JSON.parse(text), headers: response.headers };
+}
+
+async function readEndpoint(env, actor, pathname) {
+  const response = await handleR1G05Api(new Request(`https://candidate.test${pathname}`), env, actor);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const text = new TextDecoder().decode(bytes);
+  const payload = response.headers.get("content-type")?.includes("json") && text ? JSON.parse(text) : null;
+  return { status: response.status, headers: response.headers, bytes, text, payload };
+}
+
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function assertNoProtectedLeak(result, protectedValues = []) {
+  const text = result.text.toLowerCase();
+  for (const token of [
+    "amountrial", "count", "bankfact", "obligation", "allocation", "contentsha256", "objectkey",
+    ...protectedValues.map(String),
+  ]) assert.equal(text.includes(token.toLowerCase()), false, `protected token leaked: ${token} in ${result.text}`);
+}
+
+async function createFinancialEvent(state, key = "event-create-001") {
+  const body = {
+    vehicleId: "vehicle-g05", ownershipCycleId: "cycle-g05", occurredOn: "2026-08-10",
+    eventType: "installed_part", title: "نصب قطعه مستقیم مصنوعی", description: "رویداد کنترل‌شده G05",
+    status: "OPEN", performerSubjectId: state.operations.id, assigneeSubjectId: state.operations.id, dueAt: "2026-08-11",
+  };
+  const result = await callJson(state.env, state.operations, "POST", "/api/r1/g05/events", body, key);
+  assert.equal(result.status, 201, result.text);
+  return { body, result, eventId: result.payload.event.id };
+}
+
+async function prepareReadyFixture() {
+  const state = setup();
+  const { eventId } = await createFinancialEvent(state);
+  const evidenceBytes = new TextEncoder().encode("SYNTHETIC G05 INSTALLED PART EVIDENCE\n");
+  const attachment = await callAttachment(state.env, state.finance, eventId, evidenceBytes, "attachment-create-001");
+  assert.equal(attachment.status, 201, attachment.text);
+  const attachmentId = attachment.payload.attachment.id;
+  const inputs = [
+    ["acquisition", { obligationType: "vehicle_acquisition", amountRial: 1_000_000_000, partyId: "party-seller", sourceReference: "SYNTHETIC-G05-ACQUISITION" }],
+    ["direct", { obligationType: "direct_installed_part", amountRial: 20_000_000, partyId: "party-parts", sourceReference: "SYNTHETIC-G05-PART", evidenceAttachmentId: attachmentId, inventoryMovementId: 9101 }],
+    ["sale", { obligationType: "vehicle_sale", amountRial: 1_300_000_000, partyId: "party-buyer", sourceReference: "SYNTHETIC-G05-SALE" }],
+  ];
+  const obligations = {};
+  for (const [name, input] of inputs) {
+    const result = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/obligations", {
+      eventId, businessOccurredAt: "2026-08-10", ...input,
+    }, `obligation-${name}-001`);
+    assert.equal(result.status, 201, result.text);
+    obligations[name] = result.payload.obligation.obligationId;
+  }
+  const blocked = await callJson(state.env, state.management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
+    { closedOn: "2026-08-12" }, "blocked-closeout-001");
+  assert.equal(blocked.status, 409, blocked.text);
+  assert.equal(blocked.payload.error.code, "R1_CLOSEOUT_BLOCKED");
+
+  const bankInputs = [
+    ["acquisition", "outflow", 1_000_000_000], ["direct", "outflow", 20_000_000], ["sale", "inflow", 1_300_000_000],
+  ];
+  const bankFacts = {};
+  for (const [name, direction, amountRial] of bankInputs) {
+    const result = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/bank-facts", {
+      sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction,
+      amountRial, postingAt: "2026-08-11", sourceReference: `PB-01-SYNTHETIC-${name}`,
+    }, `bank-${name}-001`);
+    assert.equal(result.status, 201, result.text);
+    bankFacts[name] = result.payload.bankFact.id;
+  }
+  const overflow = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId: bankFacts.direct, obligationId: obligations.direct, amountRial: 20_000_001, reason: "must fail",
+  }, "allocation-overflow-001");
+  assert.equal(overflow.status, 409, overflow.text);
+  assert.equal(overflow.payload.error.code, "R1_ALLOCATION_EXCEEDS_RESIDUAL");
+  const amounts = { acquisition: 1_000_000_000, direct: 20_000_000, sale: 1_300_000_000 };
+  const allocations = {};
+  for (const name of Object.keys(amounts)) {
+    const result = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/allocations", {
+      bankFactId: bankFacts[name], obligationId: obligations[name], amountRial: amounts[name], reason: "تسویه مصنوعی G05",
+    }, `allocation-${name}-001`);
+    assert.equal(result.status, 201, result.text);
+    assert.equal(result.payload.allocation.obligationResidualRial, 0);
+    assert.equal(result.payload.allocation.bankFactResidualRial, 0);
+    allocations[name] = result.payload.allocation.id;
+  }
+  return { ...state, eventId, evidenceBytes, attachmentId, obligations, bankFacts, allocations };
+}
+
+test("base migration chain through 0034 and collision-checked 0036 replay cleanly without excluded 0035", () => {
+  assert.equal(baseMigrations.at(-1), "0034_finance_core_v2_foundation.sql");
+  assert.equal(fs.existsSync(path.join(drizzleDir, "0035_finance_bank_integration_seams_v2.sql")), false);
+  const raw = baseDb();
+  assert.doesNotThrow(() => raw.exec(migrationSql(candidateMigration)));
+  assert.doesNotThrow(() => raw.exec(migrationSql(candidateMigration)));
+  assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
+  assert.equal(raw.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE name='r1_g05_subject_roles'").get().count, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='r1_g05_event_envelopes'").get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='index' AND name='r1_g05_finance_event_links_source_unique'").get().count, 1);
+});
+
+test("R-01 preserves distinct recorder/performer identities, business/recorded time and exactly-once correction projections", async () => {
+  const state = setup();
+  const { raw, env, management, operations } = state;
+  const invalid = await callJson(env, management, "POST", "/api/r1/g05/events", {
+    vehicleId: "vehicle-g05", ownershipCycleId: "cycle-g05", occurredOn: "2026-08-09",
+    eventType: "vehicle_work", title: "انجام‌دهنده نامعتبر", performerSubjectId: "subject-missing",
+  }, "event-invalid-performer-001");
+  assert.equal(invalid.status, 409, invalid.text);
+  assert.equal(invalid.payload.error.code, "R1_PERFORMER_UNAVAILABLE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_envelopes").get().count, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_revisions").get().count, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_projection_heads").get().count, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_command_receipts WHERE command_type='r1_g05.event.create'").get().count, 0);
+
+  const spoofedRecorder = await callJson(env, management, "POST", "/api/r1/g05/events", {
+    vehicleId: "vehicle-g05", ownershipCycleId: "cycle-g05", occurredOn: "2026-08-09",
+    eventType: "vehicle_work", title: "ثبت‌کننده جعلی", recorderSubjectId: operations.id,
+    performerSubjectId: operations.id,
+  }, "event-spoofed-recorder-001");
+  assert.equal(spoofedRecorder.status, 409, spoofedRecorder.text);
+  assert.equal(spoofedRecorder.payload.error.code, "R1_RECORDER_ASSERTION_MISMATCH");
+
+  const createBody = {
+    vehicleId: "vehicle-g05", ownershipCycleId: "cycle-g05", occurredOn: "2026-08-10",
+    eventType: "vehicle_work", title: "ثبت کار انجام‌شده توسط Subject دیگر", status: "OPEN",
+    performerSubjectId: operations.id, assigneeSubjectId: operations.id,
+  };
+  const created = await callJson(env, management, "POST", "/api/r1/g05/events", createBody, "event-distinct-actors-001");
+  assert.equal(created.status, 201, created.text);
+  const eventId = created.payload.event.id;
+  const original = created.payload.event;
+  assert.equal(original.recorderSubjectId, management.id);
+  assert.equal(original.performerSubjectId, operations.id);
+  assert.notEqual(original.recorderSubjectId, original.performerSubjectId);
+  assert.equal(original.businessOccurredOn, "2026-08-10");
+  assert.equal(original.occurredOn, original.businessOccurredOn);
+  assert.equal(original.task.assigneeSubjectId, operations.id);
+  assert.equal(original.revisionActorSubjectId, management.id);
+  assert.equal(original.revisionRecordedAt, original.recordedAt);
+  assert.ok(Date.parse(original.recordedAt) > Date.parse("2026-08-10T23:59:59.999Z"));
+  assert.deepEqual({ ...raw.prepare(`SELECT business_occurred_on,recorder_subject_id,performer_subject_id
+    FROM r1_g05_event_envelopes WHERE event_id=?`).get(eventId) }, {
+    business_occurred_on: "2026-08-10", recorder_subject_id: management.id, performer_subject_id: operations.id,
+  });
+  assert.equal(raw.prepare("SELECT assignee_subject_id FROM r1_g05_event_task_links WHERE event_id=?").get(eventId).assignee_subject_id, operations.id);
+  grantScope(raw, "membership-subject-operations", "event", eventId);
+
+  const createRetry = await callJson(env, management, "POST", "/api/r1/g05/events", createBody, "event-distinct-actors-001");
+  assert.equal(createRetry.status, 201, createRetry.text);
+  assert.equal(createRetry.payload.idempotentReplay, true);
+  assert.equal(createRetry.payload.event.id, eventId);
+  assert.equal(createRetry.payload.event.recordedAt, original.recordedAt);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_envelopes WHERE event_id=?").get(eventId).count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_projection_heads WHERE event_id=?").get(eventId).count, 3);
+
+  const mutationAttempt = await callJson(env, operations, "POST", `/api/r1/g05/events/${eventId}/corrections`, {
+    expectedRevision: 1, title: "تلاش تغییر انجام‌دهنده", correctionReason: "must fail",
+    performerSubjectId: management.id,
+  }, "event-envelope-mutation-001");
+  assert.equal(mutationAttempt.status, 409, mutationAttempt.text);
+  assert.equal(mutationAttempt.payload.error.code, "R1_EVENT_ENVELOPE_IMMUTABLE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_revisions WHERE event_id=?").get(eventId).count, 1);
+
+  const correctionBody = {
+    expectedRevision: 1, title: "متن اصلاح‌شده با هویت‌های ثابت", status: "CONFIRMED",
+    correctionReason: "اصلاح متن بدون تغییر حقیقت actor/time",
+  };
+  const corrected = await callJson(env, operations, "POST", `/api/r1/g05/events/${eventId}/corrections`, correctionBody,
+    "event-distinct-correction-001");
+  assert.equal(corrected.status, 200, corrected.text);
+  assert.equal(corrected.payload.event.revisionActorSubjectId, operations.id);
+  assert.notEqual(corrected.payload.event.revisionActorSubjectId, corrected.payload.event.recorderSubjectId);
+  for (const field of ["recorderSubjectId", "performerSubjectId", "businessOccurredOn", "recordedAt"]) {
+    assert.equal(corrected.payload.event[field], original[field]);
+  }
+  const hashesBeforeRetry = raw.prepare(`SELECT projection_kind,payload_hash,source_revision
+    FROM r1_g05_event_projection_heads WHERE event_id=? ORDER BY projection_kind`).all(eventId).map((row) => ({ ...row }));
+  const correctionRetry = await callJson(env, operations, "POST", `/api/r1/g05/events/${eventId}/corrections`, correctionBody,
+    "event-distinct-correction-001");
+  assert.equal(correctionRetry.status, 200, correctionRetry.text);
+  assert.equal(correctionRetry.payload.idempotentReplay, true);
+  for (const field of ["recorderSubjectId", "performerSubjectId", "businessOccurredOn", "recordedAt"]) {
+    assert.equal(correctionRetry.payload.event[field], original[field]);
+  }
+  assert.equal(correctionRetry.payload.event.task.assigneeSubjectId, original.task.assigneeSubjectId);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_revisions WHERE event_id=?").get(eventId).count, 2);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_projection_heads WHERE event_id=?").get(eventId).count, 3);
+  assert.deepEqual(raw.prepare(`SELECT projection_kind,payload_hash,source_revision
+    FROM r1_g05_event_projection_heads WHERE event_id=? ORDER BY projection_kind`).all(eventId).map((row) => ({ ...row })), hashesBeforeRetry);
+  assert.deepEqual([...new Set(hashesBeforeRetry.map((row) => row.source_revision))], [2]);
+  assert.throws(() => raw.prepare("UPDATE r1_g05_event_envelopes SET performer_subject_id=? WHERE event_id=?").run(management.id, eventId), /immutable/);
+  assert.throws(() => raw.prepare("UPDATE domain_records SET occurred_on='2026-08-11' WHERE id=?").run(eventId), /business date is immutable/);
+  assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("R-03 binds PB-01 to server-owned canonical provenance and rejects a falsely labeled active account with zero effect", async () => {
+  const state = setup();
+  const { raw, env, finance } = state;
+  const falseLabel = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", {
+    sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-other", direction: "outflow",
+    amountRial: 123, postingAt: "2026-08-11", sourceReference: "FALSE-PB01",
+  }, "false-pb01-account-001");
+  assert.equal(falseLabel.status, 409, falseLabel.text);
+  assert.equal(falseLabel.payload.error.code, "R1_BANK_ACCOUNT_NOT_SYNTHETIC_PB01");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_bank_facts_v2").get().count, 0);
+  assert.equal(raw.prepare(`SELECT COALESCE(SUM(CASE direction WHEN 'inflow' THEN amount_rial ELSE -amount_rial END),0) AS effect
+    FROM finance_bank_fact_effective_states_v2 WHERE effective_state='active'`).get().effect, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_audit_events_v2 WHERE target_kind='bank_fact'").get().count, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_idempotency_receipts_v2 WHERE command_type='r1_g05.finance.synthetic_pb01.create'").get().count, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 0);
+
+  const body = {
+    sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "outflow",
+    amountRial: 123, postingAt: "2026-08-11", sourceReference: "PB-01-PROVENANCE-POSITIVE",
+  };
+  const valid = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", body, "valid-pb01-account-001");
+  assert.equal(valid.status, 201, valid.text);
+  assert.equal(valid.payload.bankFact.financialAccountId, "account-pb01");
+  assert.match(valid.payload.bankFact.sourceIdentity, /^r1-g05:synthetic-pb01:[0-9a-f]{64}$/);
+  assert.deepEqual({ ...raw.prepare("SELECT financial_account_id,source_type,source_reference FROM finance_bank_facts_v2").get() }, {
+    financial_account_id: "account-pb01", source_type: "synthetic_pb01", source_reference: body.sourceReference,
+  });
+  const retry = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", body, "valid-pb01-account-001");
+  assert.equal(retry.status, 201, retry.text);
+  assert.equal(retry.payload.idempotentReplay, true);
+  assert.equal(retry.payload.bankFact.id, valid.payload.bankFact.id);
+  const alternateKey = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", body, "alternate-pb01-source-001");
+  assert.equal(alternateKey.status, 409, alternateKey.text);
+  assert.equal(alternateKey.payload.error.code, "R1_BANK_SOURCE_ALREADY_RECORDED");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_bank_facts_v2").get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_idempotency_receipts_v2 WHERE command_type='r1_g05.finance.synthetic_pb01.create'").get().count, 1);
+});
+
+test("R-02 rejects alternate-key canonical economic sources and preserves one 280,000,000 IRR effect", async () => {
+  const state = await prepareReadyFixture();
+  const { raw, env, finance, eventId, attachmentId } = state;
+  const before = {
+    obligations: raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count,
+    links: raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_finance_event_links").get().count,
+    receipts: raw.prepare("SELECT COUNT(*) AS count FROM finance_idempotency_receipts_v2").get().count,
+    audits: raw.prepare("SELECT COUNT(*) AS count FROM finance_audit_events_v2").get().count,
+  };
+  const attempts = [
+    ["duplicate-acquisition-source-001", {
+      eventId, businessOccurredAt: "2026-08-10", obligationType: "vehicle_acquisition",
+      amountRial: 1_000_000_000, partyId: "party-seller", sourceReference: "SYNTHETIC-G05-ACQUISITION",
+    }],
+    ["duplicate-direct-source-001", {
+      eventId, businessOccurredAt: "2026-08-10", obligationType: "direct_installed_part",
+      amountRial: 21_000_000, partyId: "party-parts", sourceReference: "CHANGED-REFERENCE-CANNOT-BYPASS",
+      evidenceAttachmentId: attachmentId, inventoryMovementId: 9101,
+    }],
+    ["duplicate-sale-source-001", {
+      eventId, businessOccurredAt: "2026-08-10", obligationType: "vehicle_sale",
+      amountRial: 1_300_000_000, partyId: "party-buyer", sourceReference: "SYNTHETIC-G05-SALE",
+    }],
+  ];
+  for (const [key, body] of attempts) {
+    const duplicate = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", body, key);
+    assert.equal(duplicate.status, 409, duplicate.text);
+    assert.equal(duplicate.payload.error.code, "R1_ECONOMIC_SOURCE_DUPLICATE");
+  }
+  assert.deepEqual({
+    obligations: raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count,
+    links: raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_finance_event_links").get().count,
+    receipts: raw.prepare("SELECT COUNT(*) AS count FROM finance_idempotency_receipts_v2").get().count,
+    audits: raw.prepare("SELECT COUNT(*) AS count FROM finance_audit_events_v2").get().count,
+  }, before);
+  assert.deepEqual(raw.prepare(`SELECT economic_role,economic_source_identity
+    FROM r1_g05_finance_event_links ORDER BY economic_role`).all().map((row) => ({ ...row })), [
+    { economic_role: "acquisition_cost", economic_source_identity: "r1-g05:ownership-cycle:cycle-g05:acquisition_cost" },
+    { economic_role: "direct_installed_part_cost", economic_source_identity: "r1-g05:inventory-movement:9101:direct_installed_part_cost" },
+    { economic_role: "sale_revenue", economic_source_identity: "r1-g05:ownership-cycle:cycle-g05:sale_revenue" },
+  ]);
+  assert.equal(raw.prepare(`SELECT COUNT(*) AS count FROM r1_g05_finance_event_links
+    WHERE inventory_movement_id=9101 AND economic_role='direct_installed_part_cost'`).get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_inventory_effect_v1 WHERE inventory_movement_id=9101").get().count, 1);
+  const independent = raw.prepare(`SELECT
+      SUM(CASE WHEN link.economic_role='sale_revenue' THEN obligation.effective_amount_rial ELSE 0 END) AS sale,
+      SUM(CASE WHEN link.economic_role='acquisition_cost' THEN obligation.effective_amount_rial ELSE 0 END) AS acquisition,
+      SUM(CASE WHEN link.economic_role='direct_installed_part_cost' THEN obligation.effective_amount_rial ELSE 0 END) AS direct_cost,
+      SUM(CASE WHEN link.economic_role='sale_revenue' THEN obligation.effective_amount_rial ELSE 0 END)
+        - SUM(CASE WHEN link.economic_role='acquisition_cost' THEN obligation.effective_amount_rial ELSE 0 END)
+        - SUM(CASE WHEN link.economic_role='direct_installed_part_cost' THEN obligation.effective_amount_rial ELSE 0 END) AS profit
+    FROM r1_g05_finance_event_links link
+    JOIN finance_obligation_effective_states_v2 obligation ON obligation.id=link.obligation_id
+    WHERE link.ownership_cycle_id='cycle-g05' AND obligation.lineage_state='active'`).get();
+  assert.deepEqual({ ...independent }, { sale: 1_300_000_000, acquisition: 1_000_000_000, direct_cost: 20_000_000, profit: 280_000_000 });
+  const spine = await callJson(env, finance, "GET", "/api/r1/g05/cycles/cycle-g05/financial-spine");
+  assert.equal(spine.status, 200, spine.text);
+  assert.deepEqual(new Set(spine.payload.trace.map((row) => row.economicSourceIdentity)), new Set([
+    "r1-g05:ownership-cycle:cycle-g05:acquisition_cost",
+    "r1-g05:inventory-movement:9101:direct_installed_part_cost",
+    "r1-g05:ownership-cycle:cycle-g05:sale_revenue",
+  ]));
+});
+
+test("R-02 database uniqueness resolves a stale alternate-key source race to exactly one obligation", async () => {
+  const state = setup();
+  const { raw, DB, env, finance } = state;
+  const { eventId } = await createFinancialEvent(state, "event-source-race-001");
+  const body = {
+    eventId, businessOccurredAt: "2026-08-10", obligationType: "vehicle_acquisition",
+    amountRial: 1_000_000_000, partyId: "party-seller", sourceReference: "RACE-WINNER-SOURCE",
+  };
+  let winner;
+  DB.beforeBatch = async () => {
+    winner = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", body, "source-race-winner-001");
+  };
+  const loser = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", body, "source-race-loser-001");
+  assert.equal(winner.status, 201, winner.text);
+  assert.equal(loser.status, 409, loser.text);
+  assert.equal(loser.payload.error.code, "R1_ECONOMIC_SOURCE_DUPLICATE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_finance_event_links").get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_audit_events_v2 WHERE target_kind='obligation'").get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_idempotency_receipts_v2 WHERE command_type='r1_g05.finance.obligation.create'").get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_idempotency_receipts_v2 WHERE idempotency_key='source-race-loser-001'").get().count, 0);
+  assert.equal(raw.prepare("SELECT economic_source_identity FROM r1_g05_finance_event_links").get().economic_source_identity,
+    "r1-g05:ownership-cycle:cycle-g05:acquisition_cost");
+});
+
+test("membership-capability-object scope denies cross-object access and the real Worker boundary authenticates", async () => {
+  const state = setup();
+  const { raw, env, management, finance, operations, tech, selfService } = state;
+  assert.throws(() => raw.prepare(`INSERT INTO r1_g05_organization_memberships
+    (id,organization_id,subject_id,valid_from,assigned_by_subject_id,reason)
+    VALUES ('overlap-membership',?,?,'2026-06-01T00:00:00.000Z','test-authority','must fail')`)
+    .run(ORGANIZATION_ID, operations.id), /only one effective membership/);
+  assert.throws(() => raw.prepare(`INSERT INTO r1_g05_membership_role_assignments
+    (id,membership_id,role_id,valid_from,assigned_by_subject_id,reason)
+    VALUES ('overlap-role','membership-subject-operations','ROLE-FINANCE','2026-06-01T00:00:00.000Z','test-authority','must fail')`).run(),
+  /only one effective role/);
+
+  for (const [actor, role] of [[management, R1_G05_ROLES.MANAGEMENT], [finance, R1_G05_ROLES.FINANCE], [operations, R1_G05_ROLES.OPERATIONS]]) {
+    const probe = await callJson(env, actor, "GET", "/api/r1/g05/role");
+    assert.equal(probe.status, 200, probe.text);
+    assert.equal(probe.payload.role, role);
+  }
+
+  const financeCreateDenied = await callJson(env, finance, "POST", "/api/r1/g05/events", {
+    vehicleId: "vehicle-g05", ownershipCycleId: "cycle-g05", occurredOn: "2026-08-10",
+    eventType: "vehicle_work", title: "Finance must remain read-only", performerSubjectId: finance.id,
+  }, "finance-event-create-denied-001");
+  assert.equal(financeCreateDenied.status, 403, financeCreateDenied.text);
+  assert.equal(financeCreateDenied.payload.error.code, "R1_CAPABILITY_FORBIDDEN");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_revisions").get().count, 0);
+
+  const { eventId } = await createFinancialEvent(state);
+  const financeCorrectionDenied = await callJson(env, finance, "POST", `/api/r1/g05/events/${eventId}/corrections`, {
+    expectedRevision: 1, title: "Finance must not correct Events", correctionReason: "read-only capability probe",
+  }, "finance-event-correct-denied-001");
+  assert.equal(financeCorrectionDenied.status, 403, financeCorrectionDenied.text);
+  assert.equal(financeCorrectionDenied.payload.error.code, "R1_CAPABILITY_FORBIDDEN");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_revisions WHERE event_id=?").get(eventId).count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_projection_heads WHERE event_id=?").get(eventId).count, 3);
+  const correctionBody = {
+    expectedRevision: 1, title: "نصب قطعه مستقیم مصنوعی — اصلاح‌شده",
+    description: "اصلاح بدون ساخت projection تکراری", status: "CONFIRMED", correctionReason: "اصلاح متن آزمایشی",
+  };
+  const correction = await callJson(env, operations, "POST", `/api/r1/g05/events/${eventId}/corrections`, correctionBody, "event-correct-001");
+  assert.equal(correction.status, 200, correction.text);
+  assert.equal(correction.payload.event.revision, 2);
+  const correctionRetry = await callJson(env, operations, "POST", `/api/r1/g05/events/${eventId}/corrections`, correctionBody, "event-correct-001");
+  assert.equal(correctionRetry.status, 200, correctionRetry.text);
+  assert.equal(correctionRetry.payload.idempotentReplay, true);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_revisions WHERE event_id=?").get(eventId).count, 2);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_event_projection_heads WHERE event_id=?").get(eventId).count, 3);
+  assert.deepEqual(raw.prepare("SELECT DISTINCT source_revision FROM r1_g05_event_projection_heads WHERE event_id=?").all(eventId).map((row) => row.source_revision), [2]);
+  const otherEvent = await callJson(env, management, "POST", "/api/r1/g05/events", {
+    vehicleId: "vehicle-other", ownershipCycleId: "cycle-other", occurredOn: "2026-08-10",
+    eventType: "vehicle_work", title: "رویداد خارج از scope", status: "OPEN",
+    performerSubjectId: management.id, assigneeSubjectId: management.id,
+  }, "event-other-001");
+  assert.equal(otherEvent.status, 201, otherEvent.text);
+  const otherEventId = otherEvent.payload.event.id;
+  assert.equal((await callJson(env, operations, "GET", `/api/r1/g05/events/${eventId}`)).status, 200);
+  assert.equal((await callJson(env, operations, "GET", "/api/r1/g05/cycles/cycle-g05/operational-summary")).status, 200);
+
+  const crossObject = [
+    await callJson(env, operations, "GET", `/api/r1/g05/events/${otherEventId}`),
+    await callJson(env, operations, "GET", "/api/r1/g05/events/missing-event"),
+    await callJson(env, operations, "GET", "/api/r1/g05/cycles/cycle-other/operational-summary"),
+    await callJson(env, operations, "GET", "/api/r1/g05/cycles/missing-cycle/operational-summary"),
+  ];
+  for (const result of crossObject) {
+    assert.equal(result.status, 404);
+    assert.equal(result.text, crossObject[0].text);
+    assertNoProtectedLeak(result, [otherEventId, "vehicle-other", "cycle-other"]);
+  }
+  const crossCorrection = await callJson(env, operations, "POST", `/api/r1/g05/events/${otherEventId}/corrections`, {
+    expectedRevision: 1, title: "نباید اصلاح شود", correctionReason: "cross object",
+  }, "cross-correction-001");
+  assert.equal(crossCorrection.status, 404, crossCorrection.text);
+  const crossUpload = await callAttachment(env, operations, otherEventId, new TextEncoder().encode("cross"), "cross-upload-001");
+  assert.equal(crossUpload.status, 404, crossUpload.text);
+
+  const operationsFinancialUpload = await callAttachment(env, operations, eventId, new TextEncoder().encode("financial"), "operations-financial-001");
+  assert.equal(operationsFinancialUpload.status, 403, operationsFinancialUpload.text);
+  const downgrade = await callAttachment(env, finance, eventId, new TextEncoder().encode("downgrade"), "downgrade-001", "operational");
+  assert.equal(downgrade.status, 409, downgrade.text);
+  assert.equal(downgrade.payload.error.code, "R1_ATTACHMENT_CLASS_DOWNGRADE_FORBIDDEN");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_attachment_intents").get().count, 0);
+
+  const evidenceBytes = new TextEncoder().encode("authorized financial evidence");
+  const evidence = await callAttachment(env, finance, eventId, evidenceBytes, "authorized-evidence-001");
+  assert.equal(evidence.status, 201, evidence.text);
+  const attachmentId = evidence.payload.attachment.id;
+  const inheritedFinancialDeny = await callJson(env, operations, "GET", `/api/r1/g05/attachments/${attachmentId}/metadata`);
+  assert.equal(inheritedFinancialDeny.status, 404, inheritedFinancialDeny.text);
+  assertNoProtectedLeak(inheritedFinancialDeny, [attachmentId, sha256(evidenceBytes)]);
+
+  const negativeResults = [
+    await callJson(env, tech, "GET", "/api/r1/g05/cycles/cycle-g05/financial-spine"),
+    await callJson(env, tech, "GET", "/api/r1/g05/cycles/missing/financial-spine"),
+    await callJson(env, selfService, "GET", `/api/r1/g05/attachments/${attachmentId}/metadata`),
+    await callJson(env, selfService, "GET", "/api/r1/g05/attachments/missing/metadata"),
+  ];
+  for (const result of negativeResults) {
+    assert.equal(result.status, 404);
+    assert.equal(result.text, negativeResults[0].text);
+    assertNoProtectedLeak(result, [attachmentId, sha256(evidenceBytes), "280000000"]);
+  }
+
+  const unauthenticated = await worker.fetch(new Request("https://candidate.test/api/r1/g05/role"), env, { waitUntil() {} });
+  assert.equal(unauthenticated.status, 401);
+  const token = "synthetic-worker-session-token";
+  const tokenHash = createHash("sha256").update(token).digest("base64url");
+  raw.prepare("INSERT INTO auth_sessions (token_hash,person_id,expires_at) VALUES (?,?,?)")
+    .run(tokenHash, operations.id, "2099-01-01T00:00:00.000Z");
+  const authenticated = await worker.fetch(new Request("https://candidate.test/api/r1/g05/role", {
+    headers: { cookie: `parsacar_session=${token}` },
+  }), env, { waitUntil() {} });
+  assert.equal(authenticated.status, 200);
+  assert.equal((await authenticated.json()).role, R1_G05_ROLES.OPERATIONS);
+  const authenticatedEvent = await worker.fetch(new Request(`https://candidate.test/api/r1/g05/events/${eventId}`, {
+    headers: { cookie: `parsacar_session=${token}` },
+  }), env, { waitUntil() {} });
+  assert.equal(authenticatedEvent.status, 200);
+  assertNoProtectedLeak({ text: await authenticatedEvent.text() }, [attachmentId, "280000000"]);
+  const crossOriginMutation = await worker.fetch(new Request("https://candidate.test/api/r1/g05/events", {
+    method: "POST",
+    headers: { cookie: `parsacar_session=${token}`, origin: "https://cross-origin.invalid", "content-type": "application/json" },
+    body: "{}",
+  }), env, { waitUntil() {} });
+  assert.equal(crossOriginMutation.status, 403);
+  assert.equal((await crossOriginMutation.json()).error.code, "R1_INVALID_ORIGIN");
+
+  const boundaryNegative = [];
+  for (const [actor, suffix, pathname] of [
+    [tech, "tech-existing", "/api/r1/g05/cycles/cycle-g05/financial-spine"],
+    [tech, "tech-missing", "/api/r1/g05/cycles/missing/financial-spine"],
+    [selfService, "self-existing", `/api/r1/g05/attachments/${attachmentId}/metadata`],
+    [selfService, "self-missing", "/api/r1/g05/attachments/missing/metadata"],
+  ]) {
+    const negativeToken = `synthetic-worker-session-${suffix}`;
+    raw.prepare("INSERT INTO auth_sessions (token_hash,person_id,expires_at) VALUES (?,?,?)")
+      .run(createHash("sha256").update(negativeToken).digest("base64url"), actor.id, "2099-01-01T00:00:00.000Z");
+    const response = await worker.fetch(new Request(`https://candidate.test${pathname}`, {
+      headers: { cookie: `parsacar_session=${negativeToken}` },
+    }), env, { waitUntil() {} });
+    boundaryNegative.push({ status: response.status, text: await response.text() });
+  }
+  for (const result of boundaryNegative) {
+    assert.equal(result.status, 404);
+    assert.equal(result.text, boundaryNegative[0].text);
+    assertNoProtectedLeak(result, [attachmentId, sha256(evidenceBytes), "280000000"]);
+  }
+});
+
+test("attachment D1-first intent recovers R2 and D1 failures and detects missing or corrupt finalized bytes", async () => {
+  const state = setup();
+  const { raw, DB, bucket, env, finance } = state;
+  const { eventId } = await createFinancialEvent(state);
+
+  DB.failNextBatchContaining("INSERT INTO r1_g05_attachment_intents", "injected initial D1 intent failure");
+  const initialD1Failure = await callAttachment(env, finance, eventId,
+    new TextEncoder().encode("D1 must commit before R2"), "d1-intent-failure-001");
+  assert.equal(initialD1Failure.status, 500, initialD1Failure.text);
+  assert.equal(initialD1Failure.payload.error.code, "R1_INTERNAL_ERROR");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_attachment_intents").get().count, 0);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_command_receipts WHERE command_type='r1_g05.attachment.create'").get().count, 0);
+  assert.equal(bucket.putCount, 0, "R2 must not be called before the durable D1 intent commits");
+
+  const bytesA = new TextEncoder().encode("R2 put failure then retry");
+  bucket.failNextPut = true;
+  const putFailure = await callAttachment(env, finance, eventId, bytesA, "r2-put-retry-001");
+  assert.equal(putFailure.status, 503, putFailure.text);
+  assert.equal(putFailure.payload.error.code, "R1_ATTACHMENT_STORE_UNAVAILABLE");
+  assert.equal(raw.prepare("SELECT state FROM r1_g05_attachment_intents WHERE expected_content_sha256=?").get(sha256(bytesA)).state, "pending_r2");
+  assert.equal(raw.prepare("SELECT recovery_action FROM r1_g05_attachment_reconciliation_v1 WHERE expected_content_sha256=?").get(sha256(bytesA)).recovery_action,
+    "RETRY_WRITE_VERIFY_FINALIZE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM attachments").get().count, 0);
+  const putRetry = await callAttachment(env, finance, eventId, bytesA, "r2-put-retry-001");
+  assert.equal(putRetry.status, 201, putRetry.text);
+  assert.equal(putRetry.payload.idempotentReplay, true);
+  assert.equal(raw.prepare("SELECT state FROM r1_g05_attachment_intents WHERE attachment_id=?").get(putRetry.payload.attachment.id).state, "available");
+  const exactCompletedRetry = await callAttachment(env, finance, eventId, bytesA, "r2-put-retry-001");
+  assert.equal(exactCompletedRetry.status, 201, exactCompletedRetry.text);
+  assert.equal(exactCompletedRetry.payload.attachment.id, putRetry.payload.attachment.id);
+  assert.equal(exactCompletedRetry.payload.idempotentReplay, true);
+
+  const conflict = await callAttachment(env, finance, eventId, new TextEncoder().encode("conflicting bytes"), "r2-put-retry-001");
+  assert.equal(conflict.status, 409, conflict.text);
+  assert.equal(conflict.payload.error.code, "R1_IDEMPOTENCY_KEY_REUSED");
+
+  const bytesB = new TextEncoder().encode("R2 success then injected D1 finalize failure");
+  DB.failNextBatchContaining("INSERT INTO attachments");
+  const finalizeFailure = await callAttachment(env, finance, eventId, bytesB, "d1-finalize-retry-001");
+  assert.equal(finalizeFailure.status, 503, finalizeFailure.text);
+  assert.equal(finalizeFailure.payload.error.code, "R1_ATTACHMENT_FINALIZE_PENDING");
+  const pending = raw.prepare("SELECT * FROM r1_g05_attachment_intents WHERE expected_content_sha256=?").get(sha256(bytesB));
+  assert.equal(pending.state, "pending_r2");
+  assert.equal(bucket.objects.has(pending.object_key), true);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM attachments WHERE id=?").get(pending.attachment_id).count, 0);
+  const putsBeforeFinalizeRetry = bucket.putCount;
+  const finalizeRetry = await callAttachment(env, finance, eventId, bytesB, "d1-finalize-retry-001");
+  assert.equal(finalizeRetry.status, 201, finalizeRetry.text);
+  assert.equal(finalizeRetry.payload.idempotentReplay, true);
+  assert.equal(bucket.putCount, putsBeforeFinalizeRetry, "valid deterministic R2 object must not be rewritten on finalize retry");
+  assert.equal(raw.prepare("SELECT state FROM r1_g05_attachment_intents WHERE attachment_id=?").get(pending.attachment_id).state, "available");
+
+  const attachmentId = finalizeRetry.payload.attachment.id;
+  const objectKey = finalizeRetry.payload.attachment.objectKey;
+  assert.equal(finalizeRetry.payload.attachment.stableSourceKey,
+    `canonical-event:${eventId}:sha256:${sha256(bytesB)}`);
+  const saved = bucket.objects.get(objectKey);
+  bucket.objects.delete(objectKey);
+  const missing = await callJson(env, finance, "GET", `/api/r1/g05/attachments/${attachmentId}/metadata`);
+  assert.equal(missing.status, 500, missing.text);
+  assert.equal(missing.payload.error.code, "R1_ATTACHMENT_INTEGRITY_FAILED");
+  bucket.objects.set(objectKey, { ...saved, body: new TextEncoder().encode("corrupt replacement with preserved metadata") });
+  const corrupt = await readEndpoint(env, finance, `/api/r1/g05/attachments/${attachmentId}/content`);
+  assert.equal(corrupt.status, 500, corrupt.text);
+  assert.equal(corrupt.payload.error.code, "R1_ATTACHMENT_INTEGRITY_FAILED");
+  assert.notDeepEqual(corrupt.bytes, bytesB);
+  bucket.objects.set(objectKey, saved);
+  const recovered = await readEndpoint(env, finance, `/api/r1/g05/attachments/${attachmentId}/content`);
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.bytes, bytesB);
+  bucket.objects.set(objectKey, { ...saved, customMetadata: { ...saved.customMetadata, source: "wrong-source" } });
+  const wrongSource = await callJson(env, finance, "GET", `/api/r1/g05/attachments/${attachmentId}/metadata`);
+  assert.equal(wrongSource.status, 500, wrongSource.text);
+  assert.equal(wrongSource.payload.error.code, "R1_ATTACHMENT_INTEGRITY_FAILED");
+  bucket.objects.set(objectKey, saved);
+  raw.prepare("UPDATE r1_g05_organization_memberships SET revoked_at='2026-08-20T00:00:00.000Z' WHERE subject_id='subject-finance'").run();
+  const revoked = await callJson(env, finance, "GET", "/api/r1/g05/role");
+  assert.equal(revoked.status, 404, revoked.text);
+  assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("G05 recomputes Party balance, inventory effect, 280,000,000 IRR profit and preserves immutable close retry", async () => {
+  const state = await prepareReadyFixture();
+  const { raw, bucket, env, management, finance, operations, eventId, evidenceBytes, attachmentId, obligations, bankFacts, allocations } = state;
+
+  const spine = await callJson(env, finance, "GET", "/api/r1/g05/cycles/cycle-g05/financial-spine");
+  assert.equal(spine.status, 200, spine.text);
+  assert.equal(spine.payload.completeness, "COMPLETE");
+  assert.deepEqual(spine.payload.totals, {
+    effectiveSaleRevenueRial: 1_300_000_000,
+    acquisitionCostRial: 1_000_000_000,
+    directCostRial: 20_000_000,
+    vehicleProfitRial: 280_000_000,
+    unresolvedMaterialCount: 0,
+    evidenceGapCount: 0,
+    inventoryEffectGapCount: 0,
+    inventoryEffectCount: 1,
+    partyBalanceResidualRial: 0,
+    pendingAttachmentCount: 0,
+    untracedFinanceCount: 0,
+    bankFactResidualRial: 0,
+  });
+  const profit = raw.prepare(`SELECT
+      SUM(CASE WHEN link.economic_role='sale_revenue' THEN obligation.effective_amount_rial ELSE 0 END)
+      - SUM(CASE WHEN link.economic_role='acquisition_cost' THEN obligation.effective_amount_rial ELSE 0 END)
+      - SUM(CASE WHEN link.economic_role='direct_installed_part_cost' THEN obligation.effective_amount_rial ELSE 0 END) AS profit_rial
+    FROM r1_g05_finance_event_links link
+    JOIN finance_obligation_effective_states_v2 obligation ON obligation.id=link.obligation_id
+    WHERE link.ownership_cycle_id='cycle-g05' AND obligation.lineage_state='active'`).get().profit_rial;
+  assert.equal(profit, 280_000_000);
+  assert.deepEqual(raw.prepare(`SELECT party_id,party_balance_rial FROM r1_g05_party_balance_v1
+    WHERE ownership_cycle_id='cycle-g05' ORDER BY party_id`).all().map((row) => ({ ...row })), [
+    { party_id: "party-buyer", party_balance_rial: 0 },
+    { party_id: "party-parts", party_balance_rial: 0 },
+    { party_id: "party-seller", party_balance_rial: 0 },
+  ]);
+  assert.deepEqual({ ...raw.prepare(`SELECT inventory_movement_id,item_id,quantity_effect,direct_cost_rial
+    FROM r1_g05_inventory_effect_v1 WHERE ownership_cycle_id='cycle-g05'`).get() }, {
+    inventory_movement_id: 9101, item_id: 9001, quantity_effect: -1, direct_cost_rial: 20_000_000,
+  });
+  const directTrace = spine.payload.trace.find((row) => row.economicRole === "direct_installed_part_cost");
+  assert.deepEqual({
+    vehicleId: directTrace.vehicleId, cycleId: directTrace.ownershipCycleId, eventId: directTrace.eventId,
+    obligationId: directTrace.obligationId, attachmentId: directTrace.evidenceAttachmentId,
+    bankFactId: directTrace.bankFactId, allocationId: directTrace.allocationId,
+    partyId: directTrace.partyId, partyRole: directTrace.contextualPartyRole,
+    inventoryMovementId: directTrace.inventoryMovementId, inventoryQuantityEffect: directTrace.inventoryQuantityEffect,
+  }, {
+    vehicleId: "vehicle-g05", cycleId: "cycle-g05", eventId,
+    obligationId: obligations.direct, attachmentId, bankFactId: bankFacts.direct, allocationId: allocations.direct,
+    partyId: "party-parts", partyRole: "parts_provider", inventoryMovementId: 9101, inventoryQuantityEffect: -1,
+  });
+  assert.equal(directTrace.evidenceContentSha256, sha256(evidenceBytes));
+
+  const operational = await callJson(env, operations, "GET", "/api/r1/g05/cycles/cycle-g05/operational-summary");
+  assert.equal(operational.status, 200, operational.text);
+  assertNoProtectedLeak(operational, [obligations.direct, bankFacts.direct, attachmentId, "280000000"]);
+  const operationsFinance = await callJson(env, operations, "GET", "/api/r1/g05/cycles/cycle-g05/financial-spine");
+  assert.equal(operationsFinance.status, 403, operationsFinance.text);
+  assertNoProtectedLeak(operationsFinance, [obligations.direct, bankFacts.direct, attachmentId, "280000000"]);
+
+  const objectKey = spine.payload.trace.find((row) => row.evidenceAttachmentId)?.evidenceAttachmentId === attachmentId
+    ? raw.prepare("SELECT object_key FROM r1_g05_attachment_integrity WHERE attachment_id=?").get(attachmentId).object_key : null;
+  const saved = bucket.objects.get(objectKey);
+  bucket.objects.set(objectKey, { ...saved, body: new TextEncoder().encode("corrupt before close") });
+  const integrityBlockedClose = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
+    { closedOn: "2026-08-12" }, "closeout-integrity-blocked-001");
+  assert.equal(integrityBlockedClose.status, 500, integrityBlockedClose.text);
+  assert.equal(integrityBlockedClose.payload.error.code, "R1_ATTACHMENT_INTEGRITY_FAILED");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
+  bucket.objects.set(objectKey, saved);
+
+  const close = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
+    { closedOn: "2026-08-12" }, "closeout-001");
+  assert.equal(close.status, 201, close.text);
+  assert.equal(close.payload.receipt.vehicleProfitRial, 280_000_000);
+  const obligationCount = raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count;
+  const bankFactCount = raw.prepare("SELECT COUNT(*) AS count FROM finance_bank_facts_v2").get().count;
+  const allocationCount = raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count;
+  const auditCount = raw.prepare("SELECT COUNT(*) AS count FROM finance_audit_events_v2").get().count;
+  const postCloseObligation = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
+    eventId, businessOccurredAt: "2026-08-13", obligationType: "direct_installed_part", amountRial: 1,
+    partyId: "party-parts", sourceReference: "POST-CLOSE-MUST-FAIL",
+    evidenceAttachmentId: attachmentId, inventoryMovementId: 9102,
+  }, "post-close-obligation-001");
+  assert.equal(postCloseObligation.status, 409, postCloseObligation.text);
+  assert.equal(postCloseObligation.payload.error.code, "R1_POST_CLOSE_MUTATION_FORBIDDEN");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count, obligationCount);
+  const postCloseCorrection = await callJson(env, operations, "POST", `/api/r1/g05/events/${eventId}/corrections`, {
+    expectedRevision: 1, title: "اصلاح پس از بستن", correctionReason: "must fail",
+  }, "post-close-correction-001");
+  assert.equal(postCloseCorrection.status, 409, postCloseCorrection.text);
+  assert.equal(postCloseCorrection.payload.error.code, "R1_POST_CLOSE_MUTATION_FORBIDDEN");
+  const postCloseAttachment = await callAttachment(env, finance, eventId,
+    new TextEncoder().encode("post-close attachment must fail"), "post-close-attachment-001");
+  assert.equal(postCloseAttachment.status, 409, postCloseAttachment.text);
+  assert.equal(postCloseAttachment.payload.error.code, "R1_POST_CLOSE_MUTATION_FORBIDDEN");
+  bucket.objects.set(objectKey, { ...saved, body: new TextEncoder().encode("external corruption after immutable close") });
+  const retry = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
+    { closedOn: "2026-08-12" }, "closeout-001");
+  assert.equal(retry.status, 201, retry.text);
+  assert.equal(retry.payload.receipt.id, close.payload.receipt.id);
+  assert.equal(retry.payload.idempotentReplay, true);
+  bucket.objects.set(objectKey, saved);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count, obligationCount);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_bank_facts_v2").get().count, bankFactCount);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, allocationCount);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_audit_events_v2").get().count, auditCount);
+  assert.throws(() => raw.prepare("UPDATE r1_g05_closeout_receipts SET vehicle_profit_rial=1").run(), /immutable/);
+  assert.throws(() => raw.prepare("DELETE FROM r1_g05_closeout_receipts").run(), /cannot be deleted/);
+
+  raw.prepare("UPDATE r1_g05_organization_memberships SET disabled_at='2026-08-20T00:00:00.000Z' WHERE subject_id='subject-operations'").run();
+  const disabled = await callJson(env, operations, "GET", "/api/r1/g05/role");
+  assert.equal(disabled.status, 404, disabled.text);
+  assert.equal(raw.prepare("SELECT created_by_subject_id FROM r1_g05_event_revisions WHERE event_id=? AND revision=1").get(eventId).created_by_subject_id, operations.id);
+  assert.throws(() => raw.prepare("DELETE FROM r1_g05_organization_memberships WHERE subject_id='subject-operations'").run(), /history cannot be deleted/);
+  assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
+test("DB-side close guard rejects a finance mutation interleaved after the initial complete read", async () => {
+  const state = await prepareReadyFixture();
+  const { raw, DB, env, management, finance, eventId, attachmentId } = state;
+  let injectedResult;
+  DB.beforeBatch = async () => {
+    injectedResult = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
+      eventId, businessOccurredAt: "2026-08-12", obligationType: "direct_installed_part", amountRial: 5_000_000,
+      partyId: "party-parts", sourceReference: "INTERLEAVED-SECOND-DIRECT-SOURCE",
+      evidenceAttachmentId: attachmentId, inventoryMovementId: 9102,
+    }, "interleaved-obligation-001");
+  };
+  const close = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
+    { closedOn: "2026-08-12" }, "interleaved-closeout-001");
+  assert.equal(injectedResult.status, 201, injectedResult.text);
+  assert.equal(close.status, 409, close.text);
+  assert.equal(close.payload.error.code, "R1_CLOSEOUT_BLOCKED_CURRENT_STATE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
+  assert.equal(raw.prepare("SELECT closed_on FROM vehicle_ownership_cycles WHERE id='cycle-g05'").get().closed_on, null);
+  assert.equal(raw.prepare(`SELECT COUNT(*) AS count FROM finance_obligation_cycles_v2 cycle_link
+    WHERE cycle_link.ownership_cycle_id='cycle-g05'`).get().count, 4);
+});

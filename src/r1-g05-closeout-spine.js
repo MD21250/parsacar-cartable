@@ -1,0 +1,1297 @@
+const PREFIX = "/api/r1/g05";
+
+export const R1_G05_ROLES = Object.freeze({
+  MANAGEMENT: "ROLE-MANAGEMENT",
+  FINANCE: "ROLE-FINANCE",
+  OPERATIONS: "ROLE-OPERATIONS",
+  TECH_ASSIGNED: "ROLE-TECH-ASSIGNED",
+  SELF_SERVICE: "ROLE-SELF-SERVICE",
+});
+
+const ENABLED_ROLES = new Set([
+  R1_G05_ROLES.MANAGEMENT,
+  R1_G05_ROLES.FINANCE,
+  R1_G05_ROLES.OPERATIONS,
+]);
+export const R1_G05_CAPABILITIES = Object.freeze({
+  ACCESS: "r1.g05.access",
+  EVENT_CREATE: "r1.g05.event.create",
+  EVENT_READ: "r1.g05.event.read",
+  EVENT_CORRECT: "r1.g05.event.correct",
+  EVENT_ASSIGN_ANY: "r1.g05.event.assign_any",
+  ATTACHMENT_OPERATIONAL_WRITE: "r1.g05.attachment.operational.write",
+  ATTACHMENT_OPERATIONAL_READ: "r1.g05.attachment.operational.read",
+  ATTACHMENT_FINANCIAL_WRITE: "r1.g05.attachment.financial.write",
+  ATTACHMENT_FINANCIAL_READ: "r1.g05.attachment.financial.read",
+  FINANCE_WRITE: "r1.g05.finance.write",
+  FINANCE_READ: "r1.g05.finance.read",
+  CLOSEOUT_CREATE: "r1.g05.closeout.create",
+});
+const PROJECTION_KINDS = Object.freeze(["vehicle_dossier", "ownership_cycle", "yearbook"]);
+const ECONOMIC_ROLES = Object.freeze({
+  vehicle_acquisition: Object.freeze({ role: "acquisition_cost", direction: "payable", partyRole: "creditor" }),
+  direct_installed_part: Object.freeze({ role: "direct_installed_part_cost", direction: "payable", partyRole: "provider" }),
+  vehicle_sale: Object.freeze({ role: "sale_revenue", direction: "receivable", partyRole: "debtor" }),
+});
+const FINANCIAL_EVENT_TYPES = new Set(["installed_part", "direct_installed_part", "vehicle_acquisition", "vehicle_sale"]);
+const ALLOWED_ATTACHMENT_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
+const SYNTHETIC_PB01_ACCOUNT = Object.freeze({
+  id: "account-pb01",
+  canonicalIdentityKey: "synthetic:pb01",
+  sourceType: "synthetic_fixture",
+  sourceReference: "PB-01",
+  accountKind: "bank",
+  privacyClass: "financial",
+  currency: "IRR",
+});
+
+class ApiError extends Error {
+  constructor(code, status, message) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export function isR1G05Path(pathname) {
+  return pathname === PREFIX || pathname.startsWith(`${PREFIX}/`);
+}
+
+export async function handleR1G05Api(request, env, profile) {
+  const url = new URL(request.url);
+  if (!isR1G05Path(url.pathname)) return null;
+  if (!env?.DB?.prepare) return internalError();
+
+  try {
+    const authorization = await effectiveAuthorization(env.DB, profile.id, new Date().toISOString());
+    if (!authorization || !ENABLED_ROLES.has(authorization.role)
+      || !authorization.capabilities.has(R1_G05_CAPABILITIES.ACCESS)) return unavailable();
+    const actor = Object.freeze({
+      subjectId: String(profile.id),
+      fullName: String(profile.fullName || profile.full_name || profile.id),
+      ...authorization,
+    });
+
+    if (url.pathname === `${PREFIX}/role` && request.method === "GET") {
+      return json({ role: actor.role, subjectId: actor.subjectId, membershipId: actor.membershipId, organizationId: actor.organizationId });
+    }
+
+    if (url.pathname === `${PREFIX}/events` && request.method === "POST") {
+      requireCapability(actor, R1_G05_CAPABILITIES.EVENT_CREATE);
+      return json(await createEvent(request, env.DB, actor), 201);
+    }
+
+    const correction = url.pathname.match(/^\/api\/r1\/g05\/events\/([^/]+)\/corrections$/);
+    if (correction && request.method === "POST") {
+      requireCapability(actor, R1_G05_CAPABILITIES.EVENT_CORRECT);
+      const eventId = decodeURIComponent(correction[1]);
+      await requireObjectScope(env.DB, actor, "event", eventId);
+      return json(await correctEvent(request, env.DB, actor, eventId));
+    }
+
+    const eventRead = url.pathname.match(/^\/api\/r1\/g05\/events\/([^/]+)$/);
+    if (eventRead && request.method === "GET") {
+      requireCapability(actor, R1_G05_CAPABILITIES.EVENT_READ);
+      const eventId = decodeURIComponent(eventRead[1]);
+      await requireObjectScope(env.DB, actor, "event", eventId);
+      const event = await loadEvent(env.DB, eventId);
+      if (!event) return unavailable();
+      return json({ event });
+    }
+
+    const attachmentCreate = url.pathname.match(/^\/api\/r1\/g05\/events\/([^/]+)\/attachments$/);
+    if (attachmentCreate && request.method === "POST") {
+      requireCapability(actor, R1_G05_CAPABILITIES.EVENT_READ);
+      return json(await createAttachment(request, env, actor, decodeURIComponent(attachmentCreate[1])), 201);
+    }
+
+    const attachmentRead = url.pathname.match(/^\/api\/r1\/g05\/attachments\/([^/]+)\/(metadata|content)$/);
+    if (attachmentRead && request.method === "GET") {
+      return await readAttachment(env, actor, decodeURIComponent(attachmentRead[1]), attachmentRead[2]);
+    }
+
+    if (url.pathname === `${PREFIX}/finance/obligations` && request.method === "POST") {
+      requireCapability(actor, R1_G05_CAPABILITIES.FINANCE_WRITE);
+      await requireObjectScope(env.DB, actor, "organization", actor.organizationId);
+      return json(await createObligation(request, env, actor), 201);
+    }
+
+    if (url.pathname === `${PREFIX}/finance/bank-facts` && request.method === "POST") {
+      requireCapability(actor, R1_G05_CAPABILITIES.FINANCE_WRITE);
+      await requireObjectScope(env.DB, actor, "organization", actor.organizationId);
+      return json(await createSyntheticBankFact(request, env.DB, actor), 201);
+    }
+
+    if (url.pathname === `${PREFIX}/finance/allocations` && request.method === "POST") {
+      requireCapability(actor, R1_G05_CAPABILITIES.FINANCE_WRITE);
+      await requireObjectScope(env.DB, actor, "organization", actor.organizationId);
+      return json(await createAllocation(request, env.DB, actor), 201);
+    }
+
+    const operationalSummary = url.pathname.match(/^\/api\/r1\/g05\/cycles\/([^/]+)\/operational-summary$/);
+    if (operationalSummary && request.method === "GET") {
+      requireCapability(actor, R1_G05_CAPABILITIES.EVENT_READ);
+      const ownershipCycleId = decodeURIComponent(operationalSummary[1]);
+      await requireObjectScope(env.DB, actor, "ownership_cycle", ownershipCycleId);
+      const summary = await loadOperationalSummary(env.DB, ownershipCycleId);
+      if (!summary) return unavailable();
+      return json({ schemaVersion: "r1-g05-operational-summary-v1", summary });
+    }
+
+    const spine = url.pathname.match(/^\/api\/r1\/g05\/cycles\/([^/]+)\/financial-spine$/);
+    if (spine && request.method === "GET") {
+      requireCapability(actor, R1_G05_CAPABILITIES.FINANCE_READ);
+      const ownershipCycleId = decodeURIComponent(spine[1]);
+      await requireObjectScope(env.DB, actor, "ownership_cycle", ownershipCycleId);
+      const result = await loadFinancialSpine(env, actor, ownershipCycleId);
+      if (!result) return unavailable();
+      return json(result);
+    }
+
+    const closeout = url.pathname.match(/^\/api\/r1\/g05\/cycles\/([^/]+)\/closeout$/);
+    if (closeout && request.method === "POST") {
+      requireCapability(actor, R1_G05_CAPABILITIES.CLOSEOUT_CREATE);
+      const ownershipCycleId = decodeURIComponent(closeout[1]);
+      await requireObjectScope(env.DB, actor, "ownership_cycle", ownershipCycleId);
+      return json(await closeCycle(request, env, actor, ownershipCycleId), 201);
+    }
+
+    const receipt = url.pathname.match(/^\/api\/r1\/g05\/cycles\/([^/]+)\/closeout-receipt$/);
+    if (receipt && request.method === "GET") {
+      requireCapability(actor, R1_G05_CAPABILITIES.FINANCE_READ);
+      const ownershipCycleId = decodeURIComponent(receipt[1]);
+      await requireObjectScope(env.DB, actor, "ownership_cycle", ownershipCycleId);
+      const result = await loadCloseoutReceipt(env.DB, ownershipCycleId);
+      if (!result) return unavailable();
+      return json({ receipt: result });
+    }
+
+    return unavailable();
+  } catch (error) {
+    if (error instanceof ApiError) return apiError(error);
+    const message = String(error?.message || error);
+    if (message.includes("overallocation")) {
+      return apiError(new ApiError("R1_ALLOCATION_EXCEEDS_RESIDUAL", 409, "مبلغ تخصیص از مانده مجاز بیشتر است"));
+    }
+    if (message.includes("R1_G05_CLOSEOUT_BLOCKED_CURRENT_STATE")) {
+      return apiError(new ApiError("R1_CLOSEOUT_BLOCKED_CURRENT_STATE", 409, "وضعیت مالی در مرز اتمیک بستن تغییر کرده است"));
+    }
+    if (message.includes("R1_G05_POST_CLOSE_MUTATION_FORBIDDEN")) {
+      return apiError(new ApiError("R1_POST_CLOSE_MUTATION_FORBIDDEN", 409, "تغییر عادی پس از بستن مالی مجاز نیست"));
+    }
+    if (message.includes("R1_G05_ECONOMIC_SOURCE_IDENTITY_INVALID")) {
+      return apiError(new ApiError("R1_ECONOMIC_SOURCE_IDENTITY_INVALID", 409, "هویت منبع اقتصادی canonical نامعتبر است"));
+    }
+    if (message.includes("UNIQUE constraint failed") || message.includes("constraint failed")) {
+      return apiError(new ApiError("R1_CANONICAL_CONFLICT", 409, "ثبت با حقیقت پایدار موجود تعارض دارد"));
+    }
+    console.error("R1 G05 request failure");
+    return internalError();
+  }
+}
+
+async function effectiveAuthorization(db, subjectId, at) {
+  const result = await db.prepare(`SELECT membership.id AS membership_id,membership.organization_id,assignment.role_id
+    FROM r1_g05_organization_memberships membership
+    JOIN r1_g05_membership_role_assignments assignment ON assignment.membership_id=membership.id
+    JOIN authorization_roles role ON role.id=assignment.role_id AND role.is_active=1
+    WHERE membership.subject_id=? AND membership.valid_from<=?
+      AND (membership.valid_to IS NULL OR ?<membership.valid_to)
+      AND (membership.disabled_at IS NULL OR ?<membership.disabled_at)
+      AND (membership.revoked_at IS NULL OR ?<membership.revoked_at)
+      AND assignment.valid_from<=?
+      AND (assignment.valid_to IS NULL OR ?<assignment.valid_to)
+      AND (assignment.revoked_at IS NULL OR ?<assignment.revoked_at)
+    ORDER BY membership.valid_from DESC,assignment.valid_from DESC,membership.id,assignment.id`)
+    .bind(subjectId, at, at, at, at, at, at, at).all();
+  const rows = result.results ?? [];
+  if (rows.length !== 1) return null;
+  const row = rows[0];
+  const capabilities = await all(db, `SELECT grant_row.capability_id
+    FROM authorization_role_capabilities grant_row
+    JOIN authorization_capabilities capability ON capability.id=grant_row.capability_id
+    WHERE grant_row.role_id=? ORDER BY grant_row.capability_id`, row.role_id);
+  return Object.freeze({
+    membershipId: String(row.membership_id),
+    organizationId: String(row.organization_id),
+    role: String(row.role_id),
+    capabilities: new Set(capabilities.map((entry) => String(entry.capability_id))),
+    authorizedAt: at,
+  });
+}
+
+function requireCapability(actor, capability) {
+  if (!actor.capabilities.has(capability)) throw new ApiError("R1_CAPABILITY_FORBIDDEN", 403, "این نقش مجوز انجام این عملیات را ندارد");
+}
+
+async function requireObjectScope(db, actor, scopeKind, objectId) {
+  const scoped = await first(db, `SELECT scope.id
+    FROM r1_g05_membership_object_scopes scope
+    WHERE scope.membership_id=? AND scope.valid_from<=?
+      AND (scope.valid_to IS NULL OR ?<scope.valid_to)
+      AND (scope.revoked_at IS NULL OR ?<scope.revoked_at)
+      AND ((scope.scope_kind='organization' AND scope.object_id=?)
+        OR (scope.scope_kind=? AND scope.object_id=?))
+    LIMIT 1`, actor.membershipId, actor.authorizedAt, actor.authorizedAt, actor.authorizedAt,
+    actor.organizationId, scopeKind, objectId);
+  if (!scoped) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+}
+
+async function createEvent(request, db, actor) {
+  const body = await jsonBody(request);
+  const key = idempotencyKey(request);
+  const vehicleId = requiredText(body.vehicleId, "vehicleId", 120);
+  const ownershipCycleId = requiredText(body.ownershipCycleId, "ownershipCycleId", 160);
+  const occurredOn = requiredBusinessDate(body.occurredOn, "occurredOn");
+  const title = requiredText(body.title, "title", 240);
+  const description = optionalText(body.description, 4000) ?? "";
+  const status = optionalText(body.status, 80) ?? "OPEN";
+  const eventType = optionalText(body.eventType, 120) ?? "vehicle_work";
+  const attachmentAuthorizationClass = eventAttachmentClass(eventType);
+  if (Object.hasOwn(body, "recorderSubjectId") && body.recorderSubjectId !== actor.subjectId) {
+    throw new ApiError("R1_RECORDER_ASSERTION_MISMATCH", 409, "ثبت‌کننده فقط از Subject احراز هویت‌شده تعیین می‌شود");
+  }
+  const performerSubjectId = requiredText(body.performerSubjectId, "performerSubjectId", 120);
+  const assigneeSubjectId = optionalText(body.assigneeSubjectId, 120) ?? performerSubjectId;
+  if (!actor.capabilities.has(R1_G05_CAPABILITIES.EVENT_ASSIGN_ANY)
+    && (performerSubjectId !== actor.subjectId || assigneeSubjectId !== actor.subjectId)) {
+    throw new ApiError("R1_ASSIGNMENT_SCOPE_FORBIDDEN", 403, "این نقش فقط می‌تواند کار خود را ثبت کند");
+  }
+
+  await requireObjectScope(db, actor, "vehicle", vehicleId);
+  await requireObjectScope(db, actor, "ownership_cycle", ownershipCycleId);
+  const cycle = await loadCycleForEvent(db, vehicleId, ownershipCycleId, occurredOn);
+  if (!cycle) throw new ApiError("R1_CYCLE_IDENTITY_MISMATCH", 409, "چرخه مالکیت با خودرو و تاریخ رویداد منطبق نیست");
+  const performer = await first(db, "SELECT id,full_name FROM people WHERE id=? AND active=1", performerSubjectId);
+  if (!performer) throw new ApiError("R1_PERFORMER_UNAVAILABLE", 409, "انجام‌دهنده canonical فعال نیست");
+  const assignee = assigneeSubjectId === performerSubjectId
+    ? performer
+    : await first(db, "SELECT id,full_name FROM people WHERE id=? AND active=1", assigneeSubjectId);
+  if (!assignee) throw new ApiError("R1_ASSIGNEE_UNAVAILABLE", 409, "مسئول کار فعال نیست");
+
+  const commandType = "r1_g05.event.create";
+  const recorderSubjectId = actor.subjectId;
+  const fingerprint = await objectHash({ vehicleId, ownershipCycleId, occurredOn, title, description, status,
+    eventType, attachmentAuthorizationClass, recorderSubjectId, performerSubjectId, assigneeSubjectId });
+  const existing = await commandRetry(db, commandType, key, fingerprint);
+  if (existing) return { event: await loadEvent(db, existing.target_id), idempotentReplay: true };
+
+  const receiptId = await stableId("cmd", `${commandType}:${key}`);
+  const eventId = await stableId("event", `${commandType}:${key}`);
+  const revisionId = await stableId("event-revision", `${eventId}:1`);
+  const eventScopeId = await stableId("scope", `${actor.membershipId}:event:${eventId}`);
+  const taskId = await stableIntegerId(`task:${eventId}`);
+  const recordedAt = new Date().toISOString();
+  const projectionHash = await objectHash({ eventId, revision: 1, title, description, status, attachmentAuthorizationClass,
+    businessOccurredOn: occurredOn, recordedAt, recorderSubjectId, performerSubjectId, assigneeSubjectId });
+  const taskTitle = optionalText(body.taskTitle, 240) ?? title;
+  const taskDescription = optionalText(body.taskDescription, 4000) ?? description;
+  const dueAt = optionalText(body.dueAt, 80);
+
+  const statements = [
+    db.prepare(`INSERT INTO r1_g05_command_receipts
+      (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
+      VALUES (?,?,?,?,'pending',?)`).bind(receiptId, commandType, key, fingerprint, actor.subjectId),
+    db.prepare(`INSERT INTO domain_records
+      (id,domain_type,status,vehicle_id,created_by_user_id,created_by,occurred_on)
+      VALUES (?,'r1_g05_closeout_event',?,?,?,?,?)`).bind(eventId, status, vehicleId, actor.subjectId, actor.fullName, occurredOn),
+    db.prepare(`INSERT INTO r1_g05_event_envelopes
+      (event_id,business_occurred_on,recorded_at,recorder_subject_id,performer_subject_id)
+      VALUES (?,?,?,?,?)`).bind(eventId, occurredOn, recordedAt, recorderSubjectId, performerSubjectId),
+    db.prepare(`INSERT OR IGNORE INTO domain_record_cycles (domain_record_id,ownership_cycle_id)
+      VALUES (?,?)`).bind(eventId, ownershipCycleId),
+    db.prepare(`INSERT INTO r1_g05_event_revisions
+      (id,event_id,revision,event_type,attachment_authorization_class,title,description,status,command_receipt_id,created_by_subject_id,recorded_at)
+      VALUES (?,?,1,?,?,?,?,?,?,?,?)`).bind(revisionId, eventId, eventType, attachmentAuthorizationClass, title, description, status, receiptId, actor.subjectId, recordedAt),
+    db.prepare(`INSERT INTO tasks
+      (id,title,description,vehicle_id,assignee,created_by,due_at,priority,tone,status)
+      VALUES (?,?,?,?,?,?,?,'عادی','neutral','باز')`).bind(taskId, taskTitle, taskDescription, vehicleId, assignee.full_name, actor.fullName, dueAt),
+    db.prepare("INSERT INTO task_cycles (task_id,ownership_cycle_id) VALUES (?,?)").bind(taskId, ownershipCycleId),
+    db.prepare("INSERT INTO r1_g05_event_task_links (event_id,task_id,assignee_subject_id) VALUES (?,?,?)")
+      .bind(eventId, taskId, assigneeSubjectId),
+    db.prepare(`INSERT INTO r1_g05_membership_object_scopes
+      (id,membership_id,scope_kind,object_id,valid_from,granted_by_subject_id,reason)
+      VALUES (?,?,'event',?,?,?,'scope inherited from authorized event creation')`)
+      .bind(eventScopeId, actor.membershipId, eventId, actor.authorizedAt, actor.subjectId),
+    ...PROJECTION_KINDS.map((kind) => db.prepare(`INSERT INTO r1_g05_event_projection_heads
+      (event_id,projection_kind,source_revision,payload_hash) VALUES (?,?,1,?)`).bind(eventId, kind, projectionHash)),
+    db.prepare(`UPDATE r1_g05_command_receipts
+      SET state='completed',target_kind='event',target_id=?,result_hash=?,completed_at=CURRENT_TIMESTAMP
+      WHERE id=? AND state='pending'`).bind(eventId, projectionHash, receiptId),
+  ];
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    const retry = await commandRetry(primaryDb(db), commandType, key, fingerprint);
+    if (retry) return { event: await loadEvent(primaryDb(db), retry.target_id), idempotentReplay: true };
+    throw error;
+  }
+  return { event: await loadEvent(db, eventId), idempotentReplay: false };
+}
+
+async function correctEvent(request, db, actor, eventId) {
+  const current = await loadEvent(db, eventId);
+  if (!current) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+  const body = await jsonBody(request);
+  const key = idempotencyKey(request);
+  const title = requiredText(body.title, "title", 240);
+  const description = optionalText(body.description, 4000) ?? current.description;
+  const status = optionalText(body.status, 80) ?? current.status;
+  const correctionReason = requiredText(body.correctionReason, "correctionReason", 500);
+  const expectedRevision = positiveInteger(body.expectedRevision, "expectedRevision");
+  for (const [field, expected] of [
+    ["recorderSubjectId", current.recorderSubjectId],
+    ["performerSubjectId", current.performerSubjectId],
+    ["businessOccurredOn", current.businessOccurredOn],
+    ["recordedAt", current.recordedAt],
+    ["assigneeSubjectId", current.task.assigneeSubjectId],
+  ]) {
+    if (Object.hasOwn(body, field) && body[field] !== expected) {
+      throw new ApiError("R1_EVENT_ENVELOPE_IMMUTABLE", 409, "هویت‌ها و زمان envelope رویداد با اصلاح تغییر نمی‌کنند");
+    }
+  }
+  const commandType = "r1_g05.event.correct";
+  const fingerprint = await objectHash({ eventId, expectedRevision, title, description, status, correctionReason,
+    revisionActorSubjectId: actor.subjectId });
+  const existing = await commandRetry(db, commandType, key, fingerprint);
+  if (existing) return { event: await loadEvent(db, existing.target_id), idempotentReplay: true };
+  if (Number(current.revision) !== expectedRevision) {
+    throw new ApiError("R1_EVENT_CONCURRENT_CORRECTION", 409, "رویداد هم‌زمان اصلاح شده است؛ نسخه جاری را دوباره بخوانید");
+  }
+
+  const revision = expectedRevision + 1;
+  const receiptId = await stableId("cmd", `${commandType}:${key}`);
+  const revisionId = await stableId("event-revision", `${eventId}:${revision}:${key}`);
+  const revisionRecordedAt = new Date().toISOString();
+  const projectionHash = await objectHash({ eventId, revision, title, description, status,
+    attachmentAuthorizationClass: current.attachmentAuthorizationClass,
+    businessOccurredOn: current.businessOccurredOn, recordedAt: current.recordedAt,
+    recorderSubjectId: current.recorderSubjectId, performerSubjectId: current.performerSubjectId,
+    assigneeSubjectId: current.task.assigneeSubjectId });
+  const statements = [
+    db.prepare(`INSERT INTO r1_g05_command_receipts
+      (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
+      VALUES (?,?,?,?,'pending',?)`).bind(receiptId, commandType, key, fingerprint, actor.subjectId),
+    db.prepare(`INSERT INTO r1_g05_event_revisions
+      (id,event_id,revision,event_type,attachment_authorization_class,title,description,status,correction_reason,correction_of_revision,command_receipt_id,created_by_subject_id,recorded_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(revisionId, eventId, revision, current.eventType, current.attachmentAuthorizationClass,
+        title, description, status, correctionReason, expectedRevision, receiptId, actor.subjectId, revisionRecordedAt),
+    db.prepare(`UPDATE r1_g05_event_projection_heads
+      SET source_revision=?,payload_hash=?,updated_at=CURRENT_TIMESTAMP WHERE event_id=?`).bind(revision, projectionHash, eventId),
+    db.prepare("UPDATE domain_records SET status=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(status, eventId),
+    db.prepare(`UPDATE r1_g05_command_receipts
+      SET state='completed',target_kind='event',target_id=?,result_hash=?,completed_at=CURRENT_TIMESTAMP
+      WHERE id=? AND state='pending'`).bind(eventId, projectionHash, receiptId),
+  ];
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    const retry = await commandRetry(primaryDb(db), commandType, key, fingerprint);
+    if (retry) return { event: await loadEvent(primaryDb(db), retry.target_id), idempotentReplay: true };
+    if (String(error?.message).includes("r1_g05_event_revisions.event_id")) {
+      throw new ApiError("R1_EVENT_CONCURRENT_CORRECTION", 409, "رویداد هم‌زمان اصلاح شده است؛ نسخه جاری را دوباره بخوانید");
+    }
+    throw error;
+  }
+  return { event: await loadEvent(db, eventId), idempotentReplay: false };
+}
+
+async function createAttachment(request, env, actor, eventId) {
+  if (!env?.BUCKET?.put || !env?.BUCKET?.get || !env?.BUCKET?.head) throw new ApiError("R1_ATTACHMENT_STORE_UNAVAILABLE", 503, "مخزن پیوست در دسترس نیست");
+  await requireObjectScope(env.DB, actor, "event", eventId);
+  const event = await loadEvent(env.DB, eventId);
+  if (!event) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+  const key = idempotencyKey(request);
+  const authorizationClass = event.attachmentAuthorizationClass;
+  const requestedClass = optionalText(request.headers.get("x-authorization-class"), 40);
+  if (requestedClass && requestedClass !== authorizationClass) {
+    throw new ApiError("R1_ATTACHMENT_CLASS_DOWNGRADE_FORBIDDEN", 409, "رده دسترسی پیوست از منبع canonical ارث می‌برد");
+  }
+  requireCapability(actor, authorizationClass === "financial"
+    ? R1_G05_CAPABILITIES.ATTACHMENT_FINANCIAL_WRITE
+    : R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_WRITE);
+  const contentType = optionalText(request.headers.get("content-type"), 120) ?? "application/octet-stream";
+  if (!ALLOWED_ATTACHMENT_TYPES.has(contentType)) {
+    throw new ApiError("R1_ATTACHMENT_TYPE_INVALID", 415, "نوع فایل پشتیبانی نمی‌شود");
+  }
+  const fileName = requiredText(request.headers.get("x-file-name"), "x-file-name", 240);
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.byteLength === 0 || bytes.byteLength > 10 * 1024 * 1024) {
+    throw new ApiError("R1_ATTACHMENT_SIZE_INVALID", 413, "حجم فایل باید بین یک بایت و ده مگابایت باشد");
+  }
+  const contentSha256 = await sha256Hex(bytes);
+  const commandType = "r1_g05.attachment.create";
+  const fingerprint = await objectHash({ eventId, fileName, contentType, authorizationClass, contentSha256 });
+  const receiptId = await stableId("cmd", `${commandType}:${key}`);
+  const attachmentId = await stableId("attachment", `${commandType}:${key}`);
+  const stableSourceKey = `canonical-event:${eventId}:sha256:${contentSha256}`;
+  const objectKey = `r1-g05/${event.vehicleId}/${event.ownershipCycleId}/${eventId}/${attachmentId}`;
+  let receipt = await loadCommandReceipt(env.DB, commandType, key);
+  let resumedPendingIntent = Boolean(receipt);
+  if (receipt) {
+    assertMatchingFingerprint(receipt, fingerprint);
+    if (receipt.state === "completed" && receipt.target_id) {
+      const metadata = await loadAttachmentMetadata(env.DB, receipt.target_id);
+      if (!metadata) throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "فراداده پیوست تکمیل‌شده پیدا نشد");
+      await verifyAttachmentObject(env.BUCKET, metadata);
+      return { attachment: metadata, idempotentReplay: true };
+    }
+  } else {
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`INSERT INTO r1_g05_command_receipts
+          (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
+          VALUES (?,?,?,?,'pending',?)`).bind(receiptId, commandType, key, fingerprint, actor.subjectId),
+        env.DB.prepare(`INSERT INTO r1_g05_attachment_intents
+          (attachment_id,command_receipt_id,stable_source_key,expected_content_sha256,expected_size_bytes,
+           object_key,file_name,content_type,source_kind,source_id,vehicle_id,ownership_cycle_id,
+           authorization_class,created_by_subject_id)
+          VALUES (?,?,?,?,?,?,?,?,'canonical_event',?,?,?,?,?)`)
+          .bind(attachmentId, receiptId, stableSourceKey, contentSha256, bytes.byteLength, objectKey,
+            fileName, contentType, eventId, event.vehicleId, event.ownershipCycleId, authorizationClass, actor.subjectId),
+      ]);
+    } catch (error) {
+      receipt = await loadCommandReceipt(primaryDb(env.DB), commandType, key);
+      if (!receipt) throw error;
+      resumedPendingIntent = true;
+      assertMatchingFingerprint(receipt, fingerprint);
+    }
+  }
+  const intent = await loadAttachmentIntent(primaryDb(env.DB), attachmentId);
+  if (!intent) throw new ApiError("R1_ATTACHMENT_INTENT_MISSING", 500, "قصد پایدار پیوست پیدا نشد");
+  if (intent.state === "available") {
+    const metadata = await loadAttachmentMetadata(primaryDb(env.DB), attachmentId);
+    if (!metadata) throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "فراداده پیوست تکمیل‌شده پیدا نشد");
+    await verifyAttachmentObject(env.BUCKET, metadata);
+    return { attachment: metadata, idempotentReplay: true };
+  }
+
+  const stored = await ensureStoredObject(env.BUCKET, objectKey, bytes, contentType, contentSha256, stableSourceKey);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO attachments
+        (id,entity_type,entity_id,vehicle_id,object_key,file_name,content_type,size_bytes,uploaded_by)
+        VALUES (?,'r1_g05_event',?,?,?,?,?,?,?)`).bind(attachmentId, eventId, event.vehicleId, objectKey, fileName, contentType, bytes.byteLength, actor.subjectId),
+      env.DB.prepare(`INSERT INTO r1_g05_attachment_integrity
+        (attachment_id,stable_source_key,content_sha256,object_key,r2_version,r2_etag,source_kind,source_id,
+         vehicle_id,ownership_cycle_id,authorization_class,availability_state,created_by_subject_id)
+        VALUES (?,?,?,?,?,?,'canonical_event',?,?,?,?,'available',?)`)
+        .bind(attachmentId, stableSourceKey, contentSha256, objectKey, stored.version, stored.etag,
+          eventId, event.vehicleId, event.ownershipCycleId, authorizationClass, actor.subjectId),
+      env.DB.prepare(`UPDATE r1_g05_attachment_intents
+        SET state='available',r2_version=?,r2_etag=?,available_at=CURRENT_TIMESTAMP
+        WHERE attachment_id=? AND state='pending_r2'`).bind(stored.version, stored.etag, attachmentId),
+      env.DB.prepare(`UPDATE r1_g05_command_receipts
+        SET state='completed',target_kind='attachment',target_id=?,result_hash=?,completed_at=CURRENT_TIMESTAMP
+        WHERE id=? AND state='pending'`).bind(attachmentId, contentSha256, receiptId),
+    ]);
+  } catch {
+    const retry = await loadCommandReceipt(primaryDb(env.DB), commandType, key);
+    if (retry?.state === "completed" && retry.target_id) {
+      const metadata = await loadAttachmentMetadata(primaryDb(env.DB), retry.target_id);
+      await verifyAttachmentObject(env.BUCKET, metadata);
+      return { attachment: metadata, idempotentReplay: true };
+    }
+    throw new ApiError("R1_ATTACHMENT_FINALIZE_PENDING", 503, "فایل در R2 تأیید شد و تکمیل D1 با تکرار همان فرمان ادامه می‌یابد");
+  }
+  return { attachment: await loadAttachmentMetadata(env.DB, attachmentId), idempotentReplay: resumedPendingIntent };
+}
+
+async function readAttachment(env, actor, attachmentId, mode) {
+  const metadata = await loadAuthorizedAttachmentMetadata(env.DB, actor, attachmentId);
+  if (!metadata) return unavailable();
+  const bytes = await verifyAttachmentObject(env.BUCKET, metadata);
+  if (mode === "metadata") return json({ attachment: metadata });
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      "content-type": metadata.contentType,
+      "content-length": String(metadata.sizeBytes),
+      "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(metadata.fileName)}`,
+      "etag": `"${metadata.contentSha256}"`,
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+function economicSourceIdentityFor(event, economicRole, inventoryMovementId) {
+  if (economicRole === "direct_installed_part_cost") {
+    return `r1-g05:inventory-movement:${inventoryMovementId}:direct_installed_part_cost`;
+  }
+  return `r1-g05:ownership-cycle:${event.ownershipCycleId}:${economicRole}`;
+}
+
+async function findEconomicSourceConflict(db, economicSourceIdentity, ownershipCycleId, economicRole, inventoryMovementId) {
+  return first(db, `SELECT obligation_id,economic_source_identity
+    FROM r1_g05_finance_event_links
+    WHERE economic_source_identity=?
+      OR (?='direct_installed_part_cost' AND economic_role='direct_installed_part_cost' AND inventory_movement_id=?)
+      OR (? IN ('acquisition_cost','sale_revenue') AND ownership_cycle_id=? AND economic_role=?)
+    LIMIT 1`, economicSourceIdentity, economicRole, inventoryMovementId,
+    economicRole, ownershipCycleId, economicRole);
+}
+
+function economicSourceDuplicate() {
+  return new ApiError("R1_ECONOMIC_SOURCE_DUPLICATE", 409, "این منبع اقتصادی canonical قبلاً ثبت شده است");
+}
+
+async function createObligation(request, env, actor) {
+  const db = env.DB;
+  const body = await jsonBody(request);
+  const key = idempotencyKey(request);
+  const eventId = requiredText(body.eventId, "eventId", 160);
+  const obligationType = requiredText(body.obligationType, "obligationType", 120);
+  const contract = ECONOMIC_ROLES[obligationType];
+  if (!contract) throw new ApiError("R1_OBLIGATION_TYPE_INVALID", 400, "نوع تعهد برای G05 مجاز نیست");
+  const amountRial = positiveInteger(body.amountRial, "amountRial");
+  const businessOccurredAt = requiredBusinessDate(body.businessOccurredAt, "businessOccurredAt");
+  const partyId = requiredText(body.partyId, "partyId", 160);
+  const sourceReference = requiredText(body.sourceReference, "sourceReference", 300);
+  const evidenceAttachmentId = optionalText(body.evidenceAttachmentId, 180);
+  const inventoryMovementId = body.inventoryMovementId == null ? null : positiveInteger(body.inventoryMovementId, "inventoryMovementId");
+  await requireObjectScope(db, actor, "event", eventId);
+  const event = await loadEvent(db, eventId);
+  if (!event) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+  if (!await first(db, "SELECT id FROM contact_entities WHERE id=? AND active=1", partyId)) {
+    throw new ApiError("R1_PARTY_UNAVAILABLE", 409, "طرف حساب فعال پیدا نشد");
+  }
+  if (contract.role === "direct_installed_part_cost") {
+    if (!evidenceAttachmentId) throw new ApiError("R1_DIRECT_COST_EVIDENCE_REQUIRED", 409, "هزینه مستقیم قطعه به پیوست مالی نیاز دارد");
+    if (!inventoryMovementId) throw new ApiError("R1_DIRECT_COST_INVENTORY_EFFECT_REQUIRED", 409, "هزینه مستقیم قطعه به اثر انبار canonical نیاز دارد");
+    const evidence = await loadAuthorizedAttachmentMetadata(db, actor, evidenceAttachmentId);
+    if (!evidence || evidence.sourceId !== eventId || evidence.vehicleId !== event.vehicleId
+      || evidence.ownershipCycleId !== event.ownershipCycleId || evidence.authorizationClass !== "financial") {
+      throw new ApiError("R1_DIRECT_COST_EVIDENCE_INVALID", 409, "پیوست مالی با رویداد و چرخه منطبق نیست");
+    }
+    await verifyAttachmentObject(env.BUCKET, evidence);
+    const inventory = await first(db, `SELECT movement.id
+      FROM inventory_movements movement
+      JOIN inventory_movement_cycles cycle ON cycle.movement_id=movement.id
+      WHERE movement.id=? AND cycle.ownership_cycle_id=? AND movement.vehicle_id=?
+        AND movement.movement_type IN ('issue','install','issue_install','خروج','نصب')
+        AND movement.quantity>0`, inventoryMovementId, event.ownershipCycleId, event.vehicleId);
+    if (!inventory) throw new ApiError("R1_DIRECT_COST_INVENTORY_EFFECT_INVALID", 409, "اثر انبار با خودرو و چرخه و نصب قطعه منطبق نیست");
+  } else if (evidenceAttachmentId || inventoryMovementId) {
+    throw new ApiError("R1_EVIDENCE_SCOPE_INVALID", 400, "این نوع تعهد در برش G05 پیوست یا اثر انبار مستقیم نمی‌پذیرد");
+  }
+
+  const economicSourceIdentity = economicSourceIdentityFor(event, contract.role, inventoryMovementId);
+  const commandType = "r1_g05.finance.obligation.create";
+  const fingerprint = await objectHash({ eventId, obligationType, amountRial, businessOccurredAt, partyId,
+    sourceReference, evidenceAttachmentId, inventoryMovementId, economicSourceIdentity });
+  const existing = await financeRetry(db, commandType, key, fingerprint);
+  if (existing) return { obligation: await loadObligation(db, existing.target_id), idempotentReplay: true };
+  if (await findEconomicSourceConflict(db, economicSourceIdentity, event.ownershipCycleId, contract.role, inventoryMovementId)) {
+    throw economicSourceDuplicate();
+  }
+  const receiptId = await stableId("finance-receipt", `${commandType}:${key}`);
+  const obligationId = await stableId("obligation", `${commandType}:${key}`);
+  const auditId = await stableId("finance-audit", `${commandType}:${key}`);
+
+  try {
+    await db.batch([
+      financeReceiptInsert(db, receiptId, commandType, key, fingerprint, actor.subjectId),
+      db.prepare(`INSERT INTO finance_obligations_v2
+        (id,record_kind,direction,effect_type,obligation_type,amount_rial,currency,recognition_state,
+         party_resolution_state,cycle_scope_state,business_occurred_at,sensitivity,revision,
+         idempotency_receipt_id,source_type,source_reference,source_hash,created_by_subject_id)
+        VALUES (?,'obligation',?,'recognition',?,?,'IRR','confirmed','linked','linked',?,'financial',0,?,'r1_g05_event',?,?,?)`)
+        .bind(obligationId, contract.direction, obligationType, amountRial, businessOccurredAt, receiptId, sourceReference, fingerprint, actor.subjectId),
+      db.prepare(`INSERT INTO finance_obligation_parties_v2
+        (obligation_id,party_id,party_role) VALUES (?,?,?)`).bind(obligationId, partyId, contract.partyRole),
+      db.prepare(`INSERT INTO finance_obligation_cycles_v2
+        (obligation_id,ownership_cycle_id,attributed_amount_rial,attribution_state)
+        VALUES (?,?,?,'linked')`).bind(obligationId, event.ownershipCycleId, amountRial),
+      db.prepare(`INSERT INTO r1_g05_finance_event_links
+        (obligation_id,vehicle_id,ownership_cycle_id,event_id,evidence_attachment_id,inventory_movement_id,
+         economic_role,economic_source_identity,created_by_subject_id)
+        VALUES (?,?,?,?,?,?,?,?,?)`).bind(obligationId, event.vehicleId, event.ownershipCycleId, eventId,
+          evidenceAttachmentId, inventoryMovementId, contract.role, economicSourceIdentity, actor.subjectId),
+      financeAuditInsert(db, auditId, "obligation", obligationId, actor.subjectId, fingerprint, receiptId),
+      financeReceiptComplete(db, receiptId, "obligation", obligationId, fingerprint),
+    ]);
+  } catch (error) {
+    const primary = primaryDb(db);
+    const retry = await financeRetry(primary, commandType, key, fingerprint);
+    if (retry) return { obligation: await loadObligation(primary, retry.target_id), idempotentReplay: true };
+    if (await findEconomicSourceConflict(primary, economicSourceIdentity, event.ownershipCycleId, contract.role, inventoryMovementId)) {
+      throw economicSourceDuplicate();
+    }
+    throw error;
+  }
+  return { obligation: await loadObligation(db, obligationId), idempotentReplay: false };
+}
+
+async function createSyntheticBankFact(request, db, actor) {
+  const body = await jsonBody(request);
+  const key = idempotencyKey(request);
+  if (body.sourceKind !== "SYNTHETIC_PB01" || body.synthetic !== true) {
+    throw new ApiError("R1_BANK_SOURCE_NOT_SYNTHETIC_PB01", 400, "این برش فقط واقعیت بانکی مصنوعی PB-01 را می‌پذیرد");
+  }
+  const assertedAccountId = requiredText(body.accountId, "accountId", 160);
+  const direction = requiredEnum(body.direction, "direction", new Set(["inflow", "outflow"]));
+  const amountRial = positiveInteger(body.amountRial, "amountRial");
+  const postingAt = requiredBusinessDate(body.postingAt, "postingAt");
+  const sourceReference = requiredText(body.sourceReference, "sourceReference", 300);
+  const account = await first(db, `SELECT id,canonical_identity_key,source_type,source_reference
+    FROM finance_account_effective_states_v2
+    WHERE id=? AND canonical_identity_key=? AND source_type=? AND source_reference=?
+      AND account_kind=? AND privacy_class=? AND currency=? AND effective_state='active'`,
+  SYNTHETIC_PB01_ACCOUNT.id, SYNTHETIC_PB01_ACCOUNT.canonicalIdentityKey,
+  SYNTHETIC_PB01_ACCOUNT.sourceType, SYNTHETIC_PB01_ACCOUNT.sourceReference,
+  SYNTHETIC_PB01_ACCOUNT.accountKind, SYNTHETIC_PB01_ACCOUNT.privacyClass, SYNTHETIC_PB01_ACCOUNT.currency);
+  if (!account || assertedAccountId !== String(account.id)) {
+    throw new ApiError("R1_BANK_ACCOUNT_NOT_SYNTHETIC_PB01", 409, "حساب درخواستی هویت و provenance مصنوعی PB-01 را ندارد");
+  }
+  const accountId = String(account.id);
+
+  const commandType = "r1_g05.finance.synthetic_pb01.create";
+  const sourceIdentity = `r1-g05:synthetic-pb01:${await objectHash({
+    accountCanonicalIdentityKey: String(account.canonical_identity_key), sourceReference,
+  })}`;
+  const sourceArtifactHash = await objectHash(SYNTHETIC_PB01_ACCOUNT);
+  const fingerprint = await objectHash({ accountId, accountCanonicalIdentityKey: String(account.canonical_identity_key),
+    direction, amountRial, postingAt, sourceReference, sourceKind: body.sourceKind });
+  const existing = await financeRetry(db, commandType, key, fingerprint);
+  if (existing) return { bankFact: await loadBankFact(db, existing.target_id), idempotentReplay: true };
+  if (await first(db, "SELECT id FROM finance_bank_facts_v2 WHERE source_identity_key=?", sourceIdentity)) {
+    throw new ApiError("R1_BANK_SOURCE_ALREADY_RECORDED", 409, "منبع مصنوعی PB-01 قبلاً ثبت شده است");
+  }
+  const receiptId = await stableId("finance-receipt", `${commandType}:${key}`);
+  const bankFactId = await stableId("bank-fact", `${commandType}:${key}`);
+  const auditId = await stableId("finance-audit", `${commandType}:${key}`);
+
+  try {
+    await db.batch([
+      financeReceiptInsert(db, receiptId, commandType, key, fingerprint, actor.subjectId),
+      db.prepare(`INSERT INTO finance_bank_facts_v2
+        (id,financial_account_id,direction,effect_type,amount_rial,currency,posting_at,source_type,
+         source_reference,source_artifact_hash,source_row_key,source_row_hash,source_identity_key,
+         source_fingerprint,privacy_class,record_state,revision,idempotency_receipt_id,created_by_subject_id)
+        VALUES (?,?,?,'posting',?,'IRR',?,'synthetic_pb01',?,?,?,?,? ,?,'financial','active',0,?,?)`)
+        .bind(bankFactId, accountId, direction, amountRial, postingAt, sourceReference,
+          sourceArtifactHash, sourceReference, fingerprint, sourceIdentity, fingerprint, receiptId, actor.subjectId),
+      financeAuditInsert(db, auditId, "bank_fact", bankFactId, actor.subjectId, fingerprint, receiptId),
+      financeReceiptComplete(db, receiptId, "bank_fact", bankFactId, fingerprint),
+    ]);
+  } catch (error) {
+    const primary = primaryDb(db);
+    const retry = await financeRetry(primary, commandType, key, fingerprint);
+    if (retry) return { bankFact: await loadBankFact(primary, retry.target_id), idempotentReplay: true };
+    if (await first(primary, "SELECT id FROM finance_bank_facts_v2 WHERE source_identity_key=?", sourceIdentity)) {
+      throw new ApiError("R1_BANK_SOURCE_ALREADY_RECORDED", 409, "منبع مصنوعی PB-01 قبلاً ثبت شده است");
+    }
+    throw error;
+  }
+  return { bankFact: await loadBankFact(db, bankFactId), idempotentReplay: false };
+}
+
+async function createAllocation(request, db, actor) {
+  const body = await jsonBody(request);
+  const key = idempotencyKey(request);
+  const bankFactId = requiredText(body.bankFactId, "bankFactId", 180);
+  const obligationId = requiredText(body.obligationId, "obligationId", 180);
+  const amountRial = positiveInteger(body.amountRial, "amountRial");
+  const reason = requiredText(body.reason, "reason", 500);
+  const bank = await first(db, "SELECT * FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id=?", bankFactId);
+  const obligation = await first(db, `SELECT o.*,link.ownership_cycle_id
+    FROM finance_obligation_effective_states_v2 o
+    JOIN r1_g05_finance_event_links link ON link.obligation_id=o.id
+    WHERE o.id=? AND o.lineage_state='active'`, obligationId);
+  if (!bank || !obligation) throw new ApiError("R1_FINANCE_REFERENCE_UNAVAILABLE", 409, "واقعیت بانکی یا تعهد مؤثر پیدا نشد");
+  if (amountRial > Number(bank.unallocated_amount_rial) || amountRial > Number(obligation.outstanding_amount_rial)) {
+    throw new ApiError("R1_ALLOCATION_EXCEEDS_RESIDUAL", 409, "مبلغ تخصیص از مانده واقعیت بانکی یا تعهد بیشتر است");
+  }
+
+  const commandType = "r1_g05.finance.allocation.create";
+  const fingerprint = await objectHash({ bankFactId, obligationId, amountRial, reason });
+  const existing = await financeRetry(db, commandType, key, fingerprint);
+  if (existing) return { allocation: await loadAllocation(db, existing.target_id), idempotentReplay: true };
+  const receiptId = await stableId("finance-receipt", `${commandType}:${key}`);
+  const allocationId = await stableId("allocation", `${commandType}:${key}`);
+  const auditId = await stableId("finance-audit", `${commandType}:${key}`);
+
+  try {
+    await db.batch([
+      financeReceiptInsert(db, receiptId, commandType, key, fingerprint, actor.subjectId),
+      db.prepare(`INSERT INTO finance_allocations_v2
+        (id,bank_fact_id,obligation_id,effect_type,amount_rial,currency,record_state,reason,revision,
+         idempotency_receipt_id,created_by_subject_id)
+        VALUES (?,?,?,'apply',?,'IRR','active',?,0,?,?)`)
+        .bind(allocationId, bankFactId, obligationId, amountRial, reason, receiptId, actor.subjectId),
+      financeAuditInsert(db, auditId, "allocation", allocationId, actor.subjectId, fingerprint, receiptId),
+      financeReceiptComplete(db, receiptId, "allocation", allocationId, fingerprint),
+    ]);
+  } catch (error) {
+    const retry = await financeRetry(primaryDb(db), commandType, key, fingerprint);
+    if (retry) return { allocation: await loadAllocation(primaryDb(db), retry.target_id), idempotentReplay: true };
+    throw error;
+  }
+  return { allocation: await loadAllocation(db, allocationId), idempotentReplay: false };
+}
+
+async function closeCycle(request, env, actor, ownershipCycleId) {
+  const db = env.DB;
+  const body = await jsonBody(request);
+  const key = idempotencyKey(request);
+  const closedOn = requiredBusinessDate(body.closedOn, "closedOn");
+  const requestFingerprint = await objectHash({ ownershipCycleId, closedOn });
+  const existing = await loadCloseoutReceipt(db, ownershipCycleId);
+  if (existing) {
+    if (existing.idempotencyKey === key && existing.requestFingerprint === requestFingerprint) {
+      return { receipt: existing, idempotentReplay: true };
+    }
+    throw new ApiError("R1_CLOSEOUT_ALREADY_FINAL", 409, "برای این چرخه قبلاً رسید نهایی ثبت شده است");
+  }
+  const spine = await loadFinancialSpine(env, actor, ownershipCycleId);
+  if (!spine) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+  const totals = spine.totals;
+  const blockers = closeoutBlockers(totals, spine.completeness);
+  if (blockers.length) {
+    throw new ApiError("R1_CLOSEOUT_BLOCKED", 409, `بستن چرخه مسدود است: ${blockers.join(", ")}`);
+  }
+  const cycle = await first(db, "SELECT id,opened_on,closed_on,status FROM vehicle_ownership_cycles WHERE id=?", ownershipCycleId);
+  if (closedOn < String(cycle.opened_on)) throw new ApiError("R1_CLOSEOUT_DATE_INVALID", 400, "تاریخ بستن پیش از آغاز چرخه است");
+  const snapshotHash = await objectHash({ schemaVersion: spine.schemaVersion, totals, trace: spine.trace });
+  if (cycle.closed_on != null) throw new ApiError("R1_CYCLE_ALREADY_CLOSED", 409, "چرخه بدون رسید G05 قبلاً بسته شده است");
+
+  const receiptId = await stableId("closeout", `r1_g05.closeout:${key}`);
+  const auditId = await stableId("finance-audit", `r1_g05.closeout:${key}`);
+  try {
+    await db.batch([
+      db.prepare(`INSERT INTO r1_g05_closeout_receipts
+        (id,ownership_cycle_id,idempotency_key,request_fingerprint,financial_snapshot_hash,
+         effective_sale_revenue_rial,acquisition_cost_rial,direct_cost_rial,vehicle_profit_rial,
+         party_balance_residual_rial,inventory_effect_count,closed_on,created_by_subject_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(receiptId, ownershipCycleId, key, requestFingerprint, snapshotHash,
+          totals.effectiveSaleRevenueRial, totals.acquisitionCostRial, totals.directCostRial,
+          totals.vehicleProfitRial, totals.partyBalanceResidualRial, totals.inventoryEffectCount, closedOn, actor.subjectId),
+      db.prepare(`UPDATE vehicle_ownership_cycles
+        SET closed_on=?,status='بسته',updated_at=CURRENT_TIMESTAMP WHERE id=? AND closed_on IS NULL`).bind(closedOn, ownershipCycleId),
+      db.prepare(`INSERT INTO finance_audit_events_v2
+        (id,target_kind,target_id,action,actor_subject_id,reason_code,after_hash)
+        VALUES (?,'idempotency_receipt',?,'create',?,'R1_G05_CLOSEOUT',?)`)
+        .bind(auditId, receiptId, actor.subjectId, snapshotHash),
+    ]);
+  } catch (error) {
+    const retry = await loadCloseoutReceipt(primaryDb(db), ownershipCycleId);
+    if (retry && retry.idempotencyKey === key && retry.requestFingerprint === requestFingerprint) {
+      return { receipt: retry, idempotentReplay: true };
+    }
+    throw error;
+  }
+  return { receipt: await loadCloseoutReceipt(db, ownershipCycleId), idempotentReplay: false };
+}
+
+async function loadEvent(db, eventId) {
+    const row = await first(db, `SELECT
+      event.event_id,event.revision,event.event_type,event.attachment_authorization_class,event.title,event.description,event.status,
+      event.correction_reason,event.created_by_subject_id,event.recorded_at,
+      record.vehicle_id,cycle.ownership_cycle_id,envelope.business_occurred_on,envelope.recorded_at AS envelope_recorded_at,
+      envelope.recorder_subject_id,envelope.performer_subject_id,link.task_id,link.assignee_subject_id,
+      task.title AS task_title,task.status AS task_status,task.assignee
+    FROM r1_g05_event_current_v1 event
+    JOIN domain_records record ON record.id=event.event_id
+    JOIN r1_g05_event_envelopes envelope ON envelope.event_id=event.event_id
+    JOIN domain_record_cycles cycle ON cycle.domain_record_id=event.event_id
+    JOIN r1_g05_event_task_links link ON link.event_id=event.event_id
+    JOIN tasks task ON task.id=link.task_id
+    WHERE event.event_id=?`, eventId);
+  if (!row) return null;
+  const projections = await all(db, `SELECT projection_kind,source_revision,payload_hash
+    FROM r1_g05_event_projection_heads WHERE event_id=? ORDER BY projection_kind`, eventId);
+  return {
+    id: String(row.event_id),
+    revision: Number(row.revision),
+    eventType: String(row.event_type),
+    attachmentAuthorizationClass: String(row.attachment_authorization_class),
+    title: String(row.title),
+    description: String(row.description),
+    status: String(row.status),
+    correctionReason: row.correction_reason == null ? null : String(row.correction_reason),
+    vehicleId: String(row.vehicle_id),
+    ownershipCycleId: String(row.ownership_cycle_id),
+    businessOccurredOn: String(row.business_occurred_on),
+    occurredOn: String(row.business_occurred_on),
+    recorderSubjectId: String(row.recorder_subject_id),
+    performerSubjectId: String(row.performer_subject_id),
+    recordedAt: String(row.envelope_recorded_at),
+    revisionActorSubjectId: String(row.created_by_subject_id),
+    revisionRecordedAt: String(row.recorded_at),
+    createdBySubjectId: String(row.created_by_subject_id),
+    task: { id: Number(row.task_id), title: String(row.task_title), status: String(row.task_status),
+      assigneeSubjectId: String(row.assignee_subject_id), assignee: String(row.assignee) },
+    projections: projections.map((projection) => ({
+      kind: String(projection.projection_kind),
+      sourceRevision: Number(projection.source_revision),
+      payloadHash: String(projection.payload_hash),
+    })),
+  };
+}
+
+async function loadOperationalSummary(db, ownershipCycleId) {
+  const row = await first(db, `SELECT cycle.id AS ownership_cycle_id,cycle.vehicle_id,cycle.status AS cycle_status,
+      vehicle.name AS vehicle_name,event.event_id,event.revision,event.title,event.status AS event_status,
+      task.task_id,canonical_task.status AS task_status
+    FROM vehicle_ownership_cycles cycle
+    JOIN vehicles vehicle ON vehicle.id=cycle.vehicle_id
+    LEFT JOIN r1_g05_event_current_v1 event ON event.event_id=(
+      SELECT event_cycle.domain_record_id FROM domain_record_cycles event_cycle
+      JOIN r1_g05_event_revisions revision ON revision.event_id=event_cycle.domain_record_id
+      WHERE event_cycle.ownership_cycle_id=cycle.id
+      ORDER BY revision.recorded_at DESC,revision.revision DESC LIMIT 1
+    )
+    LEFT JOIN r1_g05_event_task_links task ON task.event_id=event.event_id
+    LEFT JOIN tasks canonical_task ON canonical_task.id=task.task_id
+    WHERE cycle.id=?`, ownershipCycleId);
+  if (!row) return null;
+  return {
+    ownershipCycleId: String(row.ownership_cycle_id),
+    vehicleId: String(row.vehicle_id),
+    vehicleName: String(row.vehicle_name),
+    cycleStatus: String(row.cycle_status),
+    currentEvent: row.event_id == null ? null : {
+      id: String(row.event_id), revision: Number(row.revision), title: String(row.title), status: String(row.event_status),
+      task: { id: Number(row.task_id), status: String(row.task_status) },
+    },
+  };
+}
+
+async function loadAttachmentMetadata(db, attachmentId) {
+  const row = await first(db, `SELECT attachment.id,attachment.file_name,attachment.content_type,attachment.size_bytes,
+      attachment.created_at,integrity.object_key,integrity.stable_source_key,integrity.content_sha256,integrity.source_kind,
+      integrity.source_id,integrity.vehicle_id,integrity.ownership_cycle_id,integrity.authorization_class,
+      integrity.r2_version,integrity.r2_etag,integrity.availability_state,integrity.created_by_subject_id
+    FROM attachments attachment
+    JOIN r1_g05_attachment_integrity integrity ON integrity.attachment_id=attachment.id
+    WHERE attachment.id=?`, attachmentId);
+  if (!row) return null;
+  return {
+    id: String(row.id), fileName: String(row.file_name), contentType: String(row.content_type),
+    sizeBytes: Number(row.size_bytes), contentSha256: String(row.content_sha256), objectKey: String(row.object_key),
+    stableSourceKey: String(row.stable_source_key),
+    sourceKind: String(row.source_kind), sourceId: String(row.source_id), vehicleId: String(row.vehicle_id),
+    ownershipCycleId: String(row.ownership_cycle_id), authorizationClass: String(row.authorization_class),
+    r2Version: String(row.r2_version), r2Etag: String(row.r2_etag), availabilityState: String(row.availability_state),
+    createdBySubjectId: String(row.created_by_subject_id), createdAt: String(row.created_at),
+  };
+}
+
+async function loadAuthorizedAttachmentMetadata(db, actor, attachmentId) {
+  const allowedClasses = [];
+  if (actor.capabilities.has(R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_READ)) allowedClasses.push("operational");
+  if (actor.capabilities.has(R1_G05_CAPABILITIES.ATTACHMENT_FINANCIAL_READ)) allowedClasses.push("financial");
+  if (allowedClasses.length === 0) return null;
+  const placeholders = allowedClasses.map(() => "?").join(",");
+  const row = await first(db, `SELECT attachment.id,attachment.file_name,attachment.content_type,attachment.size_bytes,
+      attachment.created_at,integrity.object_key,integrity.stable_source_key,integrity.content_sha256,integrity.source_kind,
+      integrity.source_id,integrity.vehicle_id,integrity.ownership_cycle_id,integrity.authorization_class,
+      integrity.r2_version,integrity.r2_etag,integrity.availability_state,integrity.created_by_subject_id
+    FROM attachments attachment
+    JOIN r1_g05_attachment_integrity integrity ON integrity.attachment_id=attachment.id
+    WHERE attachment.id=? AND integrity.availability_state='available'
+      AND integrity.authorization_class IN (${placeholders})
+      AND EXISTS (
+        SELECT 1 FROM r1_g05_membership_object_scopes scope
+        WHERE scope.membership_id=? AND scope.valid_from<=?
+          AND (scope.valid_to IS NULL OR ?<scope.valid_to)
+          AND (scope.revoked_at IS NULL OR ?<scope.revoked_at)
+          AND ((scope.scope_kind='organization' AND scope.object_id=?)
+            OR (scope.scope_kind='attachment' AND scope.object_id=attachment.id)
+            OR (scope.scope_kind='event' AND scope.object_id=integrity.source_id)
+            OR (scope.scope_kind='ownership_cycle' AND scope.object_id=integrity.ownership_cycle_id)
+            OR (scope.scope_kind='vehicle' AND scope.object_id=integrity.vehicle_id))
+      )`, attachmentId, ...allowedClasses, actor.membershipId, actor.authorizedAt,
+    actor.authorizedAt, actor.authorizedAt, actor.organizationId);
+  if (!row) return null;
+  return {
+    id: String(row.id), fileName: String(row.file_name), contentType: String(row.content_type),
+    sizeBytes: Number(row.size_bytes), contentSha256: String(row.content_sha256), objectKey: String(row.object_key),
+    stableSourceKey: String(row.stable_source_key),
+    sourceKind: String(row.source_kind), sourceId: String(row.source_id), vehicleId: String(row.vehicle_id),
+    ownershipCycleId: String(row.ownership_cycle_id), authorizationClass: String(row.authorization_class),
+    r2Version: String(row.r2_version), r2Etag: String(row.r2_etag), availabilityState: String(row.availability_state),
+    createdBySubjectId: String(row.created_by_subject_id), createdAt: String(row.created_at),
+  };
+}
+
+async function loadObligation(db, obligationId) {
+  const row = await first(db, `SELECT trace.* FROM r1_g05_financial_evidence_trace_v1 trace
+    WHERE trace.obligation_id=? LIMIT 1`, obligationId);
+  if (!row) return null;
+  return traceRow(row);
+}
+
+async function loadBankFact(db, bankFactId) {
+  const row = await first(db, `SELECT residual.bank_fact_id,residual.financial_account_id,residual.direction,residual.gross_amount_rial,
+      residual.allocated_amount_rial,residual.unallocated_amount_rial,residual.reconciliation_state,residual.posting_at,
+      residual.effective_state,fact.source_identity_key
+    FROM finance_bank_fact_residuals_v2 residual
+    JOIN finance_bank_facts_v2 fact ON fact.id=residual.bank_fact_id
+    WHERE residual.bank_fact_id=?`, bankFactId);
+  return row ? {
+    id: String(row.bank_fact_id), financialAccountId: String(row.financial_account_id), direction: String(row.direction),
+    amountRial: Number(row.gross_amount_rial), allocatedAmountRial: Number(row.allocated_amount_rial),
+    residualRial: Number(row.unallocated_amount_rial), reconciliationState: String(row.reconciliation_state),
+    postingAt: String(row.posting_at), effectiveState: String(row.effective_state), sourceKind: "SYNTHETIC_PB01",
+    sourceIdentity: String(row.source_identity_key),
+  } : null;
+}
+
+async function loadAllocation(db, allocationId) {
+  const row = await first(db, `SELECT allocation.id,allocation.bank_fact_id,allocation.obligation_id,
+      allocation.allocation_effect_rial,obligation.outstanding_amount_rial,bank.unallocated_amount_rial
+    FROM finance_effective_allocations_v2 allocation
+    JOIN finance_obligation_effective_states_v2 obligation ON obligation.id=allocation.obligation_id
+    JOIN finance_bank_fact_residuals_v2 bank ON bank.bank_fact_id=allocation.bank_fact_id
+    WHERE allocation.id=?`, allocationId);
+  return row ? {
+    id: String(row.id), bankFactId: String(row.bank_fact_id), obligationId: String(row.obligation_id),
+    amountRial: Number(row.allocation_effect_rial), obligationResidualRial: Number(row.outstanding_amount_rial),
+    bankFactResidualRial: Number(row.unallocated_amount_rial),
+    settlementState: Number(row.outstanding_amount_rial) === 0 ? "settled" : "open",
+  } : null;
+}
+
+async function loadFinancialSpine(env, actor, ownershipCycleId) {
+  const db = env.DB;
+  const row = await first(db, "SELECT * FROM r1_g05_cycle_financial_spine_v1 WHERE ownership_cycle_id=?", ownershipCycleId);
+  if (!row) return null;
+  const rows = await all(db, `SELECT * FROM r1_g05_financial_evidence_trace_v1
+    WHERE ownership_cycle_id=? ORDER BY economic_role,obligation_id,allocation_id`, ownershipCycleId);
+  const evidenceIds = [...new Set(rows.map((entry) => entry.evidence_attachment_id).filter(Boolean).map(String))];
+  for (const attachmentId of evidenceIds) {
+    const metadata = await loadAuthorizedAttachmentMetadata(db, actor, attachmentId);
+    if (!metadata) throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "پیوست مالی قابل اعتبارسنجی نیست");
+    await verifyAttachmentObject(env.BUCKET, metadata);
+  }
+  return {
+    schemaVersion: "r1-g05-financial-spine-v2",
+    ownershipCycleId: String(row.ownership_cycle_id),
+    vehicleId: String(row.vehicle_id),
+    completeness: String(row.completeness_state),
+    totals: {
+      effectiveSaleRevenueRial: Number(row.effective_sale_revenue_rial),
+      acquisitionCostRial: Number(row.acquisition_cost_rial),
+      directCostRial: Number(row.direct_cost_rial),
+      vehicleProfitRial: Number(row.vehicle_profit_rial),
+      unresolvedMaterialCount: Number(row.unresolved_material_count),
+      evidenceGapCount: Number(row.evidence_gap_count),
+      inventoryEffectGapCount: Number(row.inventory_effect_gap_count),
+      inventoryEffectCount: Number(row.inventory_effect_count),
+      partyBalanceResidualRial: Number(row.party_balance_residual_rial),
+      pendingAttachmentCount: Number(row.pending_attachment_count),
+      untracedFinanceCount: Number(row.untraced_finance_count),
+      bankFactResidualRial: Number(row.bank_fact_residual_rial),
+    },
+    trace: rows.map(traceRow),
+  };
+}
+
+function traceRow(row) {
+  return {
+    vehicleId: String(row.vehicle_id), ownershipCycleId: String(row.ownership_cycle_id), eventId: String(row.event_id),
+    obligationId: String(row.obligation_id), evidenceAttachmentId: nullableString(row.evidence_attachment_id),
+    evidenceContentSha256: nullableString(row.evidence_content_sha256), economicRole: String(row.economic_role),
+    economicSourceIdentity: String(row.economic_source_identity),
+    direction: String(row.direction), effectiveAmountRial: Number(row.effective_amount_rial),
+    allocatedAmountRial: Number(row.allocated_amount_rial), outstandingAmountRial: Number(row.outstanding_amount_rial),
+    settlementState: String(row.settlement_state), allocationId: nullableString(row.allocation_id),
+    partyId: String(row.party_id), canonicalPartyRole: String(row.canonical_party_role),
+    contextualPartyRole: String(row.contextual_party_role), partyBalanceRial: Number(row.party_balance_rial),
+    inventoryMovementId: nullableNumber(row.inventory_movement_id), inventoryItemId: nullableNumber(row.inventory_item_id),
+    inventoryItemName: nullableString(row.inventory_item_name), inventoryMovementType: nullableString(row.inventory_movement_type),
+    inventoryQuantityEffect: nullableNumber(row.inventory_quantity_effect),
+    bankFactId: nullableString(row.bank_fact_id), allocationAmountRial: nullableNumber(row.allocation_effect_rial),
+    bankFactAmountRial: nullableNumber(row.bank_fact_amount_rial), bankFactResidualRial: nullableNumber(row.bank_fact_residual_rial),
+    bankReconciliationState: nullableString(row.bank_reconciliation_state),
+  };
+}
+
+async function loadCloseoutReceipt(db, ownershipCycleId) {
+  const row = await first(db, "SELECT * FROM r1_g05_closeout_receipts WHERE ownership_cycle_id=?", ownershipCycleId);
+  return row ? {
+    id: String(row.id), ownershipCycleId: String(row.ownership_cycle_id), idempotencyKey: String(row.idempotency_key),
+    requestFingerprint: String(row.request_fingerprint), financialSnapshotHash: String(row.financial_snapshot_hash),
+    effectiveSaleRevenueRial: Number(row.effective_sale_revenue_rial), acquisitionCostRial: Number(row.acquisition_cost_rial),
+    directCostRial: Number(row.direct_cost_rial), vehicleProfitRial: Number(row.vehicle_profit_rial),
+    partyBalanceResidualRial: Number(row.party_balance_residual_rial), inventoryEffectCount: Number(row.inventory_effect_count),
+    closedOn: String(row.closed_on), createdBySubjectId: String(row.created_by_subject_id), createdAt: String(row.created_at),
+  } : null;
+}
+
+async function loadCycleForEvent(db, vehicleId, ownershipCycleId, occurredOn) {
+  return first(db, `SELECT id FROM vehicle_ownership_cycles
+    WHERE id=? AND vehicle_id=? AND date(?)>=date(opened_on)
+      AND (closed_on IS NULL OR date(?)<=date(closed_on))
+      AND 1=(SELECT COUNT(*) FROM vehicle_ownership_cycles candidate
+        WHERE candidate.vehicle_id=? AND date(?)>=date(candidate.opened_on)
+          AND (candidate.closed_on IS NULL OR date(?)<=date(candidate.closed_on)))`,
+    ownershipCycleId, vehicleId, occurredOn, occurredOn, vehicleId, occurredOn, occurredOn);
+}
+
+function closeoutBlockers(totals, completeness) {
+  const blockers = [];
+  if (completeness !== "COMPLETE") blockers.push("INCOMPLETE_FINANCIAL_SPINE");
+  if (totals.unresolvedMaterialCount !== 0) blockers.push("UNRESOLVED_MATERIAL_FINANCE");
+  if (totals.evidenceGapCount !== 0) blockers.push("DIRECT_COST_EVIDENCE_GAP");
+  if (totals.inventoryEffectGapCount !== 0 || totals.inventoryEffectCount === 0) blockers.push("DIRECT_COST_INVENTORY_EFFECT_GAP");
+  if (totals.partyBalanceResidualRial !== 0) blockers.push("PARTY_BALANCE_RESIDUAL");
+  if (totals.pendingAttachmentCount !== 0) blockers.push("PENDING_ATTACHMENT_RECOVERY");
+  if (totals.untracedFinanceCount !== 0) blockers.push("UNTRACED_CANONICAL_FINANCE");
+  if (totals.bankFactResidualRial !== 0) blockers.push("BANK_FACT_RESIDUAL");
+  return blockers;
+}
+
+async function commandRetry(db, commandType, key, fingerprint) {
+  const row = await first(db, `SELECT request_fingerprint,state,target_id
+    FROM r1_g05_command_receipts WHERE command_type=? AND idempotency_key=?`, commandType, key);
+  if (!row) return null;
+  if (String(row.request_fingerprint) !== fingerprint) {
+    throw new ApiError("R1_IDEMPOTENCY_KEY_REUSED", 409, "کلید تکرار با درخواست دیگری استفاده شده است");
+  }
+  if (row.state !== "completed" || row.target_id == null) {
+    throw new ApiError("R1_COMMAND_IN_PROGRESS", 409, "فرمان هم‌اکنون در حال ثبت است");
+  }
+  return row;
+}
+
+async function loadCommandReceipt(db, commandType, key) {
+  return first(db, `SELECT request_fingerprint,state,target_id
+    FROM r1_g05_command_receipts WHERE command_type=? AND idempotency_key=?`, commandType, key);
+}
+
+function assertMatchingFingerprint(receipt, fingerprint) {
+  if (String(receipt.request_fingerprint) !== fingerprint) {
+    throw new ApiError("R1_IDEMPOTENCY_KEY_REUSED", 409, "کلید تکرار با محتوای دیگری استفاده شده است");
+  }
+}
+
+async function loadAttachmentIntent(db, attachmentId) {
+  const row = await first(db, `SELECT attachment_id,state,object_key,expected_content_sha256,expected_size_bytes,
+    r2_version,r2_etag FROM r1_g05_attachment_intents WHERE attachment_id=?`, attachmentId);
+  return row ? {
+    attachmentId: String(row.attachment_id), state: String(row.state), objectKey: String(row.object_key),
+    expectedContentSha256: String(row.expected_content_sha256), expectedSizeBytes: Number(row.expected_size_bytes),
+    r2Version: nullableString(row.r2_version), r2Etag: nullableString(row.r2_etag),
+  } : null;
+}
+
+async function financeRetry(db, commandType, key, fingerprint) {
+  const row = await first(db, `SELECT request_fingerprint,state,target_id
+    FROM finance_idempotency_receipts_v2 WHERE command_type=? AND idempotency_key=?`, commandType, key);
+  if (!row) return null;
+  if (String(row.request_fingerprint) !== fingerprint) {
+    throw new ApiError("R1_IDEMPOTENCY_KEY_REUSED", 409, "کلید تکرار با درخواست دیگری استفاده شده است");
+  }
+  if (row.state !== "completed" || row.target_id == null) {
+    throw new ApiError("R1_COMMAND_IN_PROGRESS", 409, "فرمان هم‌اکنون در حال ثبت است");
+  }
+  return row;
+}
+
+function financeReceiptInsert(db, id, commandType, key, fingerprint, subjectId) {
+  return db.prepare(`INSERT INTO finance_idempotency_receipts_v2
+    (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
+    VALUES (?,?,?,?,'pending',?)`).bind(id, commandType, key, fingerprint, subjectId);
+}
+
+function financeReceiptComplete(db, id, targetKind, targetId, resultHash) {
+  return db.prepare(`UPDATE finance_idempotency_receipts_v2
+    SET state='completed',target_kind=?,target_id=?,target_revision=0,result_hash=?,completed_at=CURRENT_TIMESTAMP
+    WHERE id=? AND state='pending'`).bind(targetKind, targetId, resultHash, id);
+}
+
+function financeAuditInsert(db, id, targetKind, targetId, subjectId, afterHash, receiptId) {
+  return db.prepare(`INSERT INTO finance_audit_events_v2
+    (id,target_kind,target_id,action,to_revision,actor_subject_id,reason_code,after_hash,idempotency_receipt_id)
+    VALUES (?,?,?,'create',0,?,'R1_G05_CANONICAL_CREATE',?,?)`)
+    .bind(id, targetKind, targetId, subjectId, afterHash, receiptId);
+}
+
+function primaryDb(db) {
+  return typeof db.withSession === "function" ? db.withSession("first-primary") : db;
+}
+
+async function ensureStoredObject(bucket, objectKey, bytes, contentType, expectedHash, stableSourceKey) {
+  try {
+    let head = await bucket.head(objectKey);
+    if (!storedHeadMatches(head, bytes.byteLength, expectedHash, stableSourceKey)) {
+      const digest = await sha256Bytes(bytes);
+      await bucket.put(objectKey, bytes, {
+        httpMetadata: { contentType },
+        customMetadata: { sha256: expectedHash, source: stableSourceKey },
+        sha256: digest.buffer.slice(digest.byteOffset, digest.byteOffset + digest.byteLength),
+      });
+      head = await bucket.head(objectKey);
+    }
+    if (!storedHeadMatches(head, bytes.byteLength, expectedHash, stableSourceKey)) {
+      throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "صحت فایل ذخیره‌شده تأیید نشد");
+    }
+    return { version: String(head.version), etag: String(head.etag) };
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError("R1_ATTACHMENT_STORE_UNAVAILABLE", 503, "نوشتن فایل در R2 ناموفق بود؛ قصد پایدار برای تکرار حفظ شد");
+  }
+}
+
+function storedHeadMatches(head, expectedSize, expectedHash, stableSourceKey) {
+  if (!head || Number(head.size) !== expectedSize || head.customMetadata?.sha256 !== expectedHash
+    || head.customMetadata?.source !== stableSourceKey || !head.version || !head.etag) return false;
+  const checksum = head.checksums?.sha256;
+  return Boolean(checksum) && bytesToHex(new Uint8Array(checksum)) === expectedHash;
+}
+
+async function verifyAttachmentObject(bucket, metadata) {
+  if (!metadata || !bucket?.get) throw new ApiError("R1_ATTACHMENT_STORE_UNAVAILABLE", 503, "مخزن پیوست در دسترس نیست");
+  let object;
+  try {
+    object = await bucket.get(metadata.objectKey);
+  } catch {
+    throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "خواندن فایل canonical برای اعتبارسنجی ناموفق بود");
+  }
+  if (!object) throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "فایل canonical در R2 موجود نیست");
+  const bytes = await r2ObjectBytes(object);
+  const currentHash = await sha256Hex(bytes);
+  const versionMatches = object.version == null || String(object.version) === metadata.r2Version;
+  const etagMatches = object.etag == null || String(object.etag) === metadata.r2Etag;
+  if (bytes.byteLength !== metadata.sizeBytes || Number(object.size) !== metadata.sizeBytes
+    || object.customMetadata?.sha256 !== metadata.contentSha256
+    || object.customMetadata?.source !== metadata.stableSourceKey
+    || currentHash !== metadata.contentSha256 || !versionMatches || !etagMatches) {
+    throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "فایل R2 با هویت و hash canonical منطبق نیست");
+  }
+  return bytes;
+}
+
+async function r2ObjectBytes(object) {
+  if (typeof object.bytes === "function") return new Uint8Array(await object.bytes());
+  if (typeof object.arrayBuffer === "function") return new Uint8Array(await object.arrayBuffer());
+  if (object.body instanceof Uint8Array) return object.body.slice();
+  if (object.body instanceof ArrayBuffer) return new Uint8Array(object.body.slice(0));
+  if (object.body?.getReader) {
+    const response = new Response(object.body);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "بدنه فایل R2 قابل اعتبارسنجی نیست");
+}
+
+function eventAttachmentClass(eventType) {
+  return FINANCIAL_EVENT_TYPES.has(eventType) ? "financial" : "operational";
+}
+
+async function jsonBody(request) {
+  const contentType = request.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    throw new ApiError("R1_JSON_REQUIRED", 415, "بدنه JSON لازم است");
+  }
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new ApiError("R1_JSON_INVALID", 400, "بدنه JSON معتبر نیست");
+  }
+  return body;
+}
+
+function idempotencyKey(request) {
+  return requiredText(request.headers.get("idempotency-key"), "idempotency-key", 180);
+}
+
+function requiredText(value, field, maxLength) {
+  const result = typeof value === "string" ? value.trim() : "";
+  if (!result || result.length > maxLength) throw new ApiError("R1_VALIDATION_FAILED", 400, `${field} نامعتبر است`);
+  return result;
+}
+
+function optionalText(value, maxLength) {
+  if (value == null || String(value).trim() === "") return null;
+  const result = String(value).trim();
+  if (result.length > maxLength) throw new ApiError("R1_VALIDATION_FAILED", 400, "طول مقدار ورودی بیش از حد مجاز است");
+  return result;
+}
+
+function requiredBusinessDate(value, field) {
+  const result = requiredText(value, field, 32);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(result) || Number.isNaN(Date.parse(`${result}T00:00:00Z`))) {
+    throw new ApiError("R1_BUSINESS_DATE_REQUIRED", 400, `${field} باید تاریخ صریح YYYY-MM-DD باشد`);
+  }
+  return result;
+}
+
+function requiredEnum(value, field, values) {
+  const result = requiredText(value, field, 80);
+  if (!values.has(result)) throw new ApiError("R1_VALIDATION_FAILED", 400, `${field} نامعتبر است`);
+  return result;
+}
+
+function positiveInteger(value, field) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new ApiError("R1_MONEY_INTEGER_REQUIRED", 400, `${field} باید عدد صحیح مثبت ریال باشد`);
+  }
+  return value;
+}
+
+async function stableId(kind, seed) {
+  return `r1g05-${kind}-${(await sha256Hex(seed)).slice(0, 32)}`;
+}
+
+async function stableIntegerId(seed) {
+  return Number.parseInt((await sha256Hex(seed)).slice(0, 12), 16);
+}
+
+async function objectHash(value) {
+  return sha256Hex(canonicalJson(value));
+}
+
+function canonicalJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+}
+
+async function sha256Hex(value) {
+  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+  return bytesToHex(await sha256Bytes(bytes));
+}
+
+async function sha256Bytes(value) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", value));
+}
+
+function bytesToHex(bytes) {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function first(db, sql, ...params) {
+  return db.prepare(sql).bind(...params).first();
+}
+
+async function all(db, sql, ...params) {
+  const result = await db.prepare(sql).bind(...params).all();
+  return result.results ?? [];
+}
+
+function nullableString(value) {
+  return value == null ? null : String(value);
+}
+
+function nullableNumber(value) {
+  return value == null ? null : Number(value);
+}
+
+function json(payload, status = 200) {
+  return Response.json(payload, { status, headers: { "cache-control": "private, no-store" } });
+}
+
+function apiError(error) {
+  return json({ error: { code: error.code, message: error.message } }, error.status);
+}
+
+function unavailable() {
+  return apiError(new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست"));
+}
+
+function internalError() {
+  return apiError(new ApiError("R1_INTERNAL_ERROR", 500, "خطای داخلی سامانه"));
+}
