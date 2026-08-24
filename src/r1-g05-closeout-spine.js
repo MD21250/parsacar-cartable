@@ -1,4 +1,7 @@
 const PREFIX = "/api/r1/g05";
+const FINANCIAL_SPINE_SCHEMA_VERSION = "r1-g05-financial-spine-v2";
+const FINANCIAL_SPINE_READ_CONTRACT_VERSION = "r1-g05-financial-spine-read-v4";
+const FINANCIAL_SPINE_DATABASE_SCHEMA_VERSION = "0036-r1-g05-closeout-spine";
 
 export const R1_G05_ROLES = Object.freeze({
   MANAGEMENT: "ROLE-MANAGEMENT",
@@ -44,6 +47,317 @@ const SYNTHETIC_PB01_ACCOUNT = Object.freeze({
   privacyClass: "financial",
   currency: "IRR",
 });
+
+const DECISION_STATE_VECTOR_FIELDS = Object.freeze([
+  ["ownershipCycleId", "text"],
+  ["vehicleId", "text"],
+  ["cycleStatus", "text"],
+  ["cycleOpenedOn", "text"],
+  ["cycleClosedOn", "text"],
+  ["cycleUpdatedAt", "text"],
+  ["eventRevisionCount", "number"],
+  ["eventRevisionSum", "number"],
+  ["projectionCount", "number"],
+  ["projectionRevisionSum", "number"],
+  ["attachmentIntentCount", "number"],
+  ["pendingAttachmentCount", "number"],
+  ["availableAttachmentCount", "number"],
+  ["attachmentIntegrityCount", "number"],
+  ["attachmentSizeSum", "number"],
+  ["cycleObligationCount", "number"],
+  ["cycleObligationRevisionSum", "number"],
+  ["cycleObligationAmountSum", "number"],
+  ["obligationCycleLinkCount", "number"],
+  ["obligationAttributedAmountSum", "number"],
+  ["financeEventLinkCount", "number"],
+  ["pb01AccountRowCount", "number"],
+  ["pb01AccountRevisionSum", "number"],
+  ["pb01BankFactCount", "number"],
+  ["pb01BankFactRevisionSum", "number"],
+  ["pb01BankFactAmountSum", "number"],
+  ["pb01AllocationCount", "number"],
+  ["pb01AllocationRevisionSum", "number"],
+  ["pb01AllocationAmountSum", "number"],
+  ["cycleAllocationCount", "number"],
+  ["cycleAllocationRevisionSum", "number"],
+  ["cycleAllocationAmountSum", "number"],
+  ["r1FinanceReceiptCount", "number"],
+  ["r1FinanceAuditCount", "number"],
+  ["closeoutReceiptCount", "number"],
+  ["activePartyCount", "number"],
+  ["inventoryMovementCount", "number"],
+]);
+
+const DECISION_STATE_VECTOR_SELECT = `SELECT
+  cycle.id AS ownershipCycleId,
+  cycle.vehicle_id AS vehicleId,
+  cycle.status AS cycleStatus,
+  cycle.opened_on AS cycleOpenedOn,
+  COALESCE(cycle.closed_on,'') AS cycleClosedOn,
+  COALESCE(cycle.updated_at,'') AS cycleUpdatedAt,
+  (SELECT COUNT(*) FROM r1_g05_event_revisions revision
+    JOIN domain_record_cycles event_cycle ON event_cycle.domain_record_id=revision.event_id
+    WHERE event_cycle.ownership_cycle_id=cycle.id) AS eventRevisionCount,
+  (SELECT COALESCE(SUM(revision.revision),0) FROM r1_g05_event_revisions revision
+    JOIN domain_record_cycles event_cycle ON event_cycle.domain_record_id=revision.event_id
+    WHERE event_cycle.ownership_cycle_id=cycle.id) AS eventRevisionSum,
+  (SELECT COUNT(*) FROM r1_g05_event_projection_heads projection
+    JOIN domain_record_cycles event_cycle ON event_cycle.domain_record_id=projection.event_id
+    WHERE event_cycle.ownership_cycle_id=cycle.id) AS projectionCount,
+  (SELECT COALESCE(SUM(projection.source_revision),0) FROM r1_g05_event_projection_heads projection
+    JOIN domain_record_cycles event_cycle ON event_cycle.domain_record_id=projection.event_id
+    WHERE event_cycle.ownership_cycle_id=cycle.id) AS projectionRevisionSum,
+  (SELECT COUNT(*) FROM r1_g05_attachment_intents intent
+    WHERE intent.ownership_cycle_id=cycle.id) AS attachmentIntentCount,
+  (SELECT COUNT(*) FROM r1_g05_attachment_intents intent
+    WHERE intent.ownership_cycle_id=cycle.id AND intent.state='pending_r2') AS pendingAttachmentCount,
+  (SELECT COUNT(*) FROM r1_g05_attachment_intents intent
+    WHERE intent.ownership_cycle_id=cycle.id AND intent.state='available') AS availableAttachmentCount,
+  (SELECT COUNT(*) FROM r1_g05_attachment_integrity integrity
+    WHERE integrity.ownership_cycle_id=cycle.id) AS attachmentIntegrityCount,
+  (SELECT COALESCE(SUM(attachment.size_bytes),0)
+    FROM r1_g05_attachment_integrity integrity
+    JOIN attachments attachment ON attachment.id=integrity.attachment_id
+    WHERE integrity.ownership_cycle_id=cycle.id) AS attachmentSizeSum,
+  (SELECT COUNT(*) FROM finance_obligations_v2 obligation
+    JOIN finance_obligation_cycles_v2 cycle_link ON cycle_link.obligation_id=obligation.id
+    WHERE cycle_link.ownership_cycle_id=cycle.id) AS cycleObligationCount,
+  (SELECT COALESCE(SUM(obligation.revision),0) FROM finance_obligations_v2 obligation
+    JOIN finance_obligation_cycles_v2 cycle_link ON cycle_link.obligation_id=obligation.id
+    WHERE cycle_link.ownership_cycle_id=cycle.id) AS cycleObligationRevisionSum,
+  (SELECT COALESCE(SUM(obligation.amount_rial),0) FROM finance_obligations_v2 obligation
+    JOIN finance_obligation_cycles_v2 cycle_link ON cycle_link.obligation_id=obligation.id
+    WHERE cycle_link.ownership_cycle_id=cycle.id) AS cycleObligationAmountSum,
+  (SELECT COUNT(*) FROM finance_obligation_cycles_v2 cycle_link
+    WHERE cycle_link.ownership_cycle_id=cycle.id) AS obligationCycleLinkCount,
+  (SELECT COALESCE(SUM(cycle_link.attributed_amount_rial),0) FROM finance_obligation_cycles_v2 cycle_link
+    WHERE cycle_link.ownership_cycle_id=cycle.id) AS obligationAttributedAmountSum,
+  (SELECT COUNT(*) FROM r1_g05_finance_event_links finance_link
+    WHERE finance_link.ownership_cycle_id=cycle.id) AS financeEventLinkCount,
+  (SELECT COUNT(*) FROM finance_accounts_v2 account
+    WHERE account.id='account-pb01' AND account.canonical_identity_key='synthetic:pb01'
+      AND account.source_type='synthetic_fixture' AND account.source_reference='PB-01') AS pb01AccountRowCount,
+  (SELECT COALESCE(SUM(account.revision),0) FROM finance_accounts_v2 account
+    WHERE account.id='account-pb01' AND account.canonical_identity_key='synthetic:pb01'
+      AND account.source_type='synthetic_fixture' AND account.source_reference='PB-01') AS pb01AccountRevisionSum,
+  (SELECT COUNT(*) FROM finance_bank_facts_v2 fact
+    WHERE fact.financial_account_id='account-pb01') AS pb01BankFactCount,
+  (SELECT COALESCE(SUM(fact.revision),0) FROM finance_bank_facts_v2 fact
+    WHERE fact.financial_account_id='account-pb01') AS pb01BankFactRevisionSum,
+  (SELECT COALESCE(SUM(fact.amount_rial),0) FROM finance_bank_facts_v2 fact
+    WHERE fact.financial_account_id='account-pb01') AS pb01BankFactAmountSum,
+  (SELECT COUNT(*) FROM finance_allocations_v2 allocation
+    JOIN finance_bank_facts_v2 fact ON fact.id=allocation.bank_fact_id
+    WHERE fact.financial_account_id='account-pb01') AS pb01AllocationCount,
+  (SELECT COALESCE(SUM(allocation.revision),0) FROM finance_allocations_v2 allocation
+    JOIN finance_bank_facts_v2 fact ON fact.id=allocation.bank_fact_id
+    WHERE fact.financial_account_id='account-pb01') AS pb01AllocationRevisionSum,
+  (SELECT COALESCE(SUM(allocation.amount_rial),0) FROM finance_allocations_v2 allocation
+    JOIN finance_bank_facts_v2 fact ON fact.id=allocation.bank_fact_id
+    WHERE fact.financial_account_id='account-pb01') AS pb01AllocationAmountSum,
+  (SELECT COUNT(*) FROM finance_allocations_v2 allocation
+    JOIN r1_g05_finance_event_links finance_link ON finance_link.obligation_id=allocation.obligation_id
+    WHERE finance_link.ownership_cycle_id=cycle.id) AS cycleAllocationCount,
+  (SELECT COALESCE(SUM(allocation.revision),0) FROM finance_allocations_v2 allocation
+    JOIN r1_g05_finance_event_links finance_link ON finance_link.obligation_id=allocation.obligation_id
+    WHERE finance_link.ownership_cycle_id=cycle.id) AS cycleAllocationRevisionSum,
+  (SELECT COALESCE(SUM(allocation.amount_rial),0) FROM finance_allocations_v2 allocation
+    JOIN r1_g05_finance_event_links finance_link ON finance_link.obligation_id=allocation.obligation_id
+    WHERE finance_link.ownership_cycle_id=cycle.id) AS cycleAllocationAmountSum,
+  (SELECT COUNT(*) FROM finance_idempotency_receipts_v2 receipt
+    WHERE receipt.command_type LIKE 'r1_g05.finance.%') AS r1FinanceReceiptCount,
+  (SELECT COUNT(*) FROM finance_audit_events_v2 audit
+    WHERE audit.reason_code IN ('R1_G05_CANONICAL_CREATE','R1_G05_CLOSEOUT')) AS r1FinanceAuditCount,
+  (SELECT COUNT(*) FROM r1_g05_closeout_receipts receipt
+    WHERE receipt.ownership_cycle_id=cycle.id) AS closeoutReceiptCount,
+  (SELECT COUNT(*) FROM contact_entities party WHERE party.active=1) AS activePartyCount,
+  (SELECT COUNT(*) FROM inventory_movements movement
+    JOIN inventory_movement_cycles movement_cycle ON movement_cycle.movement_id=movement.id
+    WHERE movement_cycle.ownership_cycle_id=cycle.id AND movement.vehicle_id=cycle.vehicle_id) AS inventoryMovementCount
+FROM vehicle_ownership_cycles cycle
+WHERE cycle.id=?`;
+
+const DECISION_STATE_VECTOR_JSON_ARGUMENTS = DECISION_STATE_VECTOR_FIELDS
+  .map(([field]) => `'${field}',state.${field}`)
+  .join(",");
+
+const DECISION_SNAPSHOT_SQL = `WITH state_vector AS (${DECISION_STATE_VECTOR_SELECT}),
+snapshot_rows AS (
+  SELECT 'clock' AS section,json_object(
+    'asOf',strftime('%Y-%m-%dT%H:%M:%fZ','now')
+  ) AS payload
+  FROM state_vector state
+  UNION ALL
+  SELECT 'state',json_object(${DECISION_STATE_VECTOR_JSON_ARGUMENTS})
+  FROM state_vector state
+  UNION ALL
+  SELECT 'spine',json_object(
+    'ownershipCycleId',spine.ownership_cycle_id,
+    'vehicleId',spine.vehicle_id,
+    'legacyGateState',spine.completeness_state,
+    'effectiveSaleRevenueRial',spine.effective_sale_revenue_rial,
+    'acquisitionCostRial',spine.acquisition_cost_rial,
+    'directCostRial',spine.direct_cost_rial,
+    'vehicleProfitRial',spine.vehicle_profit_rial,
+    'unresolvedMaterialCount',spine.unresolved_material_count,
+    'evidenceGapCount',spine.evidence_gap_count,
+    'inventoryEffectGapCount',spine.inventory_effect_gap_count,
+    'inventoryEffectCount',spine.inventory_effect_count,
+    'partyBalanceResidualRial',spine.party_balance_residual_rial,
+    'pendingAttachmentCount',spine.pending_attachment_count,
+    'untracedFinanceCount',spine.untraced_finance_count,
+    'bankFactResidualRial',spine.bank_fact_residual_rial
+  )
+  FROM r1_g05_cycle_financial_spine_v1 spine
+  JOIN state_vector state ON state.ownershipCycleId=spine.ownership_cycle_id
+  UNION ALL
+  SELECT 'trace',json_object(
+    'vehicleId',trace.vehicle_id,
+    'ownershipCycleId',trace.ownership_cycle_id,
+    'eventId',trace.event_id,
+    'obligationId',trace.obligation_id,
+    'evidenceAttachmentId',trace.evidence_attachment_id,
+    'evidenceContentSha256',trace.evidence_content_sha256,
+    'economicRole',trace.economic_role,
+    'economicSourceIdentity',trace.economic_source_identity,
+    'direction',trace.direction,
+    'effectiveAmountRial',trace.effective_amount_rial,
+    'allocatedAmountRial',trace.allocated_amount_rial,
+    'outstandingAmountRial',trace.outstanding_amount_rial,
+    'settlementState',trace.settlement_state,
+    'allocationId',trace.allocation_id,
+    'partyId',trace.party_id,
+    'canonicalPartyRole',trace.canonical_party_role,
+    'contextualPartyRole',trace.contextual_party_role,
+    'partyBalanceRial',trace.party_balance_rial,
+    'inventoryMovementId',trace.inventory_movement_id,
+    'inventoryItemId',trace.inventory_item_id,
+    'inventoryItemName',trace.inventory_item_name,
+    'inventoryMovementType',trace.inventory_movement_type,
+    'inventoryQuantityEffect',trace.inventory_quantity_effect,
+    'bankFactId',trace.bank_fact_id,
+    'allocationAmountRial',trace.allocation_effect_rial,
+    'bankFactAmountRial',trace.bank_fact_amount_rial,
+    'bankFactResidualRial',trace.bank_fact_residual_rial,
+    'bankReconciliationState',trace.bank_reconciliation_state
+  )
+  FROM r1_g05_financial_evidence_trace_v1 trace
+  JOIN state_vector state ON state.ownershipCycleId=trace.ownership_cycle_id
+  UNION ALL
+  SELECT 'event',json_object(
+    'id',event.event_id,
+    'revision',event.revision,
+    'eventType',event.event_type,
+    'attachmentAuthorizationClass',event.attachment_authorization_class,
+    'status',event.status
+  )
+  FROM r1_g05_event_current_v1 event
+  JOIN domain_record_cycles event_cycle ON event_cycle.domain_record_id=event.event_id
+  JOIN state_vector state ON state.ownershipCycleId=event_cycle.ownership_cycle_id
+  UNION ALL
+  SELECT 'party',json_object(
+    'id',party.id,
+    'displayName',party.display_name
+  )
+  FROM contact_entities party
+  CROSS JOIN state_vector state
+  WHERE party.active=1
+  UNION ALL
+  SELECT 'attachment',json_object(
+    'id',integrity.attachment_id,
+    'eventId',integrity.source_id,
+    'contentSha256',integrity.content_sha256,
+    'authorizationClass',integrity.authorization_class,
+    'availabilityState',integrity.availability_state
+  )
+  FROM r1_g05_attachment_integrity integrity
+  JOIN state_vector state ON state.ownershipCycleId=integrity.ownership_cycle_id
+  WHERE integrity.authorization_class='financial'
+  UNION ALL
+  SELECT 'inventory',json_object(
+    'id',movement.id,
+    'itemId',movement.item_id,
+    'movementType',movement.movement_type,
+    'quantity',movement.quantity,
+    'usedByDirectCost',EXISTS(
+      SELECT 1 FROM r1_g05_finance_event_links used
+      WHERE used.inventory_movement_id=movement.id
+        AND used.economic_role='direct_installed_part_cost'
+    )
+  )
+  FROM inventory_movements movement
+  JOIN inventory_movement_cycles movement_cycle ON movement_cycle.movement_id=movement.id
+  JOIN state_vector state ON state.ownershipCycleId=movement_cycle.ownership_cycle_id
+    AND state.vehicleId=movement.vehicle_id
+  WHERE movement.movement_type IN ('issue','install','issue_install','خروج','نصب')
+    AND movement.quantity>0
+  UNION ALL
+  SELECT 'obligation',json_object(
+    'id',obligation.id,
+    'direction',obligation.direction,
+    'economicRole',finance_link.economic_role,
+    'eventId',finance_link.event_id,
+    'effectiveAmountRial',obligation.effective_amount_rial,
+    'outstandingAmountRial',obligation.outstanding_amount_rial,
+    'lineageState',obligation.lineage_state
+  )
+  FROM finance_obligation_effective_states_v2 obligation
+  JOIN r1_g05_finance_event_links finance_link ON finance_link.obligation_id=obligation.id
+  JOIN state_vector state ON state.ownershipCycleId=finance_link.ownership_cycle_id
+  WHERE obligation.lineage_state='active'
+  UNION ALL
+  SELECT 'bank',json_object(
+    'id',residual.bank_fact_id,
+    'direction',residual.direction,
+    'amountRial',residual.gross_amount_rial,
+    'residualRial',residual.unallocated_amount_rial,
+    'effectiveState',residual.effective_state,
+    'sourceIdentity',fact.source_identity_key,
+    'foreignCycleCount',(
+      SELECT COUNT(DISTINCT other_link.ownership_cycle_id)
+      FROM finance_effective_allocations_v2 allocation
+      JOIN r1_g05_finance_event_links other_link ON other_link.obligation_id=allocation.obligation_id
+      WHERE allocation.bank_fact_id=residual.bank_fact_id
+        AND other_link.ownership_cycle_id<>state.ownershipCycleId
+    )
+  )
+  FROM finance_bank_fact_residuals_v2 residual
+  JOIN finance_bank_facts_v2 fact ON fact.id=residual.bank_fact_id
+  JOIN finance_account_effective_states_v2 account ON account.id=residual.financial_account_id
+  CROSS JOIN state_vector state
+  WHERE account.id='account-pb01'
+    AND account.canonical_identity_key='synthetic:pb01'
+    AND account.source_type='synthetic_fixture'
+    AND account.source_reference='PB-01'
+    AND account.account_kind='bank'
+    AND account.privacy_class='financial'
+    AND account.currency='IRR'
+    AND account.effective_state='active'
+    AND residual.effective_state='active'
+  UNION ALL
+  SELECT 'account',json_object(
+    'id',account.id,
+    'currency',account.currency,
+    'accountKind',account.account_kind,
+    'privacyClass',account.privacy_class,
+    'effectiveState',account.effective_state
+  )
+  FROM finance_account_effective_states_v2 account
+  CROSS JOIN state_vector state
+  WHERE account.id='account-pb01'
+    AND account.canonical_identity_key='synthetic:pb01'
+    AND account.source_type='synthetic_fixture'
+    AND account.source_reference='PB-01'
+    AND account.account_kind='bank'
+    AND account.privacy_class='financial'
+    AND account.currency='IRR'
+    AND account.effective_state='active'
+  UNION ALL
+  SELECT 'receipt',json_object('id',receipt.id)
+  FROM r1_g05_closeout_receipts receipt
+  JOIN state_vector state ON state.ownershipCycleId=receipt.ownership_cycle_id
+)
+SELECT section,payload FROM snapshot_rows ORDER BY section,payload`;
 
 class ApiError extends Error {
   constructor(code, status, message) {
@@ -120,13 +434,13 @@ export async function handleR1G05Api(request, env, profile) {
     if (url.pathname === `${PREFIX}/finance/bank-facts` && request.method === "POST") {
       requireCapability(actor, R1_G05_CAPABILITIES.FINANCE_WRITE);
       await requireObjectScope(env.DB, actor, "organization", actor.organizationId);
-      return json(await createSyntheticBankFact(request, env.DB, actor), 201);
+      return json(await createSyntheticBankFact(request, env, actor), 201);
     }
 
     if (url.pathname === `${PREFIX}/finance/allocations` && request.method === "POST") {
       requireCapability(actor, R1_G05_CAPABILITIES.FINANCE_WRITE);
       await requireObjectScope(env.DB, actor, "organization", actor.organizationId);
-      return json(await createAllocation(request, env.DB, actor), 201);
+      return json(await createAllocation(request, env, actor), 201);
     }
 
     const operationalSummary = url.pathname.match(/^\/api\/r1\/g05\/cycles\/([^/]+)\/operational-summary$/);
@@ -143,8 +457,8 @@ export async function handleR1G05Api(request, env, profile) {
     if (spine && request.method === "GET") {
       requireCapability(actor, R1_G05_CAPABILITIES.FINANCE_READ);
       const ownershipCycleId = decodeURIComponent(spine[1]);
-      await requireObjectScope(env.DB, actor, "ownership_cycle", ownershipCycleId);
-      const result = await loadFinancialSpine(env, actor, ownershipCycleId);
+      const scope = await requireObjectScope(env.DB, actor, "ownership_cycle", ownershipCycleId);
+      const result = await loadFinancialSpine(env, actor, ownershipCycleId, scope);
       if (!result) return unavailable();
       return json(result);
     }
@@ -192,7 +506,8 @@ export async function handleR1G05Api(request, env, profile) {
 }
 
 async function effectiveAuthorization(db, subjectId, at) {
-  const result = await db.prepare(`SELECT membership.id AS membership_id,membership.organization_id,assignment.role_id
+  const result = await db.prepare(`SELECT membership.id AS membership_id,membership.organization_id,
+      assignment.id AS role_assignment_id,assignment.role_id
     FROM r1_g05_organization_memberships membership
     JOIN r1_g05_membership_role_assignments assignment ON assignment.membership_id=membership.id
     JOIN authorization_roles role ON role.id=assignment.role_id AND role.is_active=1
@@ -215,6 +530,7 @@ async function effectiveAuthorization(db, subjectId, at) {
   return Object.freeze({
     membershipId: String(row.membership_id),
     organizationId: String(row.organization_id),
+    roleAssignmentId: String(row.role_assignment_id),
     role: String(row.role_id),
     capabilities: new Set(capabilities.map((entry) => String(entry.capability_id))),
     authorizedAt: at,
@@ -226,16 +542,22 @@ function requireCapability(actor, capability) {
 }
 
 async function requireObjectScope(db, actor, scopeKind, objectId) {
-  const scoped = await first(db, `SELECT scope.id
+  const scoped = await first(db, `SELECT scope.id,scope.scope_kind,scope.object_id
     FROM r1_g05_membership_object_scopes scope
     WHERE scope.membership_id=? AND scope.valid_from<=?
       AND (scope.valid_to IS NULL OR ?<scope.valid_to)
       AND (scope.revoked_at IS NULL OR ?<scope.revoked_at)
       AND ((scope.scope_kind='organization' AND scope.object_id=?)
         OR (scope.scope_kind=? AND scope.object_id=?))
+    ORDER BY CASE WHEN scope.scope_kind=? AND scope.object_id=? THEN 0 ELSE 1 END,scope.id
     LIMIT 1`, actor.membershipId, actor.authorizedAt, actor.authorizedAt, actor.authorizedAt,
-    actor.organizationId, scopeKind, objectId);
+    actor.organizationId, scopeKind, objectId, scopeKind, objectId);
   if (!scoped) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+  return Object.freeze({
+    id: String(scoped.id),
+    kind: String(scoped.scope_kind),
+    objectId: String(scoped.object_id),
+  });
 }
 
 async function createEvent(request, db, actor) {
@@ -516,11 +838,11 @@ async function readAttachment(env, actor, attachmentId, mode) {
   });
 }
 
-function economicSourceIdentityFor(event, economicRole, inventoryMovementId) {
+function economicSourceIdentityFor(ownershipCycleId, economicRole, inventoryMovementId) {
   if (economicRole === "direct_installed_part_cost") {
     return `r1-g05:inventory-movement:${inventoryMovementId}:direct_installed_part_cost`;
   }
-  return `r1-g05:ownership-cycle:${event.ownershipCycleId}:${economicRole}`;
+  return `r1-g05:ownership-cycle:${ownershipCycleId}:${economicRole}`;
 }
 
 async function findEconomicSourceConflict(db, economicSourceIdentity, ownershipCycleId, economicRole, inventoryMovementId) {
@@ -540,7 +862,9 @@ function economicSourceDuplicate() {
 async function createObligation(request, env, actor) {
   const db = env.DB;
   const body = await jsonBody(request);
+  rejectClientAuthorityFields(body);
   const key = idempotencyKey(request);
+  const expectedDecision = requiredExpectedDecision(body.expectedDecision);
   const eventId = requiredText(body.eventId, "eventId", 160);
   const obligationType = requiredText(body.obligationType, "obligationType", 120);
   const contract = ECONOMIC_ROLES[obligationType];
@@ -551,15 +875,36 @@ async function createObligation(request, env, actor) {
   const sourceReference = requiredText(body.sourceReference, "sourceReference", 300);
   const evidenceAttachmentId = optionalText(body.evidenceAttachmentId, 180);
   const inventoryMovementId = body.inventoryMovementId == null ? null : positiveInteger(body.inventoryMovementId, "inventoryMovementId");
+  const economicSourceIdentity = economicSourceIdentityFor(expectedDecision.ownershipCycleId, contract.role, inventoryMovementId);
+  const commandType = "r1_g05.finance.obligation.create";
+  const fingerprint = await objectHash({ eventId, obligationType, amountRial, businessOccurredAt, partyId,
+    sourceReference, evidenceAttachmentId, inventoryMovementId, economicSourceIdentity, expectedDecision });
+  const existing = await financeRetry(db, commandType, key, fingerprint);
+  if (existing) return financeMutationResult("obligation", await loadObligation(db, existing.target_id), true, expectedDecision);
+  const decision = await requireDecisionForAction(env, actor, expectedDecision,
+    "obligationCreate", R1_G05_CAPABILITIES.FINANCE_WRITE);
+  if (!decision.action.canonical.eventCandidates.some((candidate) => candidate.id === eventId)
+    || !decision.action.canonical.partyCandidates.some((candidate) => candidate.id === partyId)) {
+    throw new ApiError("R1_ACTION_TARGET_MISMATCH", 409, "هدف فرمان با زمینه canonical تصمیم منطبق نیست");
+  }
   await requireObjectScope(db, actor, "event", eventId);
   const event = await loadEvent(db, eventId);
   if (!event) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+  if (event.ownershipCycleId !== expectedDecision.ownershipCycleId
+    || event.vehicleId !== expectedDecision.vehicleId) {
+    throw new ApiError("R1_DECISION_SCOPE_MISMATCH", 409, "هدف فرمان خارج از خودرو یا چرخه تصمیم است");
+  }
   if (!await first(db, "SELECT id FROM contact_entities WHERE id=? AND active=1", partyId)) {
     throw new ApiError("R1_PARTY_UNAVAILABLE", 409, "طرف حساب فعال پیدا نشد");
   }
   if (contract.role === "direct_installed_part_cost") {
     if (!evidenceAttachmentId) throw new ApiError("R1_DIRECT_COST_EVIDENCE_REQUIRED", 409, "هزینه مستقیم قطعه به پیوست مالی نیاز دارد");
     if (!inventoryMovementId) throw new ApiError("R1_DIRECT_COST_INVENTORY_EFFECT_REQUIRED", 409, "هزینه مستقیم قطعه به اثر انبار canonical نیاز دارد");
+    if (!decision.action.canonical.evidenceCandidates.some((candidate) => candidate.id === evidenceAttachmentId
+      && candidate.eventId === eventId)
+      || !decision.action.canonical.inventoryMovementCandidates.some((candidate) => candidate.id === inventoryMovementId)) {
+      throw new ApiError("R1_ACTION_TARGET_MISMATCH", 409, "پیوست یا اثر انبار با زمینه canonical تصمیم منطبق نیست");
+    }
     const evidence = await loadAuthorizedAttachmentMetadata(db, actor, evidenceAttachmentId);
     if (!evidence || evidence.sourceId !== eventId || evidence.vehicleId !== event.vehicleId
       || evidence.ownershipCycleId !== event.ownershipCycleId || evidence.authorizationClass !== "financial") {
@@ -577,12 +922,6 @@ async function createObligation(request, env, actor) {
     throw new ApiError("R1_EVIDENCE_SCOPE_INVALID", 400, "این نوع تعهد در برش G05 پیوست یا اثر انبار مستقیم نمی‌پذیرد");
   }
 
-  const economicSourceIdentity = economicSourceIdentityFor(event, contract.role, inventoryMovementId);
-  const commandType = "r1_g05.finance.obligation.create";
-  const fingerprint = await objectHash({ eventId, obligationType, amountRial, businessOccurredAt, partyId,
-    sourceReference, evidenceAttachmentId, inventoryMovementId, economicSourceIdentity });
-  const existing = await financeRetry(db, commandType, key, fingerprint);
-  if (existing) return { obligation: await loadObligation(db, existing.target_id), idempotentReplay: true };
   if (await findEconomicSourceConflict(db, economicSourceIdentity, event.ownershipCycleId, contract.role, inventoryMovementId)) {
     throw economicSourceDuplicate();
   }
@@ -592,7 +931,8 @@ async function createObligation(request, env, actor) {
 
   try {
     await db.batch([
-      financeReceiptInsert(db, receiptId, commandType, key, fingerprint, actor.subjectId),
+      financeReceiptInsertGuarded(db, receiptId, commandType, key, fingerprint, actor, decision,
+        R1_G05_CAPABILITIES.FINANCE_WRITE),
       db.prepare(`INSERT INTO finance_obligations_v2
         (id,record_kind,direction,effect_type,obligation_type,amount_rial,currency,recognition_state,
          party_resolution_state,cycle_scope_state,business_occurred_at,sensitivity,revision,
@@ -615,18 +955,23 @@ async function createObligation(request, env, actor) {
   } catch (error) {
     const primary = primaryDb(db);
     const retry = await financeRetry(primary, commandType, key, fingerprint);
-    if (retry) return { obligation: await loadObligation(primary, retry.target_id), idempotentReplay: true };
+    if (retry) return financeMutationResult("obligation", await loadObligation(primary, retry.target_id), true, expectedDecision);
+    await requireDecisionAuthorizationCurrent(primary, actor, decision, R1_G05_CAPABILITIES.FINANCE_WRITE);
+    if (await decisionNoLongerCurrent(env, actor, decision)) throw staleDecisionError();
     if (await findEconomicSourceConflict(primary, economicSourceIdentity, event.ownershipCycleId, contract.role, inventoryMovementId)) {
       throw economicSourceDuplicate();
     }
     throw error;
   }
-  return { obligation: await loadObligation(db, obligationId), idempotentReplay: false };
+  return financeMutationResult("obligation", await loadObligation(db, obligationId), false, expectedDecision);
 }
 
-async function createSyntheticBankFact(request, db, actor) {
+async function createSyntheticBankFact(request, env, actor) {
+  const db = env.DB;
   const body = await jsonBody(request);
+  rejectClientAuthorityFields(body);
   const key = idempotencyKey(request);
+  const expectedDecision = requiredExpectedDecision(body.expectedDecision);
   if (body.sourceKind !== "SYNTHETIC_PB01" || body.synthetic !== true) {
     throw new ApiError("R1_BANK_SOURCE_NOT_SYNTHETIC_PB01", 400, "این برش فقط واقعیت بانکی مصنوعی PB-01 را می‌پذیرد");
   }
@@ -653,9 +998,14 @@ async function createSyntheticBankFact(request, db, actor) {
   })}`;
   const sourceArtifactHash = await objectHash(SYNTHETIC_PB01_ACCOUNT);
   const fingerprint = await objectHash({ accountId, accountCanonicalIdentityKey: String(account.canonical_identity_key),
-    direction, amountRial, postingAt, sourceReference, sourceKind: body.sourceKind });
+    direction, amountRial, postingAt, sourceReference, sourceKind: body.sourceKind, expectedDecision });
   const existing = await financeRetry(db, commandType, key, fingerprint);
-  if (existing) return { bankFact: await loadBankFact(db, existing.target_id), idempotentReplay: true };
+  if (existing) return financeMutationResult("bankFact", await loadBankFact(db, existing.target_id), true, expectedDecision);
+  const decision = await requireDecisionForAction(env, actor, expectedDecision,
+    "syntheticPb01BankFactCreate", R1_G05_CAPABILITIES.FINANCE_WRITE);
+  if (assertedAccountId !== decision.action.canonical.account?.id) {
+    throw new ApiError("R1_BANK_ACCOUNT_NOT_SYNTHETIC_PB01", 409, "حساب درخواستی هویت و provenance مصنوعی PB-01 را ندارد");
+  }
   if (await first(db, "SELECT id FROM finance_bank_facts_v2 WHERE source_identity_key=?", sourceIdentity)) {
     throw new ApiError("R1_BANK_SOURCE_ALREADY_RECORDED", 409, "منبع مصنوعی PB-01 قبلاً ثبت شده است");
   }
@@ -665,7 +1015,8 @@ async function createSyntheticBankFact(request, db, actor) {
 
   try {
     await db.batch([
-      financeReceiptInsert(db, receiptId, commandType, key, fingerprint, actor.subjectId),
+      financeReceiptInsertGuarded(db, receiptId, commandType, key, fingerprint, actor, decision,
+        R1_G05_CAPABILITIES.FINANCE_WRITE),
       db.prepare(`INSERT INTO finance_bank_facts_v2
         (id,financial_account_id,direction,effect_type,amount_rial,currency,posting_at,source_type,
          source_reference,source_artifact_hash,source_row_key,source_row_hash,source_identity_key,
@@ -679,43 +1030,50 @@ async function createSyntheticBankFact(request, db, actor) {
   } catch (error) {
     const primary = primaryDb(db);
     const retry = await financeRetry(primary, commandType, key, fingerprint);
-    if (retry) return { bankFact: await loadBankFact(primary, retry.target_id), idempotentReplay: true };
+    if (retry) return financeMutationResult("bankFact", await loadBankFact(primary, retry.target_id), true, expectedDecision);
+    await requireDecisionAuthorizationCurrent(primary, actor, decision, R1_G05_CAPABILITIES.FINANCE_WRITE);
+    if (await decisionNoLongerCurrent(env, actor, decision)) throw staleDecisionError();
     if (await first(primary, "SELECT id FROM finance_bank_facts_v2 WHERE source_identity_key=?", sourceIdentity)) {
       throw new ApiError("R1_BANK_SOURCE_ALREADY_RECORDED", 409, "منبع مصنوعی PB-01 قبلاً ثبت شده است");
     }
     throw error;
   }
-  return { bankFact: await loadBankFact(db, bankFactId), idempotentReplay: false };
+  return financeMutationResult("bankFact", await loadBankFact(db, bankFactId), false, expectedDecision);
 }
 
-async function createAllocation(request, db, actor) {
+async function createAllocation(request, env, actor) {
+  const db = env.DB;
   const body = await jsonBody(request);
+  rejectClientAuthorityFields(body);
   const key = idempotencyKey(request);
+  const expectedDecision = requiredExpectedDecision(body.expectedDecision);
   const bankFactId = requiredText(body.bankFactId, "bankFactId", 180);
   const obligationId = requiredText(body.obligationId, "obligationId", 180);
+  const allocationCandidateRef = requiredText(body.allocationCandidateRef, "allocationCandidateRef", 180);
   const amountRial = positiveInteger(body.amountRial, "amountRial");
   const reason = requiredText(body.reason, "reason", 500);
-  const bank = await first(db, "SELECT * FROM finance_bank_fact_residuals_v2 WHERE bank_fact_id=?", bankFactId);
-  const obligation = await first(db, `SELECT o.*,link.ownership_cycle_id
-    FROM finance_obligation_effective_states_v2 o
-    JOIN r1_g05_finance_event_links link ON link.obligation_id=o.id
-    WHERE o.id=? AND o.lineage_state='active'`, obligationId);
-  if (!bank || !obligation) throw new ApiError("R1_FINANCE_REFERENCE_UNAVAILABLE", 409, "واقعیت بانکی یا تعهد مؤثر پیدا نشد");
-  if (amountRial > Number(bank.unallocated_amount_rial) || amountRial > Number(obligation.outstanding_amount_rial)) {
+  const commandType = "r1_g05.finance.allocation.create";
+  const fingerprint = await objectHash({ bankFactId, obligationId, allocationCandidateRef, amountRial, reason, expectedDecision });
+  const existing = await financeRetry(db, commandType, key, fingerprint);
+  if (existing) return financeMutationResult("allocation", await loadAllocation(db, existing.target_id), true, expectedDecision);
+  const decision = await requireDecisionForAction(env, actor, expectedDecision,
+    "allocationCreate", R1_G05_CAPABILITIES.FINANCE_WRITE);
+  const candidate = decision.action.candidates.find((entry) => entry.candidateRef === allocationCandidateRef
+    && entry.bankFactId === bankFactId && entry.obligationId === obligationId);
+  if (!candidate) {
+    throw new ApiError("R1_ALLOCATION_CANDIDATE_MISMATCH", 409, "زوج تخصیص در snapshot جاری قابل انتخاب نیست");
+  }
+  if (amountRial > candidate.bankFactResidualRial || amountRial > candidate.obligationResidualRial) {
     throw new ApiError("R1_ALLOCATION_EXCEEDS_RESIDUAL", 409, "مبلغ تخصیص از مانده واقعیت بانکی یا تعهد بیشتر است");
   }
-
-  const commandType = "r1_g05.finance.allocation.create";
-  const fingerprint = await objectHash({ bankFactId, obligationId, amountRial, reason });
-  const existing = await financeRetry(db, commandType, key, fingerprint);
-  if (existing) return { allocation: await loadAllocation(db, existing.target_id), idempotentReplay: true };
   const receiptId = await stableId("finance-receipt", `${commandType}:${key}`);
   const allocationId = await stableId("allocation", `${commandType}:${key}`);
   const auditId = await stableId("finance-audit", `${commandType}:${key}`);
 
   try {
     await db.batch([
-      financeReceiptInsert(db, receiptId, commandType, key, fingerprint, actor.subjectId),
+      financeReceiptInsertGuarded(db, receiptId, commandType, key, fingerprint, actor, decision,
+        R1_G05_CAPABILITIES.FINANCE_WRITE),
       db.prepare(`INSERT INTO finance_allocations_v2
         (id,bank_fact_id,obligation_id,effect_type,amount_rial,currency,record_state,reason,revision,
          idempotency_receipt_id,created_by_subject_id)
@@ -726,63 +1084,81 @@ async function createAllocation(request, db, actor) {
     ]);
   } catch (error) {
     const retry = await financeRetry(primaryDb(db), commandType, key, fingerprint);
-    if (retry) return { allocation: await loadAllocation(primaryDb(db), retry.target_id), idempotentReplay: true };
+    if (retry) return financeMutationResult("allocation", await loadAllocation(primaryDb(db), retry.target_id), true, expectedDecision);
+    await requireDecisionAuthorizationCurrent(primaryDb(db), actor, decision, R1_G05_CAPABILITIES.FINANCE_WRITE);
+    if (await decisionNoLongerCurrent(env, actor, decision)) throw staleDecisionError();
     throw error;
   }
-  return { allocation: await loadAllocation(db, allocationId), idempotentReplay: false };
+  return financeMutationResult("allocation", await loadAllocation(db, allocationId), false, expectedDecision);
 }
 
 async function closeCycle(request, env, actor, ownershipCycleId) {
   const db = env.DB;
   const body = await jsonBody(request);
+  rejectClientAuthorityFields(body);
   const key = idempotencyKey(request);
   const closedOn = requiredBusinessDate(body.closedOn, "closedOn");
-  const requestFingerprint = await objectHash({ ownershipCycleId, closedOn });
+  const expectedDecision = requiredExpectedDecision(body.expectedDecision);
+  const requestFingerprint = await objectHash({ ownershipCycleId, closedOn, expectedDecision });
   const existing = await loadCloseoutReceipt(db, ownershipCycleId);
   if (existing) {
     if (existing.idempotencyKey === key && existing.requestFingerprint === requestFingerprint) {
-      return { receipt: existing, idempotentReplay: true };
+      return financeMutationResult("receipt", existing, true, expectedDecision);
     }
     throw new ApiError("R1_CLOSEOUT_ALREADY_FINAL", 409, "برای این چرخه قبلاً رسید نهایی ثبت شده است");
   }
-  const spine = await loadFinancialSpine(env, actor, ownershipCycleId);
-  if (!spine) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+  if (expectedDecision.ownershipCycleId !== ownershipCycleId) {
+    throw new ApiError("R1_DECISION_SCOPE_MISMATCH", 409, "چرخه فرمان با چرخه تصمیم منطبق نیست");
+  }
+  const decision = await requireDecisionForAction(env, actor, expectedDecision,
+    "closeout", R1_G05_CAPABILITIES.CLOSEOUT_CREATE, true);
+  const spine = decision.result;
   const totals = spine.totals;
-  const blockers = closeoutBlockers(totals, spine.completeness);
+  const blockers = spine.decisionContext.closeoutReadiness.blockers;
   if (blockers.length) {
     throw new ApiError("R1_CLOSEOUT_BLOCKED", 409, `بستن چرخه مسدود است: ${blockers.join(", ")}`);
   }
   const cycle = await first(db, "SELECT id,opened_on,closed_on,status FROM vehicle_ownership_cycles WHERE id=?", ownershipCycleId);
   if (closedOn < String(cycle.opened_on)) throw new ApiError("R1_CLOSEOUT_DATE_INVALID", 400, "تاریخ بستن پیش از آغاز چرخه است");
-  const snapshotHash = await objectHash({ schemaVersion: spine.schemaVersion, totals, trace: spine.trace });
+  const snapshotHash = await objectHash({ readContractVersion: spine.readContractVersion,
+    stateRevision: spine.decisionContext.stateRevision, snapshotId: spine.decisionContext.snapshotId,
+    totals, trace: spine.trace });
   if (cycle.closed_on != null) throw new ApiError("R1_CYCLE_ALREADY_CLOSED", 409, "چرخه بدون رسید G05 قبلاً بسته شده است");
 
   const receiptId = await stableId("closeout", `r1_g05.closeout:${key}`);
   const auditId = await stableId("finance-audit", `r1_g05.closeout:${key}`);
   try {
     await db.batch([
-      db.prepare(`INSERT INTO r1_g05_closeout_receipts
-        (id,ownership_cycle_id,idempotency_key,request_fingerprint,financial_snapshot_hash,
-         effective_sale_revenue_rial,acquisition_cost_rial,direct_cost_rial,vehicle_profit_rial,
-         party_balance_residual_rial,inventory_effect_count,closed_on,created_by_subject_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(receiptId, ownershipCycleId, key, requestFingerprint, snapshotHash,
-          totals.effectiveSaleRevenueRial, totals.acquisitionCostRial, totals.directCostRial,
-          totals.vehicleProfitRial, totals.partyBalanceResidualRial, totals.inventoryEffectCount, closedOn, actor.subjectId),
+      closeoutReceiptInsertGuarded(db, receiptId, ownershipCycleId, key, requestFingerprint, snapshotHash,
+        totals, closedOn, actor, decision),
       db.prepare(`UPDATE vehicle_ownership_cycles
-        SET closed_on=?,status='بسته',updated_at=CURRENT_TIMESTAMP WHERE id=? AND closed_on IS NULL`).bind(closedOn, ownershipCycleId),
+        SET closed_on=?,status='بسته',updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND closed_on IS NULL
+          AND EXISTS (SELECT 1 FROM r1_g05_closeout_receipts receipt WHERE receipt.id=?)`)
+        .bind(closedOn, ownershipCycleId, receiptId),
       db.prepare(`INSERT INTO finance_audit_events_v2
         (id,target_kind,target_id,action,actor_subject_id,reason_code,after_hash)
-        VALUES (?,'idempotency_receipt',?,'create',?,'R1_G05_CLOSEOUT',?)`)
-        .bind(auditId, receiptId, actor.subjectId, snapshotHash),
+        SELECT ?,'idempotency_receipt',?,'create',?,'R1_G05_CLOSEOUT',?
+        WHERE EXISTS (SELECT 1 FROM r1_g05_closeout_receipts receipt WHERE receipt.id=?)`)
+        .bind(auditId, receiptId, actor.subjectId, snapshotHash, receiptId),
     ]);
   } catch (error) {
     const retry = await loadCloseoutReceipt(primaryDb(db), ownershipCycleId);
     if (retry && retry.idempotencyKey === key && retry.requestFingerprint === requestFingerprint) {
-      return { receipt: retry, idempotentReplay: true };
+      return financeMutationResult("receipt", retry, true, expectedDecision);
+    }
+    await requireDecisionAuthorizationCurrent(primaryDb(db), actor, decision, R1_G05_CAPABILITIES.CLOSEOUT_CREATE);
+    if (await decisionNoLongerCurrent(env, actor, decision)) {
+      throw new ApiError("R1_CLOSEOUT_BLOCKED_CURRENT_STATE", 409, "وضعیت مالی در مرز اتمیک بستن تغییر کرده است");
     }
     throw error;
   }
-  return { receipt: await loadCloseoutReceipt(db, ownershipCycleId), idempotentReplay: false };
+  const receipt = await loadCloseoutReceipt(db, ownershipCycleId);
+  if (!receipt) {
+    await requireDecisionAuthorizationCurrent(primaryDb(db), actor, decision, R1_G05_CAPABILITIES.CLOSEOUT_CREATE);
+    throw new ApiError("R1_CLOSEOUT_BLOCKED_CURRENT_STATE", 409, "وضعیت مالی در مرز اتمیک بستن تغییر کرده است");
+  }
+  return financeMutationResult("receipt", receipt, false, expectedDecision);
 }
 
 async function loadEvent(db, eventId) {
@@ -942,52 +1318,398 @@ async function loadBankFact(db, bankFactId) {
 
 async function loadAllocation(db, allocationId) {
   const row = await first(db, `SELECT allocation.id,allocation.bank_fact_id,allocation.obligation_id,
-      allocation.allocation_effect_rial,obligation.outstanding_amount_rial,bank.unallocated_amount_rial
-    FROM finance_effective_allocations_v2 allocation
-    JOIN finance_obligation_effective_states_v2 obligation ON obligation.id=allocation.obligation_id
-    JOIN finance_bank_fact_residuals_v2 bank ON bank.bank_fact_id=allocation.bank_fact_id
-    WHERE allocation.id=?`, allocationId);
+      allocation.amount_rial AS allocation_effect_rial,
+      obligation.amount_rial-COALESCE((
+        SELECT SUM(CASE history.effect_type WHEN 'reversal' THEN -history.amount_rial ELSE history.amount_rial END)
+        FROM finance_allocations_v2 history
+        WHERE history.obligation_id=allocation.obligation_id AND history.rowid<=allocation.rowid
+      ),0) AS obligation_residual_rial,
+      bank.amount_rial-COALESCE((
+        SELECT SUM(CASE history.effect_type WHEN 'reversal' THEN -history.amount_rial ELSE history.amount_rial END)
+        FROM finance_allocations_v2 history
+        WHERE history.bank_fact_id=allocation.bank_fact_id AND history.rowid<=allocation.rowid
+      ),0) AS bank_residual_rial
+    FROM finance_allocations_v2 allocation
+    JOIN finance_obligations_v2 obligation ON obligation.id=allocation.obligation_id
+    JOIN finance_bank_facts_v2 bank ON bank.id=allocation.bank_fact_id
+    WHERE allocation.id=? AND allocation.effect_type='apply'`, allocationId);
   return row ? {
     id: String(row.id), bankFactId: String(row.bank_fact_id), obligationId: String(row.obligation_id),
-    amountRial: Number(row.allocation_effect_rial), obligationResidualRial: Number(row.outstanding_amount_rial),
-    bankFactResidualRial: Number(row.unallocated_amount_rial),
-    settlementState: Number(row.outstanding_amount_rial) === 0 ? "settled" : "open",
+    amountRial: Number(row.allocation_effect_rial), obligationResidualRial: Number(row.obligation_residual_rial),
+    bankFactResidualRial: Number(row.bank_residual_rial),
+    settlementState: Number(row.obligation_residual_rial) === 0 ? "settled" : "open",
   } : null;
 }
 
-async function loadFinancialSpine(env, actor, ownershipCycleId) {
+async function loadFinancialSpine(env, actor, ownershipCycleId, scope = null) {
+  const decision = await loadFinancialDecision(env, actor, ownershipCycleId, scope);
+  return decision?.result ?? null;
+}
+
+async function loadFinancialDecision(env, actor, ownershipCycleId, providedScope = null) {
   const db = env.DB;
-  const row = await first(db, "SELECT * FROM r1_g05_cycle_financial_spine_v1 WHERE ownership_cycle_id=?", ownershipCycleId);
-  if (!row) return null;
-  const rows = await all(db, `SELECT * FROM r1_g05_financial_evidence_trace_v1
-    WHERE ownership_cycle_id=? ORDER BY economic_role,obligation_id,allocation_id`, ownershipCycleId);
-  const evidenceIds = [...new Set(rows.map((entry) => entry.evidence_attachment_id).filter(Boolean).map(String))];
+  const scope = providedScope ?? await requireObjectScope(db, actor, "ownership_cycle", ownershipCycleId);
+  const snapshotRows = await all(db, DECISION_SNAPSHOT_SQL, ownershipCycleId);
+  const sections = new Map();
+  for (const row of snapshotRows) {
+    const section = String(row.section);
+    let payload;
+    try {
+      payload = JSON.parse(String(row.payload));
+    } catch {
+      throw new ApiError("R1_READ_INTEGRITY_FAILED", 500, "snapshot خواندن مالی قابل تفسیر نیست");
+    }
+    const values = sections.get(section) ?? [];
+    values.push(payload);
+    sections.set(section, values);
+  }
+  const stateRow = sections.get("state")?.[0];
+  const spineRow = sections.get("spine")?.[0];
+  const clock = sections.get("clock")?.[0];
+  if (!stateRow || !spineRow || !clock?.asOf) return null;
+  const stateVector = normalizeDecisionStateVector(stateRow);
+  if (stateVector.ownershipCycleId !== ownershipCycleId) return null;
+  const trace = (sections.get("trace") ?? []).map(normalizeSnapshotTrace);
+  const totals = financialTotalsFromSnapshot(spineRow);
+  const evidenceIds = [...new Set(trace.map((entry) => entry.evidenceAttachmentId).filter(Boolean))];
   for (const attachmentId of evidenceIds) {
     const metadata = await loadAuthorizedAttachmentMetadata(db, actor, attachmentId);
     if (!metadata) throw new ApiError("R1_ATTACHMENT_INTEGRITY_FAILED", 500, "پیوست مالی قابل اعتبارسنجی نیست");
     await verifyAttachmentObject(env.BUCKET, metadata);
   }
-  return {
-    schemaVersion: "r1-g05-financial-spine-v2",
-    ownershipCycleId: String(row.ownership_cycle_id),
-    vehicleId: String(row.vehicle_id),
-    completeness: String(row.completeness_state),
-    totals: {
-      effectiveSaleRevenueRial: Number(row.effective_sale_revenue_rial),
-      acquisitionCostRial: Number(row.acquisition_cost_rial),
-      directCostRial: Number(row.direct_cost_rial),
-      vehicleProfitRial: Number(row.vehicle_profit_rial),
-      unresolvedMaterialCount: Number(row.unresolved_material_count),
-      evidenceGapCount: Number(row.evidence_gap_count),
-      inventoryEffectGapCount: Number(row.inventory_effect_gap_count),
-      inventoryEffectCount: Number(row.inventory_effect_count),
-      partyBalanceResidualRial: Number(row.party_balance_residual_rial),
-      pendingAttachmentCount: Number(row.pending_attachment_count),
-      untracedFinanceCount: Number(row.untraced_finance_count),
-      bankFactResidualRial: Number(row.bank_fact_residual_rial),
-    },
-    trace: rows.map(traceRow),
+
+  const facts = canonicalDecisionFacts(sections);
+  const readIntegrity = assessFinancialReadIntegrity(spineRow, totals, trace, stateVector);
+  const authorizationDecisionRef = `r1-g05-authz-${await objectHash({
+    membershipId: actor.membershipId,
+    roleAssignmentId: actor.roleAssignmentId,
+    organizationId: actor.organizationId,
+    role: actor.role,
+    capabilities: [...actor.capabilities].sort(),
+    scopeId: scope.id,
+    scopeKind: scope.kind,
+    scopeObjectId: scope.objectId,
+    ownershipCycleId: stateVector.ownershipCycleId,
+    vehicleId: stateVector.vehicleId,
+  })}`;
+  const stateRevision = `sha256:${await objectHash({
+    stateVector,
+    spine: spineRow,
+    trace,
+    events: facts.events,
+    parties: facts.parties.map((party) => party.id),
+    attachments: facts.attachments,
+    inventoryMovements: facts.inventoryMovements,
+    obligations: facts.obligations,
+    bankFacts: facts.bankFacts,
+    account: facts.account,
+    closeoutReceiptIds: facts.closeoutReceiptIds,
+  })}`;
+  const snapshotId = `r1-g05-snapshot-${await objectHash({
+    readContractVersion: FINANCIAL_SPINE_READ_CONTRACT_VERSION,
+    stateRevision,
+    readIntegrity,
+    ownershipCycleId: stateVector.ownershipCycleId,
+    vehicleId: stateVector.vehicleId,
+    authorizationDecisionRef,
+  })}`;
+  const closed = stateVector.closeoutReceiptCount > 0 || Boolean(stateVector.cycleClosedOn);
+  const businessBlockers = readIntegrity.status === "COMPLETE"
+    ? closeoutBlockers(totals, trace)
+    : ["READ_INTEGRITY_PARTIAL"];
+  const businessReadiness = Object.freeze({
+    status: readIntegrity.status !== "COMPLETE" ? "UNKNOWN" : businessBlockers.length ? "BLOCKED" : "READY",
+    blockers: Object.freeze([...businessBlockers]),
+    legacyGateState: String(spineRow.legacyGateState || "UNKNOWN"),
+  });
+  const closeoutReadiness = Object.freeze({
+    status: closed ? "CLOSED" : businessReadiness.status,
+    blockers: Object.freeze(closed ? ["CYCLE_FINANCIALLY_CLOSED"] : [...businessBlockers]),
+  });
+  const decisionContext = Object.freeze({
+    asOf: String(clock.asOf),
+    readContractVersion: FINANCIAL_SPINE_READ_CONTRACT_VERSION,
+    databaseSchemaVersion: FINANCIAL_SPINE_DATABASE_SCHEMA_VERSION,
+    stateRevision,
+    snapshotId,
+    object: Object.freeze({
+      kind: "ownership_cycle",
+      vehicleId: stateVector.vehicleId,
+      ownershipCycleId: stateVector.ownershipCycleId,
+    }),
+    authorization: Object.freeze({
+      scopeKind: "ownership_cycle",
+      decisionRef: authorizationDecisionRef,
+    }),
+    readIntegrity,
+    businessReadiness,
+    closeoutReadiness,
+  });
+  const actionContext = await buildFinancialActionContext({ decisionContext, facts, closed });
+  const safeToDisclose = readIntegrity.status === "COMPLETE";
+  const result = {
+    schemaVersion: FINANCIAL_SPINE_SCHEMA_VERSION,
+    readContractVersion: FINANCIAL_SPINE_READ_CONTRACT_VERSION,
+    ownershipCycleId: stateVector.ownershipCycleId,
+    vehicleId: stateVector.vehicleId,
+    completeness: readIntegrity.status,
+    decisionContext,
+    totals: safeToDisclose ? totals : null,
+    trace: safeToDisclose ? trace : [],
+    actionContext,
   };
+  return Object.freeze({ result, stateVector, scope, authorizationDecisionRef });
+}
+
+function normalizeDecisionStateVector(row) {
+  const result = {};
+  for (const [field, kind] of DECISION_STATE_VECTOR_FIELDS) {
+    const value = row[field];
+    if (kind === "number") {
+      const number = Number(value);
+      if (!Number.isSafeInteger(number)) throw new ApiError("R1_READ_INTEGRITY_FAILED", 500, "revision vector مالی نامعتبر است");
+      result[field] = number;
+    } else {
+      result[field] = String(value ?? "");
+    }
+  }
+  return Object.freeze(result);
+}
+
+function normalizeSnapshotTrace(row) {
+  return {
+    vehicleId: String(row.vehicleId), ownershipCycleId: String(row.ownershipCycleId), eventId: String(row.eventId),
+    obligationId: String(row.obligationId), evidenceAttachmentId: nullableString(row.evidenceAttachmentId),
+    evidenceContentSha256: nullableString(row.evidenceContentSha256), economicRole: String(row.economicRole),
+    economicSourceIdentity: String(row.economicSourceIdentity), direction: String(row.direction),
+    effectiveAmountRial: Number(row.effectiveAmountRial), allocatedAmountRial: Number(row.allocatedAmountRial),
+    outstandingAmountRial: Number(row.outstandingAmountRial), settlementState: String(row.settlementState),
+    allocationId: nullableString(row.allocationId), partyId: String(row.partyId),
+    canonicalPartyRole: String(row.canonicalPartyRole), contextualPartyRole: String(row.contextualPartyRole),
+    partyBalanceRial: Number(row.partyBalanceRial), inventoryMovementId: nullableNumber(row.inventoryMovementId),
+    inventoryItemId: nullableNumber(row.inventoryItemId), inventoryItemName: nullableString(row.inventoryItemName),
+    inventoryMovementType: nullableString(row.inventoryMovementType), inventoryQuantityEffect: nullableNumber(row.inventoryQuantityEffect),
+    bankFactId: nullableString(row.bankFactId), allocationAmountRial: nullableNumber(row.allocationAmountRial),
+    bankFactAmountRial: nullableNumber(row.bankFactAmountRial), bankFactResidualRial: nullableNumber(row.bankFactResidualRial),
+    bankReconciliationState: nullableString(row.bankReconciliationState),
+  };
+}
+
+function financialTotalsFromSnapshot(row) {
+  return {
+    effectiveSaleRevenueRial: Number(row.effectiveSaleRevenueRial),
+    acquisitionCostRial: Number(row.acquisitionCostRial),
+    directCostRial: Number(row.directCostRial),
+    vehicleProfitRial: Number(row.vehicleProfitRial),
+    unresolvedMaterialCount: Number(row.unresolvedMaterialCount),
+    evidenceGapCount: Number(row.evidenceGapCount),
+    inventoryEffectGapCount: Number(row.inventoryEffectGapCount),
+    inventoryEffectCount: Number(row.inventoryEffectCount),
+    partyBalanceResidualRial: Number(row.partyBalanceResidualRial),
+    pendingAttachmentCount: Number(row.pendingAttachmentCount),
+    untracedFinanceCount: Number(row.untracedFinanceCount),
+    bankFactResidualRial: Number(row.bankFactResidualRial),
+  };
+}
+
+function canonicalDecisionFacts(sections) {
+  const text = (value) => String(value);
+  const events = (sections.get("event") ?? []).map((row) => ({
+    id: text(row.id), revision: Number(row.revision), eventType: text(row.eventType),
+    attachmentAuthorizationClass: text(row.attachmentAuthorizationClass), status: text(row.status),
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const parties = (sections.get("party") ?? []).map((row) => ({
+    id: text(row.id), displayName: text(row.displayName),
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const attachments = (sections.get("attachment") ?? []).map((row) => ({
+    id: text(row.id), eventId: text(row.eventId), contentSha256: text(row.contentSha256),
+    authorizationClass: text(row.authorizationClass), availabilityState: text(row.availabilityState),
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const inventoryMovements = (sections.get("inventory") ?? []).map((row) => ({
+    id: Number(row.id), itemId: Number(row.itemId), movementType: text(row.movementType),
+    quantity: Number(row.quantity), usedByDirectCost: Boolean(row.usedByDirectCost),
+  })).sort((a, b) => a.id - b.id);
+  const obligations = (sections.get("obligation") ?? []).map((row) => ({
+    id: text(row.id), direction: text(row.direction), economicRole: text(row.economicRole),
+    eventId: text(row.eventId), effectiveAmountRial: Number(row.effectiveAmountRial),
+    outstandingAmountRial: Number(row.outstandingAmountRial), lineageState: text(row.lineageState),
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const bankFacts = (sections.get("bank") ?? []).map((row) => ({
+    id: text(row.id), direction: text(row.direction), amountRial: Number(row.amountRial),
+    residualRial: Number(row.residualRial), effectiveState: text(row.effectiveState),
+    sourceIdentity: text(row.sourceIdentity), foreignCycleCount: Number(row.foreignCycleCount),
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const accountRow = sections.get("account")?.[0];
+  const account = accountRow ? {
+    id: text(accountRow.id), currency: text(accountRow.currency), accountKind: text(accountRow.accountKind),
+    privacyClass: text(accountRow.privacyClass), effectiveState: text(accountRow.effectiveState),
+    sourceKind: "SYNTHETIC_PB01",
+  } : null;
+  return Object.freeze({
+    events, parties, attachments, inventoryMovements, obligations, bankFacts, account,
+    closeoutReceiptIds: (sections.get("receipt") ?? []).map((row) => text(row.id)).sort(),
+  });
+}
+
+function assessFinancialReadIntegrity(spineRow, totals, trace, stateVector) {
+  const issues = new Set();
+  const totalValues = Object.values(totals);
+  if (totalValues.some((value) => !Number.isSafeInteger(value))) issues.add("TOTAL_TYPE_INVALID");
+  if (String(spineRow.ownershipCycleId) !== stateVector.ownershipCycleId
+    || String(spineRow.vehicleId) !== stateVector.vehicleId) issues.add("OBJECT_IDENTITY_MISMATCH");
+  const obligations = uniqueBy(trace, "obligationId");
+  const bankFacts = uniqueBy(trace.filter((row) => row.bankFactId), "bankFactId");
+  const parties = uniqueBy(trace, "partyId");
+  const inventory = uniqueBy(trace.filter((row) => row.inventoryMovementId != null), "inventoryMovementId");
+  for (const row of trace) {
+    if (row.ownershipCycleId !== stateVector.ownershipCycleId || row.vehicleId !== stateVector.vehicleId) {
+      issues.add("TRACE_SCOPE_MISMATCH");
+    }
+    for (const field of ["effectiveAmountRial", "allocatedAmountRial", "outstandingAmountRial", "partyBalanceRial"]) {
+      if (!Number.isSafeInteger(row[field])) issues.add("TRACE_TYPE_INVALID");
+    }
+    if (row.effectiveAmountRial !== row.allocatedAmountRial + row.outstandingAmountRial) {
+      issues.add("OBLIGATION_RESIDUAL_MISMATCH");
+    }
+    if (row.bankFactId && (!Number.isSafeInteger(row.bankFactAmountRial)
+      || !Number.isSafeInteger(row.bankFactResidualRial)
+      || row.bankFactResidualRial < 0 || row.bankFactResidualRial > row.bankFactAmountRial)) {
+      issues.add("BANK_RESIDUAL_MISMATCH");
+    }
+  }
+  const roleSum = (role) => obligations.filter((row) => row.economicRole === role)
+    .reduce((sum, row) => sum + row.effectiveAmountRial, 0);
+  const recomputed = {
+    effectiveSaleRevenueRial: roleSum("sale_revenue"),
+    acquisitionCostRial: roleSum("acquisition_cost"),
+    directCostRial: roleSum("direct_installed_part_cost"),
+  };
+  recomputed.vehicleProfitRial = recomputed.effectiveSaleRevenueRial
+    - recomputed.acquisitionCostRial - recomputed.directCostRial;
+  recomputed.unresolvedMaterialCount = obligations.filter((row) => row.settlementState !== "settled"
+    || row.outstandingAmountRial !== 0).length;
+  recomputed.evidenceGapCount = obligations.filter((row) => row.economicRole === "direct_installed_part_cost"
+    && (!row.evidenceAttachmentId || !/^[0-9a-f]{64}$/i.test(row.evidenceContentSha256 || ""))).length;
+  recomputed.inventoryEffectGapCount = obligations.filter((row) => row.economicRole === "direct_installed_part_cost"
+    && (!Number.isSafeInteger(row.inventoryMovementId) || !Number.isSafeInteger(row.inventoryItemId))).length;
+  recomputed.inventoryEffectCount = inventory.length;
+  recomputed.partyBalanceResidualRial = parties.reduce((sum, row) => sum + Math.abs(row.partyBalanceRial), 0);
+  recomputed.bankFactResidualRial = bankFacts.reduce((sum, row) => sum + row.bankFactResidualRial, 0);
+  for (const [field, value] of Object.entries(recomputed)) {
+    if (totals[field] !== value) issues.add("TRACE_TOTAL_MISMATCH");
+  }
+  if (totals.pendingAttachmentCount !== stateVector.pendingAttachmentCount) issues.add("ATTACHMENT_STATE_MISMATCH");
+  return Object.freeze({
+    status: issues.size ? "PARTIAL" : "COMPLETE",
+    issues: Object.freeze([...issues].sort()),
+  });
+}
+
+async function buildFinancialActionContext({ decisionContext, facts, closed }) {
+  const readComplete = decisionContext.readIntegrity.status === "COMPLETE";
+  const available = readComplete && !closed;
+  const actionRef = async (kind) => `r1-g05-action-${await objectHash({ snapshotId: decisionContext.snapshotId, kind })}`;
+  const obligationActionRef = await actionRef("obligationCreate");
+  const bankActionRef = await actionRef("syntheticPb01BankFactCreate");
+  const allocationActionRef = await actionRef("allocationCreate");
+  const closeoutActionRef = await actionRef("closeout");
+  const eventCandidates = readComplete ? facts.events : [];
+  const partyCandidates = readComplete ? facts.parties : [];
+  const evidenceCandidates = readComplete
+    ? facts.attachments.filter((entry) => entry.availabilityState === "available") : [];
+  const inventoryMovementCandidates = readComplete ? facts.inventoryMovements : [];
+  const obligationEnabled = available && eventCandidates.length > 0 && partyCandidates.length > 0;
+  const bankEnabled = available && Boolean(facts.account);
+  const pairCandidates = [];
+  if (available) {
+    for (const bankFact of facts.bankFacts) {
+      if (bankFact.residualRial <= 0 || bankFact.foreignCycleCount !== 0) continue;
+      for (const obligation of facts.obligations) {
+        if (obligation.outstandingAmountRial <= 0) continue;
+        const directionMatches = (bankFact.direction === "outflow" && obligation.direction === "payable")
+          || (bankFact.direction === "inflow" && obligation.direction === "receivable");
+        if (!directionMatches) continue;
+        const candidate = {
+          bankFactId: bankFact.id,
+          bankFactResidualRial: bankFact.residualRial,
+          obligationId: obligation.id,
+          obligationResidualRial: obligation.outstandingAmountRial,
+          maxAllocationRial: Math.min(bankFact.residualRial, obligation.outstandingAmountRial),
+          direction: bankFact.direction,
+          economicRole: obligation.economicRole,
+          snapshotId: decisionContext.snapshotId,
+          stateRevision: decisionContext.stateRevision,
+        };
+        candidate.candidateRef = `r1-g05-allocation-candidate-${await objectHash(candidate)}`;
+        pairCandidates.push(Object.freeze(candidate));
+      }
+    }
+  }
+  pairCandidates.sort((a, b) => a.candidateRef.localeCompare(b.candidateRef));
+  const baseBlockers = !readComplete ? ["READ_INTEGRITY_PARTIAL"] : closed ? ["CYCLE_FINANCIALLY_CLOSED"] : [];
+  const precondition = (ref) => Object.freeze({
+    readContractVersion: decisionContext.readContractVersion,
+    snapshotId: decisionContext.snapshotId,
+    stateRevision: decisionContext.stateRevision,
+    authorizationDecisionRef: decisionContext.authorization.decisionRef,
+    ownershipCycleId: decisionContext.object.ownershipCycleId,
+    vehicleId: decisionContext.object.vehicleId,
+    actionRef: ref,
+  });
+  return Object.freeze({
+    obligationCreate: Object.freeze({
+      actionRef: obligationActionRef,
+      enabled: obligationEnabled,
+      blockers: Object.freeze([...baseBlockers,
+        ...(eventCandidates.length ? [] : ["NO_CANONICAL_EVENT"]),
+        ...(partyCandidates.length ? [] : ["NO_CANONICAL_PARTY"])]),
+      precondition: precondition(obligationActionRef),
+      canonical: Object.freeze({
+        obligationTypes: Object.freeze(Object.entries(ECONOMIC_ROLES).map(([id, contract]) => Object.freeze({
+          id, economicRole: contract.role, direction: contract.direction,
+          requiresFinancialEvidence: id === "direct_installed_part",
+          requiresInventoryMovement: id === "direct_installed_part",
+        }))),
+        eventCandidates: Object.freeze(eventCandidates),
+        partyCandidates: Object.freeze(partyCandidates),
+        evidenceCandidates: Object.freeze(evidenceCandidates),
+        inventoryMovementCandidates: Object.freeze(inventoryMovementCandidates),
+      }),
+    }),
+    syntheticPb01BankFactCreate: Object.freeze({
+      actionRef: bankActionRef,
+      enabled: bankEnabled,
+      blockers: Object.freeze([...baseBlockers, ...(facts.account ? [] : ["PB01_ACCOUNT_UNAVAILABLE"])]),
+      precondition: precondition(bankActionRef),
+      canonical: Object.freeze({
+        account: readComplete ? facts.account : null,
+        directions: Object.freeze(["inflow", "outflow"]),
+        sourceKind: "SYNTHETIC_PB01",
+      }),
+    }),
+    allocationCreate: Object.freeze({
+      actionRef: allocationActionRef,
+      enabled: available && pairCandidates.length > 0,
+      blockers: Object.freeze([...baseBlockers, ...(pairCandidates.length ? [] : ["NO_SAME_SNAPSHOT_ALLOCATION_PAIR"])]),
+      precondition: precondition(allocationActionRef),
+      candidates: Object.freeze(pairCandidates),
+    }),
+    closeout: Object.freeze({
+      actionRef: closeoutActionRef,
+      enabled: available && decisionContext.closeoutReadiness.status === "READY",
+      blockers: decisionContext.closeoutReadiness.blockers,
+      precondition: precondition(closeoutActionRef),
+    }),
+  });
+}
+
+function uniqueBy(rows, field) {
+  const unique = new Map();
+  for (const row of rows) {
+    const key = row[field];
+    if (key != null && !unique.has(String(key))) unique.set(String(key), row);
+  }
+  return [...unique.values()];
 }
 
 function traceRow(row) {
@@ -1032,9 +1754,12 @@ async function loadCycleForEvent(db, vehicleId, ownershipCycleId, occurredOn) {
     ownershipCycleId, vehicleId, occurredOn, occurredOn, vehicleId, occurredOn, occurredOn);
 }
 
-function closeoutBlockers(totals, completeness) {
+function closeoutBlockers(totals, trace) {
   const blockers = [];
-  if (completeness !== "COMPLETE") blockers.push("INCOMPLETE_FINANCIAL_SPINE");
+  const roles = new Set(trace.map((row) => row.economicRole));
+  if (!roles.has("acquisition_cost")) blockers.push("ACQUISITION_OBLIGATION_REQUIRED");
+  if (!roles.has("direct_installed_part_cost")) blockers.push("DIRECT_COST_OBLIGATION_REQUIRED");
+  if (!roles.has("sale_revenue")) blockers.push("SALE_OBLIGATION_REQUIRED");
   if (totals.unresolvedMaterialCount !== 0) blockers.push("UNRESOLVED_MATERIAL_FINANCE");
   if (totals.evidenceGapCount !== 0) blockers.push("DIRECT_COST_EVIDENCE_GAP");
   if (totals.inventoryEffectGapCount !== 0 || totals.inventoryEffectCount === 0) blockers.push("DIRECT_COST_INVENTORY_EFFECT_GAP");
@@ -1092,10 +1817,152 @@ async function financeRetry(db, commandType, key, fingerprint) {
   return row;
 }
 
-function financeReceiptInsert(db, id, commandType, key, fingerprint, subjectId) {
+const DECISION_AUTHORIZATION_GUARD_SQL = `EXISTS (
+  SELECT 1
+  FROM r1_g05_organization_memberships membership
+  JOIN r1_g05_membership_role_assignments assignment ON assignment.membership_id=membership.id
+  JOIN authorization_roles role ON role.id=assignment.role_id AND role.is_active=1
+  JOIN authorization_role_capabilities capability ON capability.role_id=assignment.role_id
+  JOIN r1_g05_membership_object_scopes scope ON scope.membership_id=membership.id
+  WHERE membership.id=? AND membership.subject_id=? AND membership.organization_id=?
+    AND assignment.id=? AND assignment.role_id=? AND capability.capability_id=?
+    AND scope.id=? AND scope.scope_kind=? AND scope.object_id=?
+    AND membership.valid_from<=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    AND (membership.valid_to IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ','now')<membership.valid_to)
+    AND (membership.disabled_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ','now')<membership.disabled_at)
+    AND (membership.revoked_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ','now')<membership.revoked_at)
+    AND assignment.valid_from<=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    AND (assignment.valid_to IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ','now')<assignment.valid_to)
+    AND (assignment.revoked_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ','now')<assignment.revoked_at)
+    AND scope.valid_from<=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    AND (scope.valid_to IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ','now')<scope.valid_to)
+    AND (scope.revoked_at IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ','now')<scope.revoked_at)
+)`;
+
+function decisionStateGuardSql() {
+  return DECISION_STATE_VECTOR_FIELDS.map(([field]) => `current.${field}=?`).join(" AND ");
+}
+
+function decisionStateGuardBindings(decision) {
+  return DECISION_STATE_VECTOR_FIELDS.map(([field]) => decision.stateVector[field]);
+}
+
+function decisionAuthorizationGuardBindings(actor, decision, capability) {
+  return [
+    actor.membershipId,
+    actor.subjectId,
+    actor.organizationId,
+    actor.roleAssignmentId,
+    actor.role,
+    capability,
+    decision.scope.id,
+    decision.scope.kind,
+    decision.scope.objectId,
+  ];
+}
+
+async function requireDecisionAuthorizationCurrent(db, actor, decision, capability) {
+  const authorized = await first(db, `SELECT 1 AS authorized WHERE ${DECISION_AUTHORIZATION_GUARD_SQL}`,
+    ...decisionAuthorizationGuardBindings(actor, decision, capability));
+  if (!authorized) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+}
+
+function financeReceiptInsertGuarded(db, id, commandType, key, fingerprint, actor, decision, capability) {
   return db.prepare(`INSERT INTO finance_idempotency_receipts_v2
     (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
-    VALUES (?,?,?,?,'pending',?)`).bind(id, commandType, key, fingerprint, subjectId);
+    SELECT ?,?,?,?,'pending',?
+    FROM (${DECISION_STATE_VECTOR_SELECT}) current
+    WHERE ${decisionStateGuardSql()} AND ${DECISION_AUTHORIZATION_GUARD_SQL}`)
+    .bind(id, commandType, key, fingerprint, actor.subjectId,
+      decision.stateVector.ownershipCycleId, ...decisionStateGuardBindings(decision),
+      ...decisionAuthorizationGuardBindings(actor, decision, capability));
+}
+
+function closeoutReceiptInsertGuarded(db, id, ownershipCycleId, key, requestFingerprint, snapshotHash,
+  totals, closedOn, actor, decision) {
+  return db.prepare(`INSERT INTO r1_g05_closeout_receipts
+    (id,ownership_cycle_id,idempotency_key,request_fingerprint,financial_snapshot_hash,
+     effective_sale_revenue_rial,acquisition_cost_rial,direct_cost_rial,vehicle_profit_rial,
+     party_balance_residual_rial,inventory_effect_count,closed_on,created_by_subject_id)
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
+    FROM (${DECISION_STATE_VECTOR_SELECT}) current
+    WHERE ${decisionStateGuardSql()} AND ${DECISION_AUTHORIZATION_GUARD_SQL}`)
+    .bind(id, ownershipCycleId, key, requestFingerprint, snapshotHash,
+      totals.effectiveSaleRevenueRial, totals.acquisitionCostRial, totals.directCostRial,
+      totals.vehicleProfitRial, totals.partyBalanceResidualRial, totals.inventoryEffectCount,
+      closedOn, actor.subjectId, decision.stateVector.ownershipCycleId,
+      ...decisionStateGuardBindings(decision),
+      ...decisionAuthorizationGuardBindings(actor, decision, R1_G05_CAPABILITIES.CLOSEOUT_CREATE));
+}
+
+function rejectClientAuthorityFields(body) {
+  for (const field of ["asOf", "as_of", "readContractVersion", "databaseSchemaVersion", "stateRevision",
+    "snapshotId", "authorizationDecisionRef", "readIntegrity", "businessReadiness", "actionContext"]) {
+    if (Object.hasOwn(body, field)) {
+      throw new ApiError("R1_SERVER_METADATA_READ_ONLY", 400, "فراداده تصمیم فقط توسط سرور تعیین می‌شود");
+    }
+  }
+}
+
+function requiredExpectedDecision(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError("R1_DECISION_PRECONDITION_REQUIRED", 428, "پیش‌شرط snapshot تصمیم سرور لازم است");
+  }
+  return Object.freeze({
+    readContractVersion: requiredText(value.readContractVersion, "expectedDecision.readContractVersion", 160),
+    snapshotId: requiredText(value.snapshotId, "expectedDecision.snapshotId", 180),
+    stateRevision: requiredText(value.stateRevision, "expectedDecision.stateRevision", 180),
+    authorizationDecisionRef: requiredText(value.authorizationDecisionRef, "expectedDecision.authorizationDecisionRef", 180),
+    ownershipCycleId: requiredText(value.ownershipCycleId, "expectedDecision.ownershipCycleId", 180),
+    vehicleId: requiredText(value.vehicleId, "expectedDecision.vehicleId", 180),
+    actionRef: requiredText(value.actionRef, "expectedDecision.actionRef", 180),
+  });
+}
+
+async function requireDecisionForAction(env, actor, expectedDecision, actionKind, capability, allowDisabled = false) {
+  const scope = await requireObjectScope(env.DB, actor, "ownership_cycle", expectedDecision.ownershipCycleId);
+  const decision = await loadFinancialDecision(env, actor, expectedDecision.ownershipCycleId, scope);
+  if (!decision) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
+  const current = decision.result.decisionContext;
+  if (current.object.ownershipCycleId !== expectedDecision.ownershipCycleId
+    || current.object.vehicleId !== expectedDecision.vehicleId) {
+    throw new ApiError("R1_DECISION_SCOPE_MISMATCH", 409, "خودرو یا چرخه با زمینه تصمیم منطبق نیست");
+  }
+  const action = decision.result.actionContext[actionKind];
+  if (!action) throw new ApiError("R1_ACTION_NOT_AVAILABLE", 409, "عملیات در قرارداد خواندن جاری تعریف نشده است");
+  const expectedFields = ["readContractVersion", "snapshotId", "stateRevision", "authorizationDecisionRef",
+    "ownershipCycleId", "vehicleId", "actionRef"];
+  if (expectedFields.some((field) => action.precondition[field] !== expectedDecision[field])) throw staleDecisionError();
+  if (!actor.capabilities.has(capability)) throw new ApiError("R1_CAPABILITY_FORBIDDEN", 403, "این نقش مجوز انجام این عملیات را ندارد");
+  if (!allowDisabled && !action.enabled) {
+    if (action.blockers.includes("CYCLE_FINANCIALLY_CLOSED")) {
+      throw new ApiError("R1_POST_CLOSE_MUTATION_FORBIDDEN", 409, "تغییر عادی پس از بستن مالی مجاز نیست");
+    }
+    throw new ApiError("R1_ACTION_NOT_AVAILABLE", 409, "عملیات در وضعیت canonical جاری قابل انجام نیست");
+  }
+  return Object.freeze({ ...decision, action });
+}
+
+async function decisionNoLongerCurrent(env, actor, decision) {
+  const scope = await requireObjectScope(env.DB, actor, "ownership_cycle", decision.stateVector.ownershipCycleId);
+  const current = await loadFinancialDecision(env, actor, decision.stateVector.ownershipCycleId, scope);
+  return !current || current.result.decisionContext.snapshotId !== decision.result.decisionContext.snapshotId;
+}
+
+function staleDecisionError() {
+  return new ApiError("R1_DECISION_SNAPSHOT_STALE", 409, "snapshot تصمیم مالی تغییر کرده است؛ خواندن تازه لازم است");
+}
+
+function financeMutationResult(kind, value, idempotentReplay, expectedDecision) {
+  return {
+    [kind]: value,
+    idempotentReplay,
+    decisionInvalidation: {
+      invalidatedSnapshotId: expectedDecision.snapshotId,
+      invalidatedStateRevision: expectedDecision.stateRevision,
+      requiresFreshFinancialSpineRead: true,
+    },
+  };
 }
 
 function financeReceiptComplete(db, id, targetKind, targetId, resultHash) {

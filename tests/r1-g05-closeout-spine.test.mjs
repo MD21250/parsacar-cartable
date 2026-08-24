@@ -4,10 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import worker from "../worker/index.ts";
-import { handleR1G05Api, R1_G05_CAPABILITIES, R1_G05_ROLES } from "../src/r1-g05-closeout-spine.js";
+import { pathToFileURL } from "node:url";
 
-const root = path.resolve(import.meta.dirname, "..");
+const candidateRoot = path.resolve(import.meta.dirname, "..");
+const root = process.env.R1_G05_IMPLEMENTATION_ROOT
+  ? path.resolve(process.env.R1_G05_IMPLEMENTATION_ROOT)
+  : candidateRoot;
+const implementation = await import(pathToFileURL(path.join(root, "src", "r1-g05-closeout-spine.js")).href);
+const worker = (await import(pathToFileURL(path.join(root, "worker", "index.ts")).href)).default;
+const { handleR1G05Api, R1_G05_CAPABILITIES, R1_G05_ROLES } = implementation;
 const drizzleDir = path.join(root, "drizzle");
 const candidateMigration = "0036_r1_g05_closeout_spine.sql";
 const baseMigrations = fs.readdirSync(drizzleDir)
@@ -33,13 +38,16 @@ function candidateDb() {
 }
 
 class D1Statement {
-  constructor(raw, sql, args = []) { this.raw = raw; this.sql = sql; this.args = args; }
-  bind(...args) { return new D1Statement(this.raw, this.sql, args); }
+  constructor(owner, sql, args = []) { this.owner = owner; this.raw = owner.raw; this.sql = sql; this.args = args; }
+  bind(...args) { return new D1Statement(this.owner, this.sql, args); }
   async first(column) {
     const row = this.raw.prepare(this.sql).get(...this.args) ?? null;
     return column == null ? row : row?.[column] ?? null;
   }
-  async all() { return { results: this.raw.prepare(this.sql).all(...this.args) }; }
+  async all() {
+    const rows = this.raw.prepare(this.sql).all(...this.args);
+    return { results: this.owner.resultTransform ? this.owner.resultTransform(this.sql, rows) : rows };
+  }
   async run() {
     const result = this.raw.prepare(this.sql).run(...this.args);
     return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
@@ -51,8 +59,9 @@ class D1Database {
     this.raw = raw;
     this.beforeBatch = null;
     this.batchFailure = null;
+    this.resultTransform = null;
   }
-  prepare(sql) { return new D1Statement(this.raw, sql); }
+  prepare(sql) { return new D1Statement(this, sql); }
   withSession(bookmark) {
     assert.equal(bookmark, "first-primary");
     return this;
@@ -301,6 +310,34 @@ async function readEndpoint(env, actor, pathname) {
   return { status: response.status, headers: response.headers, bytes, text, payload };
 }
 
+async function readFinancialSpine(state, actor = state.finance) {
+  return readFinancialSpineForCycle(state, "cycle-g05", actor);
+}
+
+async function readFinancialSpineForCycle(state, cycleId, actor = state.finance) {
+  const result = await callJson(state.env, actor, "GET", `/api/r1/g05/cycles/${cycleId}/financial-spine`);
+  assert.equal(result.status, 200, result.text);
+  return result;
+}
+
+function financialAction(spineResult, actionKind) {
+  const action = spineResult.payload?.actionContext?.[actionKind];
+  assert.ok(action, `missing financial action context: ${actionKind}`);
+  assert.ok(action.precondition, `missing decision precondition: ${actionKind}`);
+  return action;
+}
+
+async function callFreshFinance(state, actionKind, pathname, body, key, actor = state.finance, options = {}) {
+  const read = await readFinancialSpine(state, actor);
+  const action = financialAction(read, actionKind);
+  if (!options.allowDisabled) assert.equal(action.enabled, true, `${actionKind} disabled: ${JSON.stringify(action.blockers)}`);
+  const result = await callJson(state.env, actor, "POST", pathname, {
+    ...body,
+    expectedDecision: action.precondition,
+  }, key);
+  return { read, action, result };
+}
+
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -338,14 +375,14 @@ async function prepareReadyFixture() {
   ];
   const obligations = {};
   for (const [name, input] of inputs) {
-    const result = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/obligations", {
+    const { result } = await callFreshFinance(state, "obligationCreate", "/api/r1/g05/finance/obligations", {
       eventId, businessOccurredAt: "2026-08-10", ...input,
     }, `obligation-${name}-001`);
     assert.equal(result.status, 201, result.text);
     obligations[name] = result.payload.obligation.obligationId;
   }
-  const blocked = await callJson(state.env, state.management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
-    { closedOn: "2026-08-12" }, "blocked-closeout-001");
+  const { result: blocked } = await callFreshFinance(state, "closeout", "/api/r1/g05/cycles/cycle-g05/closeout",
+    { closedOn: "2026-08-12" }, "blocked-closeout-001", state.management, { allowDisabled: true });
   assert.equal(blocked.status, 409, blocked.text);
   assert.equal(blocked.payload.error.code, "R1_CLOSEOUT_BLOCKED");
 
@@ -354,23 +391,37 @@ async function prepareReadyFixture() {
   ];
   const bankFacts = {};
   for (const [name, direction, amountRial] of bankInputs) {
-    const result = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/bank-facts", {
+    const { result } = await callFreshFinance(state, "syntheticPb01BankFactCreate", "/api/r1/g05/finance/bank-facts", {
       sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction,
       amountRial, postingAt: "2026-08-11", sourceReference: `PB-01-SYNTHETIC-${name}`,
     }, `bank-${name}-001`);
     assert.equal(result.status, 201, result.text);
     bankFacts[name] = result.payload.bankFact.id;
   }
+  const overflowRead = await readFinancialSpine(state);
+  const overflowAction = financialAction(overflowRead, "allocationCreate");
+  const overflowCandidate = overflowAction.candidates.find((entry) => entry.bankFactId === bankFacts.direct
+    && entry.obligationId === obligations.direct);
+  assert.ok(overflowCandidate);
   const overflow = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/allocations", {
     bankFactId: bankFacts.direct, obligationId: obligations.direct, amountRial: 20_000_001, reason: "must fail",
+    allocationCandidateRef: overflowCandidate.candidateRef,
+    expectedDecision: overflowAction.precondition,
   }, "allocation-overflow-001");
   assert.equal(overflow.status, 409, overflow.text);
   assert.equal(overflow.payload.error.code, "R1_ALLOCATION_EXCEEDS_RESIDUAL");
   const amounts = { acquisition: 1_000_000_000, direct: 20_000_000, sale: 1_300_000_000 };
   const allocations = {};
   for (const name of Object.keys(amounts)) {
+    const allocationRead = await readFinancialSpine(state);
+    const allocationAction = financialAction(allocationRead, "allocationCreate");
+    const candidate = allocationAction.candidates.find((entry) => entry.bankFactId === bankFacts[name]
+      && entry.obligationId === obligations[name]);
+    assert.ok(candidate, `missing allocation pair for ${name}`);
     const result = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/allocations", {
       bankFactId: bankFacts[name], obligationId: obligations[name], amountRial: amounts[name], reason: "تسویه مصنوعی G05",
+      allocationCandidateRef: candidate.candidateRef,
+      expectedDecision: allocationAction.precondition,
     }, `allocation-${name}-001`);
     assert.equal(result.status, 201, result.text);
     assert.equal(result.payload.allocation.obligationResidualRial, 0);
@@ -380,7 +431,296 @@ async function prepareReadyFixture() {
   return { ...state, eventId, evidenceBytes, attachmentId, obligations, bankFacts, allocations };
 }
 
-test("base migration chain through 0034 and collision-checked 0036 replay cleanly without excluded 0035", () => {
+test("BE-SEAM-02/03/04 returns server authority, separates read integrity, and keeps safe Finance actions usable", async () => {
+  const state = setup();
+  const { raw, DB, env, finance } = state;
+  const initial = await readFinancialSpine(state);
+  const decision = initial.payload.decisionContext;
+  assert.equal(initial.payload.schemaVersion, "r1-g05-financial-spine-v2");
+  assert.equal(initial.payload.readContractVersion, "r1-g05-financial-spine-read-v4");
+  assert.equal(decision.readContractVersion, initial.payload.readContractVersion);
+  assert.notEqual(decision.databaseSchemaVersion, decision.readContractVersion);
+  assert.ok(Number.isFinite(Date.parse(decision.asOf)), decision.asOf);
+  assert.match(decision.stateRevision, /^sha256:[0-9a-f]{64}$/);
+  assert.match(decision.snapshotId, /^r1-g05-snapshot-[0-9a-f]{64}$/);
+  assert.deepEqual(decision.object, {
+    kind: "ownership_cycle", vehicleId: "vehicle-g05", ownershipCycleId: "cycle-g05",
+  });
+  assert.match(decision.authorization.decisionRef, /^r1-g05-authz-[0-9a-f]{64}$/);
+  for (const protectedIdentity of [finance.id, "membership-subject-finance", ORGANIZATION_ID]) {
+    assert.equal(JSON.stringify(decision.authorization).includes(protectedIdentity), false);
+  }
+  assert.deepEqual(decision.readIntegrity, { status: "COMPLETE", issues: [] });
+  assert.equal(initial.payload.completeness, "COMPLETE");
+  assert.equal(decision.businessReadiness.status, "BLOCKED");
+  assert.ok(decision.businessReadiness.blockers.includes("ACQUISITION_OBLIGATION_REQUIRED"));
+  assert.equal(initial.payload.actionContext.syntheticPb01BankFactCreate.enabled, true);
+  assert.equal(initial.payload.actionContext.obligationCreate.enabled, false);
+  assert.equal(initial.payload.actionContext.allocationCreate.enabled, false);
+  assert.equal(initial.payload.actionContext.closeout.enabled, false);
+
+  const noPrecondition = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", {
+    sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "outflow",
+    amountRial: 1, postingAt: "2026-08-11", sourceReference: "MISSING-DECISION-PRECONDITION",
+  }, "missing-decision-precondition-001");
+  assert.equal(noPrecondition.status, 428, noPrecondition.text);
+  assert.equal(noPrecondition.payload.error.code, "R1_DECISION_PRECONDITION_REQUIRED");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_bank_facts_v2").get().count, 0);
+
+  const { eventId } = await createFinancialEvent(state, "be-seam-authority-event-001");
+  const actionable = await readFinancialSpine(state);
+  assert.equal(actionable.payload.decisionContext.readIntegrity.status, "COMPLETE");
+  assert.equal(actionable.payload.decisionContext.businessReadiness.status, "BLOCKED");
+  assert.equal(financialAction(actionable, "obligationCreate").enabled, true);
+  assert.equal(financialAction(actionable, "syntheticPb01BankFactCreate").enabled, true);
+  assert.notEqual(financialAction(actionable, "obligationCreate").actionRef,
+    financialAction(actionable, "syntheticPb01BankFactCreate").actionRef);
+
+  const spoofedMetadata = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
+    eventId, obligationType: "vehicle_acquisition", amountRial: 1_000,
+    businessOccurredAt: "2026-08-10", partyId: "party-seller", sourceReference: "SPOOF-MUST-FAIL",
+    expectedDecision: financialAction(actionable, "obligationCreate").precondition,
+    asOf: "1999-01-01T00:00:00.000Z",
+  }, "spoof-server-metadata-001");
+  assert.equal(spoofedMetadata.status, 400, spoofedMetadata.text);
+  assert.equal(spoofedMetadata.payload.error.code, "R1_SERVER_METADATA_READ_ONLY");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count, 0);
+
+  const { result: acquisition } = await callFreshFinance(state, "obligationCreate", "/api/r1/g05/finance/obligations", {
+    eventId, obligationType: "vehicle_acquisition", amountRial: 1_000,
+    businessOccurredAt: "2026-08-10", partyId: "party-seller", sourceReference: "PARTIAL-PROBE-ACQUISITION",
+  }, "partial-probe-obligation-001");
+  assert.equal(acquisition.status, 201, acquisition.text);
+  DB.resultTransform = (sql, rows) => sql.includes("snapshot_rows")
+    ? rows.filter((row) => row.section !== "trace") : rows;
+  let partial;
+  let partialAttempt;
+  try {
+    partial = await readFinancialSpine(state);
+    const partialBankAction = financialAction(partial, "syntheticPb01BankFactCreate");
+    partialAttempt = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", {
+      sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "outflow",
+      amountRial: 1, postingAt: "2026-08-11", sourceReference: "PARTIAL-MUST-NOT-WRITE",
+      expectedDecision: partialBankAction.precondition,
+    }, "partial-read-command-001");
+  } finally {
+    DB.resultTransform = null;
+  }
+  assert.equal(partial.payload.completeness, "PARTIAL");
+  assert.equal(partial.payload.decisionContext.readIntegrity.status, "PARTIAL");
+  assert.ok(partial.payload.decisionContext.readIntegrity.issues.includes("TRACE_TOTAL_MISMATCH"));
+  assert.equal(partial.payload.decisionContext.businessReadiness.status, "UNKNOWN");
+  assert.equal(partial.payload.totals, null);
+  assert.deepEqual(partial.payload.trace, []);
+  for (const action of Object.values(partial.payload.actionContext)) assert.equal(action.enabled, false);
+  assert.equal(partialAttempt.status, 409, partialAttempt.text);
+  assert.equal(partialAttempt.payload.error.code, "R1_ACTION_NOT_AVAILABLE");
+  const recoveredAttempt = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", {
+    sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "outflow",
+    amountRial: 1, postingAt: "2026-08-11", sourceReference: "PARTIAL-MUST-NOT-WRITE",
+    expectedDecision: financialAction(partial, "syntheticPb01BankFactCreate").precondition,
+  }, "recovered-partial-read-command-001");
+  assert.equal(recoveredAttempt.status, 409, recoveredAttempt.text);
+  assert.equal(recoveredAttempt.payload.error.code, "R1_DECISION_SNAPSHOT_STALE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_bank_facts_v2").get().count, 0);
+});
+
+test("BE-SEAM-05/06 binds both residuals to one snapshot and invalidates it without breaking exact retry", async () => {
+  const state = setup();
+  const { raw, env, finance } = state;
+  const { eventId } = await createFinancialEvent(state, "be-seam-allocation-event-001");
+  const { result: obligationResult } = await callFreshFinance(state, "obligationCreate", "/api/r1/g05/finance/obligations", {
+    eventId, obligationType: "vehicle_acquisition", amountRial: 1_000,
+    businessOccurredAt: "2026-08-10", partyId: "party-seller", sourceReference: "BE-SEAM-ALLOCATION-OBLIGATION",
+  }, "be-seam-allocation-obligation-001");
+  assert.equal(obligationResult.status, 201, obligationResult.text);
+  const obligationId = obligationResult.payload.obligation.obligationId;
+  const { result: bankResult } = await callFreshFinance(state, "syntheticPb01BankFactCreate", "/api/r1/g05/finance/bank-facts", {
+    sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "outflow",
+    amountRial: 1_000, postingAt: "2026-08-11", sourceReference: "BE-SEAM-ALLOCATION-BANK",
+  }, "be-seam-allocation-bank-001");
+  assert.equal(bankResult.status, 201, bankResult.text);
+  const bankFactId = bankResult.payload.bankFact.id;
+  const allocationRead = await readFinancialSpine(state);
+  const allocationAction = financialAction(allocationRead, "allocationCreate");
+  assert.equal(allocationAction.enabled, true, JSON.stringify(allocationAction.blockers));
+  const candidate = allocationAction.candidates.find((entry) => entry.bankFactId === bankFactId
+    && entry.obligationId === obligationId);
+  assert.ok(candidate);
+  assert.equal(candidate.bankFactResidualRial, 1_000);
+  assert.equal(candidate.obligationResidualRial, 1_000);
+  assert.equal(candidate.maxAllocationRial, 1_000);
+  assert.equal(candidate.snapshotId, allocationAction.precondition.snapshotId);
+  assert.equal(candidate.stateRevision, allocationAction.precondition.stateRevision);
+
+  const missing = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId, obligationId, allocationCandidateRef: candidate.candidateRef,
+    amountRial: 1_000, reason: "missing precondition",
+  }, "be-seam-allocation-missing-precondition-001");
+  assert.equal(missing.status, 428, missing.text);
+  const overflow = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId, obligationId, allocationCandidateRef: candidate.candidateRef,
+    amountRial: 1_001, reason: "over residual", expectedDecision: allocationAction.precondition,
+  }, "be-seam-allocation-overflow-001");
+  assert.equal(overflow.status, 409, overflow.text);
+  assert.equal(overflow.payload.error.code, "R1_ALLOCATION_EXCEEDS_RESIDUAL");
+
+  const bankAction = financialAction(allocationRead, "syntheticPb01BankFactCreate");
+  const invalidator = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", {
+    sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "inflow",
+    amountRial: 1, postingAt: "2026-08-11", sourceReference: "BE-SEAM-SNAPSHOT-INVALIDATOR",
+    expectedDecision: bankAction.precondition,
+  }, "be-seam-snapshot-invalidator-001");
+  assert.equal(invalidator.status, 201, invalidator.text);
+  const stale = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId, obligationId, allocationCandidateRef: candidate.candidateRef,
+    amountRial: 1_000, reason: "stale snapshot", expectedDecision: allocationAction.precondition,
+  }, "be-seam-stale-allocation-001");
+  assert.equal(stale.status, 409, stale.text);
+  assert.equal(stale.payload.error.code, "R1_DECISION_SNAPSHOT_STALE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 0);
+
+  const freshRead = await readFinancialSpine(state);
+  const freshAction = financialAction(freshRead, "allocationCreate");
+  assert.equal(freshAction.candidates.some((entry) => entry.bankFactId === invalidator.payload.bankFact.id
+    && entry.obligationId === obligationId), false, "inflow fact must not pair with a payable obligation");
+  const freshCandidate = freshAction.candidates.find((entry) => entry.bankFactId === bankFactId
+    && entry.obligationId === obligationId);
+  assert.ok(freshCandidate);
+  const crossSnapshotPair = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId, obligationId, allocationCandidateRef: candidate.candidateRef,
+    amountRial: 1_000, reason: "old pair under new snapshot", expectedDecision: freshAction.precondition,
+  }, "be-seam-cross-snapshot-pair-001");
+  assert.equal(crossSnapshotPair.status, 409, crossSnapshotPair.text);
+  assert.equal(crossSnapshotPair.payload.error.code, "R1_ALLOCATION_CANDIDATE_MISMATCH");
+
+  const validBody = {
+    bankFactId, obligationId, allocationCandidateRef: freshCandidate.candidateRef,
+    amountRial: 600, reason: "same snapshot valid allocation", expectedDecision: freshAction.precondition,
+  };
+  const valid = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", validBody,
+    "be-seam-valid-allocation-001");
+  assert.equal(valid.status, 201, valid.text);
+  assert.equal(valid.payload.allocation.bankFactResidualRial, 400);
+  assert.equal(valid.payload.allocation.obligationResidualRial, 400);
+  assert.equal(valid.payload.decisionInvalidation.invalidatedSnapshotId, freshAction.precondition.snapshotId);
+  const retry = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", validBody,
+    "be-seam-valid-allocation-001");
+  assert.equal(retry.status, 201, retry.text);
+  assert.equal(retry.payload.idempotentReplay, true);
+  assert.deepEqual(retry.payload.allocation, valid.payload.allocation);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 1);
+  const after = await readFinancialSpine(state);
+  assert.notEqual(after.payload.decisionContext.snapshotId, freshAction.precondition.snapshotId);
+  const oldSnapshotNewKey = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", validBody,
+    "be-seam-old-snapshot-new-key-001");
+  assert.equal(oldSnapshotNewKey.status, 409, oldSnapshotNewKey.text);
+  assert.equal(oldSnapshotNewKey.payload.error.code, "R1_DECISION_SNAPSHOT_STALE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 1);
+  const laterAction = financialAction(after, "allocationCreate");
+  const laterCandidate = laterAction.candidates.find((entry) => entry.bankFactId === bankFactId
+    && entry.obligationId === obligationId);
+  assert.ok(laterCandidate);
+  const later = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId, obligationId, allocationCandidateRef: laterCandidate.candidateRef,
+    amountRial: 100, reason: "later valid allocation", expectedDecision: laterAction.precondition,
+  }, "be-seam-later-allocation-001");
+  assert.equal(later.status, 201, later.text);
+  assert.equal(later.payload.allocation.bankFactResidualRial, 300);
+  assert.equal(later.payload.allocation.obligationResidualRial, 300);
+  const replayAfterLaterMutation = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", validBody,
+    "be-seam-valid-allocation-001");
+  assert.equal(replayAfterLaterMutation.status, 201, replayAfterLaterMutation.text);
+  assert.equal(replayAfterLaterMutation.payload.idempotentReplay, true);
+  assert.deepEqual(replayAfterLaterMutation.payload.allocation, valid.payload.allocation);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 2);
+});
+
+test("BE-SEAM-05 rejects existing cross-cycle targets and rechecks snapshot plus authorization inside the batch", async () => {
+  const state = setup();
+  const { raw, DB, env, management, finance } = state;
+  const { eventId } = await createFinancialEvent(state, "be-seam-atomic-event-001");
+  const { result: obligationResult } = await callFreshFinance(state, "obligationCreate", "/api/r1/g05/finance/obligations", {
+    eventId, obligationType: "vehicle_acquisition", amountRial: 500,
+    businessOccurredAt: "2026-08-10", partyId: "party-seller", sourceReference: "BE-SEAM-ATOMIC-OBLIGATION",
+  }, "be-seam-atomic-obligation-001");
+  const obligationId = obligationResult.payload.obligation.obligationId;
+  const { result: bankResult } = await callFreshFinance(state, "syntheticPb01BankFactCreate", "/api/r1/g05/finance/bank-facts", {
+    sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "outflow",
+    amountRial: 500, postingAt: "2026-08-11", sourceReference: "BE-SEAM-ATOMIC-BANK",
+  }, "be-seam-atomic-bank-001");
+  const bankFactId = bankResult.payload.bankFact.id;
+
+  const otherEvent = await callJson(env, management, "POST", "/api/r1/g05/events", {
+    vehicleId: "vehicle-other", ownershipCycleId: "cycle-other", occurredOn: "2026-08-10",
+    eventType: "vehicle_acquisition", title: "existing cross-cycle event",
+    performerSubjectId: management.id, assigneeSubjectId: management.id,
+  }, "be-seam-other-cycle-event-001");
+  assert.equal(otherEvent.status, 201, otherEvent.text);
+  const otherRead = await readFinancialSpineForCycle(state, "cycle-other");
+  const otherAction = financialAction(otherRead, "obligationCreate");
+  const otherObligation = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
+    eventId: otherEvent.payload.event.id, obligationType: "vehicle_acquisition", amountRial: 200,
+    businessOccurredAt: "2026-08-10", partyId: "party-seller", sourceReference: "BE-SEAM-OTHER-OBLIGATION",
+    expectedDecision: otherAction.precondition,
+  }, "be-seam-other-obligation-001");
+  assert.equal(otherObligation.status, 201, otherObligation.text);
+  const otherObligationId = otherObligation.payload.obligation.obligationId;
+
+  const crossRead = await readFinancialSpine(state);
+  const crossAction = financialAction(crossRead, "allocationCreate");
+  const crossCandidate = crossAction.candidates.find((entry) => entry.bankFactId === bankFactId
+    && entry.obligationId === obligationId);
+  assert.ok(crossCandidate);
+  const crossCycle = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId, obligationId: otherObligationId, allocationCandidateRef: crossCandidate.candidateRef,
+    amountRial: 200, reason: "cross-cycle must fail", expectedDecision: crossAction.precondition,
+  }, "be-seam-cross-cycle-allocation-001");
+  assert.equal(crossCycle.status, 409, crossCycle.text);
+  assert.equal(crossCycle.payload.error.code, "R1_ALLOCATION_CANDIDATE_MISMATCH");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 0);
+
+  const atomicRead = await readFinancialSpine(state);
+  const atomicAction = financialAction(atomicRead, "allocationCreate");
+  const bankAction = financialAction(atomicRead, "syntheticPb01BankFactCreate");
+  const atomicCandidate = atomicAction.candidates.find((entry) => entry.bankFactId === bankFactId
+    && entry.obligationId === obligationId);
+  let injected;
+  DB.beforeBatch = async () => {
+    injected = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", {
+      sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "outflow",
+      amountRial: 1, postingAt: "2026-08-11", sourceReference: "BE-SEAM-ATOMIC-INTERLEAVE",
+      expectedDecision: bankAction.precondition,
+    }, "be-seam-atomic-interleave-001");
+  };
+  const atomicStale = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId, obligationId, allocationCandidateRef: atomicCandidate.candidateRef,
+    amountRial: 500, reason: "interleaved mutation", expectedDecision: atomicAction.precondition,
+  }, "be-seam-atomic-allocation-001");
+  assert.equal(injected.status, 201, injected.text);
+  assert.equal(atomicStale.status, 409, atomicStale.text);
+  assert.equal(atomicStale.payload.error.code, "R1_DECISION_SNAPSHOT_STALE");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 0);
+
+  const authorizationRead = await readFinancialSpine(state);
+  const authorizationAction = financialAction(authorizationRead, "allocationCreate");
+  const authorizationCandidate = authorizationAction.candidates.find((entry) => entry.bankFactId === bankFactId
+    && entry.obligationId === obligationId);
+  DB.beforeBatch = async () => {
+    raw.prepare("UPDATE r1_g05_organization_memberships SET revoked_at='2026-08-20T00:00:00.000Z' WHERE subject_id=?")
+      .run(finance.id);
+  };
+  const unauthorized = await callJson(env, finance, "POST", "/api/r1/g05/finance/allocations", {
+    bankFactId, obligationId, allocationCandidateRef: authorizationCandidate.candidateRef,
+    amountRial: 500, reason: "authorization revoked before batch", expectedDecision: authorizationAction.precondition,
+  }, "be-seam-atomic-authorization-001");
+  assert.equal(unauthorized.status, 404, unauthorized.text);
+  assert.equal(unauthorized.payload.error.code, "R1_RESOURCE_UNAVAILABLE");
+  assertNoProtectedLeak(unauthorized, [bankFactId, obligationId, otherObligationId, "500"]);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 0);
+});
+
+test("BE-SEAM-09 base migration chain through 0034 and collision-checked 0036 replay cleanly without excluded 0035", () => {
   assert.equal(baseMigrations.at(-1), "0034_finance_core_v2_foundation.sql");
   assert.equal(fs.existsSync(path.join(drizzleDir, "0035_finance_bank_integration_seams_v2.sql")), false);
   const raw = baseDb();
@@ -491,7 +831,7 @@ test("R-01 preserves distinct recorder/performer identities, business/recorded t
 test("R-03 binds PB-01 to server-owned canonical provenance and rejects a falsely labeled active account with zero effect", async () => {
   const state = setup();
   const { raw, env, finance } = state;
-  const falseLabel = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", {
+  const { result: falseLabel } = await callFreshFinance(state, "syntheticPb01BankFactCreate", "/api/r1/g05/finance/bank-facts", {
     sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-other", direction: "outflow",
     amountRial: 123, postingAt: "2026-08-11", sourceReference: "FALSE-PB01",
   }, "false-pb01-account-001");
@@ -508,18 +848,25 @@ test("R-03 binds PB-01 to server-owned canonical provenance and rejects a falsel
     sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01", direction: "outflow",
     amountRial: 123, postingAt: "2026-08-11", sourceReference: "PB-01-PROVENANCE-POSITIVE",
   };
-  const valid = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", body, "valid-pb01-account-001");
+  const validRead = await readFinancialSpine(state);
+  const validAction = financialAction(validRead, "syntheticPb01BankFactCreate");
+  const validBody = { ...body, expectedDecision: validAction.precondition };
+  const valid = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", validBody, "valid-pb01-account-001");
   assert.equal(valid.status, 201, valid.text);
   assert.equal(valid.payload.bankFact.financialAccountId, "account-pb01");
   assert.match(valid.payload.bankFact.sourceIdentity, /^r1-g05:synthetic-pb01:[0-9a-f]{64}$/);
   assert.deepEqual({ ...raw.prepare("SELECT financial_account_id,source_type,source_reference FROM finance_bank_facts_v2").get() }, {
     financial_account_id: "account-pb01", source_type: "synthetic_pb01", source_reference: body.sourceReference,
   });
-  const retry = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", body, "valid-pb01-account-001");
+  const retry = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", validBody, "valid-pb01-account-001");
   assert.equal(retry.status, 201, retry.text);
   assert.equal(retry.payload.idempotentReplay, true);
   assert.equal(retry.payload.bankFact.id, valid.payload.bankFact.id);
-  const alternateKey = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", body, "alternate-pb01-source-001");
+  const alternateRead = await readFinancialSpine(state);
+  const alternateAction = financialAction(alternateRead, "syntheticPb01BankFactCreate");
+  const alternateKey = await callJson(env, finance, "POST", "/api/r1/g05/finance/bank-facts", {
+    ...body, expectedDecision: alternateAction.precondition,
+  }, "alternate-pb01-source-001");
   assert.equal(alternateKey.status, 409, alternateKey.text);
   assert.equal(alternateKey.payload.error.code, "R1_BANK_SOURCE_ALREADY_RECORDED");
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_bank_facts_v2").get().count, 1);
@@ -550,8 +897,12 @@ test("R-02 rejects alternate-key canonical economic sources and preserves one 28
       amountRial: 1_300_000_000, partyId: "party-buyer", sourceReference: "SYNTHETIC-G05-SALE",
     }],
   ];
+  const duplicateRead = await readFinancialSpine(state);
+  const duplicateAction = financialAction(duplicateRead, "obligationCreate");
   for (const [key, body] of attempts) {
-    const duplicate = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", body, key);
+    const duplicate = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
+      ...body, expectedDecision: duplicateAction.precondition,
+    }, key);
     assert.equal(duplicate.status, 409, duplicate.text);
     assert.equal(duplicate.payload.error.code, "R1_ECONOMIC_SOURCE_DUPLICATE");
   }
@@ -598,14 +949,17 @@ test("R-02 database uniqueness resolves a stale alternate-key source race to exa
     eventId, businessOccurredAt: "2026-08-10", obligationType: "vehicle_acquisition",
     amountRial: 1_000_000_000, partyId: "party-seller", sourceReference: "RACE-WINNER-SOURCE",
   };
+  const raceRead = await readFinancialSpine(state);
+  const raceAction = financialAction(raceRead, "obligationCreate");
+  const raceBody = { ...body, expectedDecision: raceAction.precondition };
   let winner;
   DB.beforeBatch = async () => {
-    winner = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", body, "source-race-winner-001");
+    winner = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", raceBody, "source-race-winner-001");
   };
-  const loser = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", body, "source-race-loser-001");
+  const loser = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", raceBody, "source-race-loser-001");
   assert.equal(winner.status, 201, winner.text);
   assert.equal(loser.status, 409, loser.text);
-  assert.equal(loser.payload.error.code, "R1_ECONOMIC_SOURCE_DUPLICATE");
+  assert.equal(loser.payload.error.code, "R1_DECISION_SNAPSHOT_STALE");
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count, 1);
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_finance_event_links").get().count, 1);
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_audit_events_v2 WHERE target_kind='obligation'").get().count, 1);
@@ -615,7 +969,7 @@ test("R-02 database uniqueness resolves a stale alternate-key source race to exa
     "r1-g05:ownership-cycle:cycle-g05:acquisition_cost");
 });
 
-test("membership-capability-object scope denies cross-object access and the real Worker boundary authenticates", async () => {
+test("BE-SEAM-07 membership-capability-object scope denies cross-object access and the real Worker boundary authenticates", async () => {
   const state = setup();
   const { raw, env, management, finance, operations, tech, selfService } = state;
   assert.throws(() => raw.prepare(`INSERT INTO r1_g05_organization_memberships
@@ -733,6 +1087,17 @@ test("membership-capability-object scope denies cross-object access and the real
   }), env, { waitUntil() {} });
   assert.equal(authenticatedEvent.status, 200);
   assertNoProtectedLeak({ text: await authenticatedEvent.text() }, [attachmentId, "280000000"]);
+  const financeToken = "synthetic-worker-finance-session-token";
+  raw.prepare("INSERT INTO auth_sessions (token_hash,person_id,expires_at) VALUES (?,?,?)")
+    .run(createHash("sha256").update(financeToken).digest("base64url"), finance.id, "2099-01-01T00:00:00.000Z");
+  const workerFinancialSpine = await worker.fetch(new Request("https://candidate.test/api/r1/g05/cycles/cycle-g05/financial-spine", {
+    headers: { cookie: `parsacar_session=${financeToken}` },
+  }), env, { waitUntil() {} });
+  assert.equal(workerFinancialSpine.status, 200);
+  const workerSpinePayload = await workerFinancialSpine.json();
+  assert.equal(workerSpinePayload.readContractVersion, "r1-g05-financial-spine-read-v4");
+  assert.match(workerSpinePayload.decisionContext.snapshotId, /^r1-g05-snapshot-[0-9a-f]{64}$/);
+  assert.equal(workerSpinePayload.decisionContext.authorization.decisionRef.includes(finance.id), false);
   const crossOriginMutation = await worker.fetch(new Request("https://candidate.test/api/r1/g05/events", {
     method: "POST",
     headers: { cookie: `parsacar_session=${token}`, origin: "https://cross-origin.invalid", "content-type": "application/json" },
@@ -844,7 +1209,7 @@ test("attachment D1-first intent recovers R2 and D1 failures and detects missing
   assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
 });
 
-test("G05 recomputes Party balance, inventory effect, 280,000,000 IRR profit and preserves immutable close retry", async () => {
+test("BE-SEAM-08 recomputes Party balance, inventory effect, 280,000,000 IRR profit and preserves immutable close retry", async () => {
   const state = await prepareReadyFixture();
   const { raw, bucket, env, management, finance, operations, eventId, evidenceBytes, attachmentId, obligations, bankFacts, allocations } = state;
 
@@ -906,27 +1271,34 @@ test("G05 recomputes Party balance, inventory effect, 280,000,000 IRR profit and
 
   const objectKey = spine.payload.trace.find((row) => row.evidenceAttachmentId)?.evidenceAttachmentId === attachmentId
     ? raw.prepare("SELECT object_key FROM r1_g05_attachment_integrity WHERE attachment_id=?").get(attachmentId).object_key : null;
+  const closeoutRead = await readFinancialSpine(state, management);
+  const closeoutAction = financialAction(closeoutRead, "closeout");
+  assert.equal(closeoutAction.enabled, true, JSON.stringify(closeoutAction.blockers));
+  const closeBody = { closedOn: "2026-08-12", expectedDecision: closeoutAction.precondition };
   const saved = bucket.objects.get(objectKey);
   bucket.objects.set(objectKey, { ...saved, body: new TextEncoder().encode("corrupt before close") });
   const integrityBlockedClose = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
-    { closedOn: "2026-08-12" }, "closeout-integrity-blocked-001");
+    closeBody, "closeout-integrity-blocked-001");
   assert.equal(integrityBlockedClose.status, 500, integrityBlockedClose.text);
   assert.equal(integrityBlockedClose.payload.error.code, "R1_ATTACHMENT_INTEGRITY_FAILED");
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
   bucket.objects.set(objectKey, saved);
 
   const close = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
-    { closedOn: "2026-08-12" }, "closeout-001");
+    closeBody, "closeout-001");
   assert.equal(close.status, 201, close.text);
   assert.equal(close.payload.receipt.vehicleProfitRial, 280_000_000);
   const obligationCount = raw.prepare("SELECT COUNT(*) AS count FROM finance_obligations_v2").get().count;
   const bankFactCount = raw.prepare("SELECT COUNT(*) AS count FROM finance_bank_facts_v2").get().count;
   const allocationCount = raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count;
   const auditCount = raw.prepare("SELECT COUNT(*) AS count FROM finance_audit_events_v2").get().count;
+  const closedRead = await readFinancialSpine(state);
+  const closedObligationAction = financialAction(closedRead, "obligationCreate");
   const postCloseObligation = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
     eventId, businessOccurredAt: "2026-08-13", obligationType: "direct_installed_part", amountRial: 1,
     partyId: "party-parts", sourceReference: "POST-CLOSE-MUST-FAIL",
     evidenceAttachmentId: attachmentId, inventoryMovementId: 9102,
+    expectedDecision: closedObligationAction.precondition,
   }, "post-close-obligation-001");
   assert.equal(postCloseObligation.status, 409, postCloseObligation.text);
   assert.equal(postCloseObligation.payload.error.code, "R1_POST_CLOSE_MUTATION_FORBIDDEN");
@@ -942,7 +1314,7 @@ test("G05 recomputes Party balance, inventory effect, 280,000,000 IRR profit and
   assert.equal(postCloseAttachment.payload.error.code, "R1_POST_CLOSE_MUTATION_FORBIDDEN");
   bucket.objects.set(objectKey, { ...saved, body: new TextEncoder().encode("external corruption after immutable close") });
   const retry = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
-    { closedOn: "2026-08-12" }, "closeout-001");
+    closeBody, "closeout-001");
   assert.equal(retry.status, 201, retry.text);
   assert.equal(retry.payload.receipt.id, close.payload.receipt.id);
   assert.equal(retry.payload.idempotentReplay, true);
@@ -966,16 +1338,21 @@ test("G05 recomputes Party balance, inventory effect, 280,000,000 IRR profit and
 test("DB-side close guard rejects a finance mutation interleaved after the initial complete read", async () => {
   const state = await prepareReadyFixture();
   const { raw, DB, env, management, finance, eventId, attachmentId } = state;
+  const decisionRead = await readFinancialSpine(state, management);
+  const financeDecisionRead = await readFinancialSpine(state, finance);
+  const closeoutAction = financialAction(decisionRead, "closeout");
+  const obligationAction = financialAction(financeDecisionRead, "obligationCreate");
   let injectedResult;
   DB.beforeBatch = async () => {
     injectedResult = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
       eventId, businessOccurredAt: "2026-08-12", obligationType: "direct_installed_part", amountRial: 5_000_000,
       partyId: "party-parts", sourceReference: "INTERLEAVED-SECOND-DIRECT-SOURCE",
       evidenceAttachmentId: attachmentId, inventoryMovementId: 9102,
+      expectedDecision: obligationAction.precondition,
     }, "interleaved-obligation-001");
   };
   const close = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
-    { closedOn: "2026-08-12" }, "interleaved-closeout-001");
+    { closedOn: "2026-08-12", expectedDecision: closeoutAction.precondition }, "interleaved-closeout-001");
   assert.equal(injectedResult.status, 201, injectedResult.text);
   assert.equal(close.status, 409, close.text);
   assert.equal(close.payload.error.code, "R1_CLOSEOUT_BLOCKED_CURRENT_STATE");
@@ -983,4 +1360,24 @@ test("DB-side close guard rejects a finance mutation interleaved after the initi
   assert.equal(raw.prepare("SELECT closed_on FROM vehicle_ownership_cycles WHERE id='cycle-g05'").get().closed_on, null);
   assert.equal(raw.prepare(`SELECT COUNT(*) AS count FROM finance_obligation_cycles_v2 cycle_link
     WHERE cycle_link.ownership_cycle_id='cycle-g05'`).get().count, 4);
+});
+
+test("BE-SEAM-07 closeout batch-time authorization revocation returns the uniform unavailable envelope", async () => {
+  const state = await prepareReadyFixture();
+  const { raw, DB, env, management } = state;
+  const decisionRead = await readFinancialSpine(state, management);
+  const closeoutAction = financialAction(decisionRead, "closeout");
+  assert.equal(closeoutAction.enabled, true, JSON.stringify(closeoutAction.blockers));
+  DB.beforeBatch = async () => {
+    raw.prepare("UPDATE r1_g05_organization_memberships SET revoked_at='2026-08-20T00:00:00.000Z' WHERE subject_id=?")
+      .run(management.id);
+  };
+  const denied = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout", {
+    closedOn: "2026-08-12", expectedDecision: closeoutAction.precondition,
+  }, "closeout-revoked-at-batch-001");
+  assert.equal(denied.status, 404, denied.text);
+  assert.equal(denied.payload.error.code, "R1_RESOURCE_UNAVAILABLE");
+  assertNoProtectedLeak(denied, ["cycle-g05", "vehicle-g05", "280000000"]);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
+  assert.equal(raw.prepare("SELECT closed_on FROM vehicle_ownership_cycles WHERE id='cycle-g05'").get().closed_on, null);
 });
