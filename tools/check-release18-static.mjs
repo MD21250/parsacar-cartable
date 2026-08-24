@@ -9,6 +9,7 @@ const client = path.join(root, "dist", "client");
 const names = ["login", "manager", "alireza", "finance", "employee", "operations", "compliance", "voice", "notifications", "forms"];
 const pages = names.map((name) => `${name}-v18.html`);
 const pageScripts = names.map((name) => `${name}-v18.js`);
+const r1G05Assets = ["r1-g05-v20.html", "r1-g05-v20.js", "r1-g05-view-model.js", "r1-g05-v20.css"];
 let checks = 0;
 
 async function exists(file, label) {
@@ -49,6 +50,28 @@ for (const script of pageScripts) {
   assert.match(source, /AbortController/, `${script} caps network waits`);
   checks += 1;
   assert.doesNotMatch(source, /javascript:/i, `${script} does not inject javascript URLs`);
+}
+
+for (const asset of r1G05Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
+const r1G05Html = await readFile(path.join(client, "r1-g05-v20.html"), "utf8");
+checks += 1;
+assert.match(r1G05Html, /<html lang="fa" dir="rtl">/, "G05 shell is Persian RTL");
+checks += 1;
+assert.match(r1G05Html, /<script type="module" src="\/r1-g05-v20\.js"><\/script>/, "G05 shell loads only its external module");
+checks += 1;
+assert.doesNotMatch(r1G05Html, /<script(?![^>]*\bsrc=)[^>]*>/i, "G05 shell has no inline script");
+checks += 1;
+assert.doesNotMatch(r1G05Html, /\son[a-z]+\s*=/i, "G05 shell has no inline event handler");
+checks += 1;
+assert.doesNotMatch(r1G05Html, /PG-MGT-001|PG-FIN-001|PG-OPS-001|CLOSE-G-GATE-001/, "G05 shell has no role-private component before server authority resolves");
+const r1G05Client = await readFile(path.join(client, "r1-g05-v20.js"), "utf8");
+checks += 1;
+assert.match(r1G05Client, /AbortController/, "G05 client bounds network waits");
+checks += 1;
+assert.doesNotMatch(r1G05Client, /localStorage|sessionStorage|javascript:/i, "G05 client keeps protected state out of browser persistence and script URLs");
+for (const personalName of ["pejman", "mobin", "alireza", "zahra", "amir", "dariush", "abolfazl", "yousef", "moslem"]) {
+  checks += 1;
+  assert.doesNotMatch(r1G05Client, new RegExp(`\\b${personalName}\\b`, "i"), `G05 client does not authorize personal identity ${personalName}`);
 }
 
 const sharedCss = await readFile(path.join(client, "app-v18.css"), "utf8");

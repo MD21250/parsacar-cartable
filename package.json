@@ -12,7 +12,7 @@
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
     "test": "npm run build && node --test tests/*.test.mjs && node tools/check-release18-static.mjs",
     "test:r1-g05-backend-seam-v4": "node --test tests/r1-g05-closeout-spine.test.mjs",
-    "check:syntax": "node --check src/worker-v18.js && node --check src/legacy-core.js && node --check src/voice-parser-v18.js && node --check src/vehicle-closure-v20.js && node --check src/r1-g05-closeout-spine.js && node --check public/manager-v18.js && node --check public/alireza-v18.js && node --check public/employee-v18.js && node --check public/technical-v19.js && node --check tools/check-role-access.mjs",
+    "check:syntax": "node --check src/worker-v18.js && node --check src/legacy-core.js && node --check src/voice-parser-v18.js && node --check src/vehicle-closure-v20.js && node --check src/r1-g05-closeout-spine.js && node --check public/manager-v18.js && node --check public/alireza-v18.js && node --check public/employee-v18.js && node --check public/technical-v19.js && node --check public/r1-g05-view-model.js && node --check public/r1-g05-v20.js && node --check tools/check-role-access.mjs && node --check tools/r1-g05-frontend-evidence.mjs && node --check tools/r1-g05-validation-receipt.mjs && node --check tools/r1-g05-package-evidence.mjs",
     "validate:artifact": "bash scripts/validate-artifact.sh",
     "lint": "bash scripts/sites-env.sh -- eslint . --ignore-pattern dist --ignore-pattern .next --ignore-pattern legacy",
     "db:generate": "bash scripts/sites-env.sh -- drizzle-kit generate"

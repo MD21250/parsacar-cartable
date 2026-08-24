@@ -34,6 +34,11 @@ const ROLES = {
   moslem: "مکانیک همکار",
 };
 const STATIC_EXTENSIONS = /\.(?:css|js|mjs|png|jpg|jpeg|webp|gif|svg|ico|woff2?|webmanifest|txt|map)$/i;
+const R1_G05_PAGE_PATHS = new Set([
+  "/r1-g05", "/r1-g05/",
+  "/r1-g05-v20", "/r1-g05-v20/",
+  "/r1-g05-v20.html", "/r1-g05-v20.html/",
+]);
 const pageGroups = [
   { paths: ["/manager", "/manager-v17", "/manager-v18", "/manager-v18.html"], asset: "/manager-v18.html", allowed: MANAGERS },
   { paths: ["/alireza", "/alireza-v16", "/alireza-v16.html", "/alireza-v17", "/alireza-v17.html", "/alireza-v18", "/alireza-v18.html"], asset: "/alireza-v18.html", allowed: OPERATIONS },
@@ -76,6 +81,17 @@ async function currentUserId(request, db) {
   if (!token) return null;
   const row = await db.prepare("SELECT person_id FROM auth_sessions WHERE token_hash=? AND expires_at>CURRENT_TIMESTAMP").bind(await sha256(token)).first();
   return row?.person_id && KNOWN_USERS.has(String(row.person_id)) ? String(row.person_id) : null;
+}
+
+async function currentActiveSubjectId(request, db) {
+  const token = sessionToken(request);
+  if (!token) return null;
+  const row = await db.prepare(`SELECT session.person_id
+    FROM auth_sessions session
+    JOIN people person ON person.id=session.person_id AND person.active=1
+    WHERE session.token_hash=? AND session.expires_at>CURRENT_TIMESTAMP`)
+    .bind(await sha256(token)).first();
+  return row?.person_id ? String(row.person_id) : null;
 }
 
 function cleanText(value, maxLength = 1000) {
@@ -2298,6 +2314,10 @@ async function fetchHandler(request, env, ctx) {
   const pathname = url.pathname;
   if (pathname.startsWith("/api/")) return securityHeaders(await handleApi(request, env, ctx), { api: true });
   if (!["GET", "HEAD"].includes(request.method)) return notFound();
+  if (R1_G05_PAGE_PATHS.has(pathname)) {
+    if (!await currentActiveSubjectId(request, env.DB)) return redirect(request, "/");
+    return assetResponse(request, env, "/r1-g05-v20.html", true);
+  }
   if (STATIC_EXTENSIONS.test(pathname)) return assetResponse(request, env, pathname, false);
   const userId = await currentUserId(request, env.DB);
   if (["/", "/index.html", "/login", "/login/", "/login-v17", "/login-v17.html", "/login-v18", "/login-v18.html"].includes(pathname)) {

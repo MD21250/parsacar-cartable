@@ -23,6 +23,18 @@
 /*-v19.css
   Cache-Control: public, max-age=300, must-revalidate
 
+/r1-g05-v20.html
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/r1-g05-v20.js
+  Cache-Control: public, max-age=300, must-revalidate
+
+/r1-g05-view-model.js
+  Cache-Control: public, max-age=300, must-revalidate
+
+/r1-g05-v20.css
+  Cache-Control: public, max-age=300, must-revalidate
+
 /workspace-v18.css
   Cache-Control: public, max-age=300, must-revalidate
 
