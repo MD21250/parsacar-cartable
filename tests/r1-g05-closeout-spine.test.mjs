@@ -1,17 +1,39 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 const candidateRoot = path.resolve(import.meta.dirname, "..");
 const root = process.env.R1_G05_IMPLEMENTATION_ROOT
   ? path.resolve(process.env.R1_G05_IMPLEMENTATION_ROOT)
   : candidateRoot;
 const implementation = await import(pathToFileURL(path.join(root, "src", "r1-g05-closeout-spine.js")).href);
-const worker = (await import(pathToFileURL(path.join(root, "worker", "index.ts")).href)).default;
+
+async function importTypeScriptEntrypoint(file) {
+  const transpiled = ts.transpileModule(fs.readFileSync(file, "utf8"), {
+    fileName: file,
+    compilerOptions: {
+      module: ts.ModuleKind.ESNext,
+      target: ts.ScriptTarget.ES2022,
+    },
+    reportDiagnostics: true,
+  });
+  const errors = (transpiled.diagnostics ?? [])
+    .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error)
+    .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
+  assert.deepEqual(errors, [], `TypeScript loader diagnostics for ${file}`);
+  const output = transpiled.outputText.replace(/\bfrom\s+(["'])(\.\.?\/[^"']+)\1/g,
+    (_match, _quote, specifier) => `from ${JSON.stringify(new URL(specifier, pathToFileURL(file)).href)}`);
+  return import(`data:text/javascript;base64,${Buffer.from(output).toString("base64")}`);
+}
+
+const worker = (await importTypeScriptEntrypoint(path.join(root, "worker", "index.ts"))).default;
 const { handleR1G05Api, R1_G05_CAPABILITIES, R1_G05_ROLES } = implementation;
 const drizzleDir = path.join(root, "drizzle");
 const candidateMigration = "0036_r1_g05_closeout_spine.sql";
@@ -24,15 +46,15 @@ function migrationSql(file) {
   return fs.readFileSync(path.join(drizzleDir, file), "utf8").replaceAll("--> statement-breakpoint", ";");
 }
 
-function baseDb() {
-  const raw = new DatabaseSync(":memory:");
+function baseDb(databasePath = ":memory:") {
+  const raw = new DatabaseSync(databasePath);
   raw.exec("PRAGMA foreign_keys=ON");
   for (const file of baseMigrations) raw.exec(migrationSql(file));
   return raw;
 }
 
-function candidateDb() {
-  const raw = baseDb();
+function candidateDb(databasePath = ":memory:") {
+  const raw = baseDb(databasePath);
   raw.exec(migrationSql(candidateMigration));
   return { raw, DB: new D1Database(raw) };
 }
@@ -49,8 +71,16 @@ class D1Statement {
     return { results: this.owner.resultTransform ? this.owner.resultTransform(this.sql, rows) : rows };
   }
   async run() {
+    if (/^\s*(?:\/\*[\s\S]*?\*\/\s*)?(?:SELECT|WITH|PRAGMA|EXPLAIN)\b/i.test(this.sql)) {
+      const rows = this.raw.prepare(this.sql).all(...this.args);
+      return { success: true, results: this.owner.resultTransform ? this.owner.resultTransform(this.sql, rows) : rows };
+    }
     const result = this.raw.prepare(this.sql).run(...this.args);
-    return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } };
+    return {
+      success: true,
+      results: [],
+      meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) },
+    };
   }
 }
 
@@ -58,10 +88,17 @@ class D1Database {
   constructor(raw) {
     this.raw = raw;
     this.beforeBatch = null;
+    this.beforeBatchMatching = null;
+    this.afterBatchStatement = null;
     this.batchFailure = null;
     this.resultTransform = null;
+    this.preparedSql = [];
+    this.batchSql = [];
   }
-  prepare(sql) { return new D1Statement(this, sql); }
+  prepare(sql) {
+    this.preparedSql.push(sql);
+    return new D1Statement(this, sql);
+  }
   withSession(bookmark) {
     assert.equal(bookmark, "first-primary");
     return this;
@@ -69,7 +106,18 @@ class D1Database {
   failNextBatchContaining(fragment, message = "injected D1 batch failure") {
     this.batchFailure = { fragment, message };
   }
+  beforeNextBatchContaining(fragment, hook) {
+    assert.equal(typeof fragment, "string");
+    assert.equal(typeof hook, "function");
+    this.beforeBatchMatching = { fragment, hook };
+  }
   async batch(statements) {
+    this.batchSql.push(statements.map((statement) => statement.sql));
+    const matchingHook = this.beforeBatchMatching;
+    if (matchingHook && statements.some((statement) => statement.sql.includes(matchingHook.fragment))) {
+      this.beforeBatchMatching = null;
+      await matchingHook.hook({ statements });
+    }
     const hook = this.beforeBatch;
     this.beforeBatch = null;
     if (hook) await hook();
@@ -78,10 +126,15 @@ class D1Database {
       this.batchFailure = null;
       throw new Error(failure.message);
     }
+    const afterStatement = this.afterBatchStatement;
+    this.afterBatchStatement = null;
     this.raw.exec("BEGIN");
     try {
       const results = [];
-      for (const statement of statements) results.push(await statement.run());
+      for (const [index, statement] of statements.entries()) {
+        results.push(await statement.run());
+        if (afterStatement) await afterStatement({ index, statement });
+      }
       this.raw.exec("COMMIT");
       return results;
     } catch (error) {
@@ -257,8 +310,8 @@ function seedCanonicalFixture(raw) {
     VALUES (9102,'cycle-g05')`).run();
 }
 
-function setup() {
-  const { raw, DB } = candidateDb();
+function setup({ databasePath = ":memory:" } = {}) {
+  const { raw, DB } = candidateDb(databasePath);
   seedAuthorizationFoundation(raw);
   seedCanonicalFixture(raw);
   const management = seedIdentity(raw, "subject-management", "مدیر مصنوعی", R1_G05_ROLES.MANAGEMENT,
@@ -431,6 +484,104 @@ async function prepareReadyFixture() {
   return { ...state, eventId, evidenceBytes, attachmentId, obligations, bankFacts, allocations };
 }
 
+test("D1 runtime remediation batches all 12 snapshot components without contract or fail-closed regression", async () => {
+  const expectedSections = [
+    "clock", "state", "spine", "trace", "event", "party",
+    "attachment", "inventory", "obligation", "bank", "account", "receipt",
+  ];
+  const state = setup();
+  const authorized = await callJson(state.env, state.finance, "GET",
+    "/api/r1/g05/cycles/cycle-g05/financial-spine");
+  assert.equal(authorized.status, 200, authorized.text);
+  assert.deepEqual(Object.keys(authorized.payload).sort(), [
+    "actionContext", "completeness", "decisionContext", "ownershipCycleId", "readContractVersion",
+    "schemaVersion", "totals", "trace", "vehicleId",
+  ]);
+  assert.deepEqual(Object.keys(authorized.payload.decisionContext).sort(), [
+    "asOf", "authorization", "businessReadiness", "closeoutReadiness", "databaseSchemaVersion",
+    "object", "readContractVersion", "readIntegrity", "snapshotId", "stateRevision",
+  ]);
+  assert.deepEqual(Object.keys(authorized.payload.actionContext).sort(), [
+    "allocationCreate", "closeout", "obligationCreate", "syntheticPb01BankFactCreate",
+  ]);
+  assert.equal(authorized.payload.schemaVersion, "r1-g05-financial-spine-v2");
+  assert.equal(authorized.payload.readContractVersion, "r1-g05-financial-spine-read-v4");
+
+  const snapshotBatches = state.DB.batchSql.filter((batch) => (
+    batch.some((sql) => sql.includes("r1-g05-decision-snapshot:"))
+  ));
+  assert.equal(snapshotBatches.length, 1, "the logical snapshot must execute in exactly one D1 batch");
+  const snapshotBatch = snapshotBatches[0];
+  assert.equal(snapshotBatch.length, expectedSections.length);
+  assert.deepEqual(snapshotBatch.map((sql) => (
+    sql.match(/r1-g05-decision-snapshot:([a-z]+)/)?.[1]
+  )), expectedSections);
+  assert.equal(snapshotBatch.every((sql) => (sql.match(/\bUNION\s+ALL\b/gi) ?? []).length === 0), true);
+  assert.equal(state.DB.preparedSql.some((sql) => (sql.match(/\bUNION\s+ALL\b/gi) ?? []).length >= 11), false,
+    "no 12-term compound snapshot statement may be prepared");
+
+  const deniedExisting = await callJson(state.env, state.tech, "GET",
+    "/api/r1/g05/cycles/cycle-g05/financial-spine");
+  const deniedMissing = await callJson(state.env, state.tech, "GET",
+    "/api/r1/g05/cycles/missing-cycle/financial-spine");
+  assert.equal(deniedExisting.status, 404);
+  assert.equal(deniedMissing.status, 404);
+  assert.equal(deniedExisting.text, deniedMissing.text);
+  assertNoProtectedLeak(deniedExisting, ["cycle-g05", "vehicle-g05", "12"]);
+
+  state.DB.failNextBatchContaining("r1-g05-decision-snapshot:trace", "injected snapshot component failure");
+  const failed = await callJson(state.env, state.finance, "GET",
+    "/api/r1/g05/cycles/cycle-g05/financial-spine");
+  assert.equal(failed.status, 500, failed.text);
+  assert.deepEqual(failed.payload, { error: { code: "R1_INTERNAL_ERROR", message: "خطای داخلی سامانه" } });
+  assertNoProtectedLeak(failed, ["cycle-g05", "vehicle-g05", "injected snapshot component failure"]);
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "r1-g05-d1-snapshot-"));
+  let peer;
+  let diskState;
+  try {
+    const databasePath = path.join(tempDir, "snapshot.sqlite");
+    diskState = setup({ databasePath });
+    diskState.raw.exec("PRAGMA journal_mode=WAL");
+    const { eventId } = await createFinancialEvent(diskState, "snapshot-consistency-event-001");
+    diskState.bucket.failNextPut = true;
+    const pending = await callAttachment(diskState.env, diskState.finance, eventId,
+      new TextEncoder().encode("pending attachment for snapshot consistency"), "snapshot-consistency-attachment-001");
+    assert.equal(pending.status, 503, pending.text);
+    const pendingId = diskState.raw.prepare("SELECT attachment_id FROM r1_g05_attachment_intents").get().attachment_id;
+    peer = new DatabaseSync(databasePath);
+    peer.exec("PRAGMA journal_mode=WAL");
+    peer.exec("PRAGMA foreign_keys=ON");
+    let interleaved = false;
+    diskState.DB.afterBatchStatement = async ({ statement }) => {
+      if (!interleaved && statement.sql.includes("r1-g05-decision-snapshot:state")) {
+        peer.prepare(`UPDATE r1_g05_attachment_intents
+          SET state='available',r2_version='interleaved-version',r2_etag='interleaved-etag',available_at=CURRENT_TIMESTAMP
+          WHERE attachment_id=? AND state='pending_r2'`).run(pendingId);
+        interleaved = true;
+      }
+    };
+    const stableSnapshot = await callJson(diskState.env, diskState.finance, "GET",
+      "/api/r1/g05/cycles/cycle-g05/financial-spine");
+    assert.equal(interleaved, true, "external write must commit between snapshot component reads");
+    assert.equal(stableSnapshot.status, 200, stableSnapshot.text);
+    assert.equal(stableSnapshot.payload.completeness, "COMPLETE");
+    assert.equal(stableSnapshot.payload.totals.pendingAttachmentCount, 1,
+      "all components must retain the pre-interleave transaction snapshot");
+    const nextSnapshot = await callJson(diskState.env, diskState.finance, "GET",
+      "/api/r1/g05/cycles/cycle-g05/financial-spine");
+    assert.equal(nextSnapshot.status, 200, nextSnapshot.text);
+    assert.equal(nextSnapshot.payload.completeness, "COMPLETE");
+    assert.equal(nextSnapshot.payload.totals.pendingAttachmentCount, 0);
+    assert.notEqual(nextSnapshot.payload.decisionContext.snapshotId,
+      stableSnapshot.payload.decisionContext.snapshotId);
+  } finally {
+    peer?.close();
+    diskState?.raw.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("BE-SEAM-02/03/04 returns server authority, separates read integrity, and keeps safe Finance actions usable", async () => {
   const state = setup();
   const { raw, DB, env, finance } = state;
@@ -491,8 +642,7 @@ test("BE-SEAM-02/03/04 returns server authority, separates read integrity, and k
     businessOccurredAt: "2026-08-10", partyId: "party-seller", sourceReference: "PARTIAL-PROBE-ACQUISITION",
   }, "partial-probe-obligation-001");
   assert.equal(acquisition.status, 201, acquisition.text);
-  DB.resultTransform = (sql, rows) => sql.includes("snapshot_rows")
-    ? rows.filter((row) => row.section !== "trace") : rows;
+  DB.resultTransform = (sql, rows) => sql.includes("r1-g05-decision-snapshot:trace") ? [] : rows;
   let partial;
   let partialAttempt;
   try {
@@ -1335,31 +1485,63 @@ test("BE-SEAM-08 recomputes Party balance, inventory effect, 280,000,000 IRR pro
   assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
 });
 
-test("DB-side close guard rejects a finance mutation interleaved after the initial complete read", async () => {
-  const state = await prepareReadyFixture();
-  const { raw, DB, env, management, finance, eventId, attachmentId } = state;
-  const decisionRead = await readFinancialSpine(state, management);
-  const financeDecisionRead = await readFinancialSpine(state, finance);
-  const closeoutAction = financialAction(decisionRead, "closeout");
-  const obligationAction = financialAction(financeDecisionRead, "obligationCreate");
-  let injectedResult;
-  DB.beforeBatch = async () => {
-    injectedResult = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
-      eventId, businessOccurredAt: "2026-08-12", obligationType: "direct_installed_part", amountRial: 5_000_000,
-      partyId: "party-parts", sourceReference: "INTERLEAVED-SECOND-DIRECT-SOURCE",
-      evidenceAttachmentId: attachmentId, inventoryMovementId: 9102,
-      expectedDecision: obligationAction.precondition,
-    }, "interleaved-obligation-001");
-  };
-  const close = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
-    { closedOn: "2026-08-12", expectedDecision: closeoutAction.precondition }, "interleaved-closeout-001");
-  assert.equal(injectedResult.status, 201, injectedResult.text);
-  assert.equal(close.status, 409, close.text);
-  assert.equal(close.payload.error.code, "R1_CLOSEOUT_BLOCKED_CURRENT_STATE");
-  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
-  assert.equal(raw.prepare("SELECT closed_on FROM vehicle_ownership_cycles WHERE id='cycle-g05'").get().closed_on, null);
-  assert.equal(raw.prepare(`SELECT COUNT(*) AS count FROM finance_obligation_cycles_v2 cycle_link
-    WHERE cycle_link.ownership_cycle_id='cycle-g05'`).get().count, 4);
+test("closeout precedence separates pre-revalidation staleness from guarded-write current-state drift", async () => {
+  {
+    const state = await prepareReadyFixture();
+    const { raw, DB, env, management, finance, eventId, attachmentId } = state;
+    const decisionRead = await readFinancialSpine(state, management);
+    const financeDecisionRead = await readFinancialSpine(state, finance);
+    const closeoutAction = financialAction(decisionRead, "closeout");
+    const obligationAction = financialAction(financeDecisionRead, "obligationCreate");
+    let injectedResult;
+    DB.beforeNextBatchContaining("r1-g05-decision-snapshot:clock", async ({ statements }) => {
+      assert.equal(statements.some((statement) => statement.sql.includes("INSERT INTO r1_g05_closeout_receipts")), false);
+      injectedResult = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
+        eventId, businessOccurredAt: "2026-08-12", obligationType: "direct_installed_part", amountRial: 5_000_000,
+        partyId: "party-parts", sourceReference: "EARLY-INTERLEAVED-SECOND-DIRECT-SOURCE",
+        evidenceAttachmentId: attachmentId, inventoryMovementId: 9102,
+        expectedDecision: obligationAction.precondition,
+      }, "early-interleaved-obligation-001");
+    });
+    const close = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
+      { closedOn: "2026-08-12", expectedDecision: closeoutAction.precondition }, "early-interleaved-closeout-001");
+    assert.equal(injectedResult.status, 201, injectedResult.text);
+    assert.equal(close.status, 409, close.text);
+    assert.equal(close.payload.error.code, "R1_DECISION_SNAPSHOT_STALE");
+    assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
+    assert.equal(raw.prepare("SELECT closed_on FROM vehicle_ownership_cycles WHERE id='cycle-g05'").get().closed_on, null);
+    assert.equal(raw.prepare(`SELECT COUNT(*) AS count FROM finance_obligation_cycles_v2 cycle_link
+      WHERE cycle_link.ownership_cycle_id='cycle-g05'`).get().count, 4);
+  }
+
+  {
+    const state = await prepareReadyFixture();
+    const { raw, DB, env, management, finance, eventId, attachmentId } = state;
+    const decisionRead = await readFinancialSpine(state, management);
+    const financeDecisionRead = await readFinancialSpine(state, finance);
+    const closeoutAction = financialAction(decisionRead, "closeout");
+    const obligationAction = financialAction(financeDecisionRead, "obligationCreate");
+    let injectedResult;
+    DB.beforeNextBatchContaining("INSERT INTO r1_g05_closeout_receipts", async ({ statements }) => {
+      assert.equal(statements.some((statement) => statement.sql.includes("r1-g05-decision-snapshot:")), false);
+      assert.equal(statements.some((statement) => statement.sql.includes("INSERT INTO r1_g05_closeout_receipts")), true);
+      injectedResult = await callJson(env, finance, "POST", "/api/r1/g05/finance/obligations", {
+        eventId, businessOccurredAt: "2026-08-12", obligationType: "direct_installed_part", amountRial: 5_000_000,
+        partyId: "party-parts", sourceReference: "WRITE-BOUNDARY-SECOND-DIRECT-SOURCE",
+        evidenceAttachmentId: attachmentId, inventoryMovementId: 9102,
+        expectedDecision: obligationAction.precondition,
+      }, "write-boundary-obligation-001");
+    });
+    const close = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout",
+      { closedOn: "2026-08-12", expectedDecision: closeoutAction.precondition }, "write-boundary-closeout-001");
+    assert.equal(injectedResult.status, 201, injectedResult.text);
+    assert.equal(close.status, 409, close.text);
+    assert.equal(close.payload.error.code, "R1_CLOSEOUT_BLOCKED_CURRENT_STATE");
+    assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
+    assert.equal(raw.prepare("SELECT closed_on FROM vehicle_ownership_cycles WHERE id='cycle-g05'").get().closed_on, null);
+    assert.equal(raw.prepare(`SELECT COUNT(*) AS count FROM finance_obligation_cycles_v2 cycle_link
+      WHERE cycle_link.ownership_cycle_id='cycle-g05'`).get().count, 4);
+  }
 });
 
 test("BE-SEAM-07 closeout batch-time authorization revocation returns the uniform unavailable envelope", async () => {
@@ -1368,16 +1550,23 @@ test("BE-SEAM-07 closeout batch-time authorization revocation returns the unifor
   const decisionRead = await readFinancialSpine(state, management);
   const closeoutAction = financialAction(decisionRead, "closeout");
   assert.equal(closeoutAction.enabled, true, JSON.stringify(closeoutAction.blockers));
-  DB.beforeBatch = async () => {
+  DB.beforeNextBatchContaining("INSERT INTO r1_g05_closeout_receipts", async ({ statements }) => {
+    assert.equal(statements.some((statement) => statement.sql.includes("r1-g05-decision-snapshot:")), false);
     raw.prepare("UPDATE r1_g05_organization_memberships SET revoked_at='2026-08-20T00:00:00.000Z' WHERE subject_id=?")
       .run(management.id);
-  };
+  });
   const denied = await callJson(env, management, "POST", "/api/r1/g05/cycles/cycle-g05/closeout", {
     closedOn: "2026-08-12", expectedDecision: closeoutAction.precondition,
   }, "closeout-revoked-at-batch-001");
   assert.equal(denied.status, 404, denied.text);
   assert.equal(denied.payload.error.code, "R1_RESOURCE_UNAVAILABLE");
+  assert.notEqual(denied.payload.error.code, "R1_DECISION_SNAPSHOT_STALE");
+  assert.notEqual(denied.payload.error.code, "R1_CLOSEOUT_BLOCKED_CURRENT_STATE");
   assertNoProtectedLeak(denied, ["cycle-g05", "vehicle-g05", "280000000"]);
+  const unavailableControl = await callJson(env, management, "GET",
+    "/api/r1/g05/cycles/missing-cycle/financial-spine");
+  assert.equal(unavailableControl.status, 404, unavailableControl.text);
+  assert.equal(denied.text, unavailableControl.text);
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
   assert.equal(raw.prepare("SELECT closed_on FROM vehicle_ownership_cycles WHERE id='cycle-g05'").get().closed_on, null);
 });

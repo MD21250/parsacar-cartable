@@ -181,17 +181,14 @@ const DECISION_STATE_VECTOR_JSON_ARGUMENTS = DECISION_STATE_VECTOR_FIELDS
   .map(([field]) => `'${field}',state.${field}`)
   .join(",");
 
-const DECISION_SNAPSHOT_SQL = `WITH state_vector AS (${DECISION_STATE_VECTOR_SELECT}),
-snapshot_rows AS (
-  SELECT 'clock' AS section,json_object(
+const DECISION_SNAPSHOT_COMPONENTS = Object.freeze([
+  { section: "clock", select: `SELECT 'clock' AS section,json_object(
     'asOf',strftime('%Y-%m-%dT%H:%M:%fZ','now')
   ) AS payload
-  FROM state_vector state
-  UNION ALL
-  SELECT 'state',json_object(${DECISION_STATE_VECTOR_JSON_ARGUMENTS})
-  FROM state_vector state
-  UNION ALL
-  SELECT 'spine',json_object(
+  FROM state_vector state` },
+  { section: "state", select: `SELECT 'state' AS section,json_object(${DECISION_STATE_VECTOR_JSON_ARGUMENTS}) AS payload
+  FROM state_vector state` },
+  { section: "spine", select: `SELECT 'spine' AS section,json_object(
     'ownershipCycleId',spine.ownership_cycle_id,
     'vehicleId',spine.vehicle_id,
     'legacyGateState',spine.completeness_state,
@@ -207,11 +204,10 @@ snapshot_rows AS (
     'pendingAttachmentCount',spine.pending_attachment_count,
     'untracedFinanceCount',spine.untraced_finance_count,
     'bankFactResidualRial',spine.bank_fact_residual_rial
-  )
+  ) AS payload
   FROM r1_g05_cycle_financial_spine_v1 spine
-  JOIN state_vector state ON state.ownershipCycleId=spine.ownership_cycle_id
-  UNION ALL
-  SELECT 'trace',json_object(
+  JOIN state_vector state ON state.ownershipCycleId=spine.ownership_cycle_id` },
+  { section: "trace", select: `SELECT 'trace' AS section,json_object(
     'vehicleId',trace.vehicle_id,
     'ownershipCycleId',trace.ownership_cycle_id,
     'eventId',trace.event_id,
@@ -240,41 +236,37 @@ snapshot_rows AS (
     'bankFactAmountRial',trace.bank_fact_amount_rial,
     'bankFactResidualRial',trace.bank_fact_residual_rial,
     'bankReconciliationState',trace.bank_reconciliation_state
-  )
+  ) AS payload
   FROM r1_g05_financial_evidence_trace_v1 trace
-  JOIN state_vector state ON state.ownershipCycleId=trace.ownership_cycle_id
-  UNION ALL
-  SELECT 'event',json_object(
+  JOIN state_vector state ON state.ownershipCycleId=trace.ownership_cycle_id` },
+  { section: "event", select: `SELECT 'event' AS section,json_object(
     'id',event.event_id,
     'revision',event.revision,
     'eventType',event.event_type,
     'attachmentAuthorizationClass',event.attachment_authorization_class,
     'status',event.status
-  )
+  ) AS payload
   FROM r1_g05_event_current_v1 event
   JOIN domain_record_cycles event_cycle ON event_cycle.domain_record_id=event.event_id
-  JOIN state_vector state ON state.ownershipCycleId=event_cycle.ownership_cycle_id
-  UNION ALL
-  SELECT 'party',json_object(
+  JOIN state_vector state ON state.ownershipCycleId=event_cycle.ownership_cycle_id` },
+  { section: "party", select: `SELECT 'party' AS section,json_object(
     'id',party.id,
     'displayName',party.display_name
-  )
+  ) AS payload
   FROM contact_entities party
   CROSS JOIN state_vector state
-  WHERE party.active=1
-  UNION ALL
-  SELECT 'attachment',json_object(
+  WHERE party.active=1` },
+  { section: "attachment", select: `SELECT 'attachment' AS section,json_object(
     'id',integrity.attachment_id,
     'eventId',integrity.source_id,
     'contentSha256',integrity.content_sha256,
     'authorizationClass',integrity.authorization_class,
     'availabilityState',integrity.availability_state
-  )
+  ) AS payload
   FROM r1_g05_attachment_integrity integrity
   JOIN state_vector state ON state.ownershipCycleId=integrity.ownership_cycle_id
-  WHERE integrity.authorization_class='financial'
-  UNION ALL
-  SELECT 'inventory',json_object(
+  WHERE integrity.authorization_class='financial'` },
+  { section: "inventory", select: `SELECT 'inventory' AS section,json_object(
     'id',movement.id,
     'itemId',movement.item_id,
     'movementType',movement.movement_type,
@@ -284,15 +276,14 @@ snapshot_rows AS (
       WHERE used.inventory_movement_id=movement.id
         AND used.economic_role='direct_installed_part_cost'
     )
-  )
+  ) AS payload
   FROM inventory_movements movement
   JOIN inventory_movement_cycles movement_cycle ON movement_cycle.movement_id=movement.id
   JOIN state_vector state ON state.ownershipCycleId=movement_cycle.ownership_cycle_id
     AND state.vehicleId=movement.vehicle_id
   WHERE movement.movement_type IN ('issue','install','issue_install','خروج','نصب')
-    AND movement.quantity>0
-  UNION ALL
-  SELECT 'obligation',json_object(
+    AND movement.quantity>0` },
+  { section: "obligation", select: `SELECT 'obligation' AS section,json_object(
     'id',obligation.id,
     'direction',obligation.direction,
     'economicRole',finance_link.economic_role,
@@ -300,13 +291,12 @@ snapshot_rows AS (
     'effectiveAmountRial',obligation.effective_amount_rial,
     'outstandingAmountRial',obligation.outstanding_amount_rial,
     'lineageState',obligation.lineage_state
-  )
+  ) AS payload
   FROM finance_obligation_effective_states_v2 obligation
   JOIN r1_g05_finance_event_links finance_link ON finance_link.obligation_id=obligation.id
   JOIN state_vector state ON state.ownershipCycleId=finance_link.ownership_cycle_id
-  WHERE obligation.lineage_state='active'
-  UNION ALL
-  SELECT 'bank',json_object(
+  WHERE obligation.lineage_state='active'` },
+  { section: "bank", select: `SELECT 'bank' AS section,json_object(
     'id',residual.bank_fact_id,
     'direction',residual.direction,
     'amountRial',residual.gross_amount_rial,
@@ -320,7 +310,7 @@ snapshot_rows AS (
       WHERE allocation.bank_fact_id=residual.bank_fact_id
         AND other_link.ownership_cycle_id<>state.ownershipCycleId
     )
-  )
+  ) AS payload
   FROM finance_bank_fact_residuals_v2 residual
   JOIN finance_bank_facts_v2 fact ON fact.id=residual.bank_fact_id
   JOIN finance_account_effective_states_v2 account ON account.id=residual.financial_account_id
@@ -333,15 +323,14 @@ snapshot_rows AS (
     AND account.privacy_class='financial'
     AND account.currency='IRR'
     AND account.effective_state='active'
-    AND residual.effective_state='active'
-  UNION ALL
-  SELECT 'account',json_object(
+    AND residual.effective_state='active'` },
+  { section: "account", select: `SELECT 'account' AS section,json_object(
     'id',account.id,
     'currency',account.currency,
     'accountKind',account.account_kind,
     'privacyClass',account.privacy_class,
     'effectiveState',account.effective_state
-  )
+  ) AS payload
   FROM finance_account_effective_states_v2 account
   CROSS JOIN state_vector state
   WHERE account.id='account-pb01'
@@ -351,13 +340,17 @@ snapshot_rows AS (
     AND account.account_kind='bank'
     AND account.privacy_class='financial'
     AND account.currency='IRR'
-    AND account.effective_state='active'
-  UNION ALL
-  SELECT 'receipt',json_object('id',receipt.id)
+    AND account.effective_state='active'` },
+  { section: "receipt", select: `SELECT 'receipt' AS section,json_object('id',receipt.id) AS payload
   FROM r1_g05_closeout_receipts receipt
-  JOIN state_vector state ON state.ownershipCycleId=receipt.ownership_cycle_id
-)
-SELECT section,payload FROM snapshot_rows ORDER BY section,payload`;
+  JOIN state_vector state ON state.ownershipCycleId=receipt.ownership_cycle_id` },
+].map(({ section, select }) => Object.freeze({
+  section,
+  sql: `/* r1-g05-decision-snapshot:${section} */
+WITH state_vector AS (${DECISION_STATE_VECTOR_SELECT})
+${select}
+ORDER BY payload`,
+})));
 
 class ApiError extends Error {
   constructor(code, status, message) {
@@ -1346,10 +1339,34 @@ async function loadFinancialSpine(env, actor, ownershipCycleId, scope = null) {
   return decision?.result ?? null;
 }
 
+async function loadDecisionSnapshot(db, ownershipCycleId) {
+  const snapshotDb = primaryDb(db);
+  const results = await snapshotDb.batch(DECISION_SNAPSHOT_COMPONENTS.map((component) => (
+    snapshotDb.prepare(component.sql).bind(ownershipCycleId)
+  )));
+  if (!Array.isArray(results) || results.length !== DECISION_SNAPSHOT_COMPONENTS.length) {
+    throw new ApiError("R1_READ_INTEGRITY_FAILED", 500, "snapshot خواندن مالی ناقص است");
+  }
+  const rows = [];
+  for (const [index, result] of results.entries()) {
+    const component = DECISION_SNAPSHOT_COMPONENTS[index];
+    if (result?.success !== true || !Array.isArray(result.results)) {
+      throw new ApiError("R1_READ_INTEGRITY_FAILED", 500, "snapshot خواندن مالی ناقص است");
+    }
+    for (const row of result.results) {
+      if (!row || String(row.section) !== component.section || row.payload == null) {
+        throw new ApiError("R1_READ_INTEGRITY_FAILED", 500, "snapshot خواندن مالی نامعتبر است");
+      }
+      rows.push(row);
+    }
+  }
+  return rows;
+}
+
 async function loadFinancialDecision(env, actor, ownershipCycleId, providedScope = null) {
   const db = env.DB;
   const scope = providedScope ?? await requireObjectScope(db, actor, "ownership_cycle", ownershipCycleId);
-  const snapshotRows = await all(db, DECISION_SNAPSHOT_SQL, ownershipCycleId);
+  const snapshotRows = await loadDecisionSnapshot(db, ownershipCycleId);
   const sections = new Map();
   for (const row of snapshotRows) {
     const section = String(row.section);
