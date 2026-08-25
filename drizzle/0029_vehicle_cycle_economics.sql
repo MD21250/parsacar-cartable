@@ -161,6 +161,7 @@ JOIN vehicles v ON v.id=c.vehicle_id;
 
 -- Any non-null vehicle reference that is not cycle-linked is a migration/integration gap.
 CREATE VIEW IF NOT EXISTS `vehicle_cycle_link_gaps_v21` AS
+WITH `gap_part_1`(`entity_type`,`entity_id`,`vehicle_id`) AS (
 SELECT 'vehicle_deal' AS entity_type,d.id AS entity_id,d.vehicle_id
 FROM vehicle_deals d LEFT JOIN vehicle_deal_cycles x ON x.deal_id=d.id
 WHERE d.vehicle_id IS NOT NULL AND x.deal_id IS NULL
@@ -176,6 +177,8 @@ UNION ALL
 SELECT 'inventory_movement',CAST(m.id AS TEXT),m.vehicle_id
 FROM inventory_movements m LEFT JOIN inventory_movement_cycles x ON x.movement_id=m.id
 WHERE m.vehicle_id IS NOT NULL AND x.movement_id IS NULL
+)
+SELECT * FROM `gap_part_1`
 UNION ALL
 SELECT 'financial_claim',f.id,f.vehicle_id
 FROM financial_claims f LEFT JOIN financial_claim_cycles x ON x.claim_id=f.id
