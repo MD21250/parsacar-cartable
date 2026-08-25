@@ -39,6 +39,11 @@ const R1_G05_PAGE_PATHS = new Set([
   "/r1-g05-v20", "/r1-g05-v20/",
   "/r1-g05-v20.html", "/r1-g05-v20.html/",
 ]);
+const R1_G01_PAGE_PATHS = new Set([
+  "/r1-g01", "/r1-g01/",
+  "/r1-g01-v1", "/r1-g01-v1/",
+  "/r1-g01-v1.html", "/r1-g01-v1.html/",
+]);
 const pageGroups = [
   { paths: ["/manager", "/manager-v17", "/manager-v18", "/manager-v18.html"], asset: "/manager-v18.html", allowed: MANAGERS },
   { paths: ["/alireza", "/alireza-v16", "/alireza-v16.html", "/alireza-v17", "/alireza-v17.html", "/alireza-v18", "/alireza-v18.html"], asset: "/alireza-v18.html", allowed: OPERATIONS },
@@ -2317,6 +2322,10 @@ async function fetchHandler(request, env, ctx) {
   if (R1_G05_PAGE_PATHS.has(pathname)) {
     if (!await currentActiveSubjectId(request, env.DB)) return redirect(request, "/");
     return assetResponse(request, env, "/r1-g05-v20.html", true);
+  }
+  if (R1_G01_PAGE_PATHS.has(pathname)) {
+    if (!await currentActiveSubjectId(request, env.DB)) return redirect(request, "/");
+    return assetResponse(request, env, "/r1-g01-v1.html", true);
   }
   if (STATIC_EXTENSIONS.test(pathname)) return assetResponse(request, env, pathname, false);
   const userId = await currentUserId(request, env.DB);

@@ -1,7 +1,7 @@
 const PREFIX = "/api/r1/g05";
 const FINANCIAL_SPINE_SCHEMA_VERSION = "r1-g05-financial-spine-v2";
 const FINANCIAL_SPINE_READ_CONTRACT_VERSION = "r1-g05-financial-spine-read-v4";
-const FINANCIAL_SPINE_DATABASE_SCHEMA_VERSION = "0036-r1-g05-closeout-spine";
+const FINANCIAL_SPINE_DATABASE_SCHEMA_VERSION = "0037-r1-g01-two-cycle-isolation";
 
 export const R1_G05_ROLES = Object.freeze({
   MANAGEMENT: "ROLE-MANAGEMENT",
@@ -141,20 +141,44 @@ const DECISION_STATE_VECTOR_SELECT = `SELECT
     WHERE account.id='account-pb01' AND account.canonical_identity_key='synthetic:pb01'
       AND account.source_type='synthetic_fixture' AND account.source_reference='PB-01') AS pb01AccountRevisionSum,
   (SELECT COUNT(*) FROM finance_bank_facts_v2 fact
-    WHERE fact.financial_account_id='account-pb01') AS pb01BankFactCount,
+    WHERE fact.financial_account_id='account-pb01'
+      AND (NOT EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry
+            WHERE entry.ownership_cycle_id=cycle.id)
+        OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+            WHERE scoped.bank_fact_id=fact.id AND scoped.ownership_cycle_id=cycle.id))) AS pb01BankFactCount,
   (SELECT COALESCE(SUM(fact.revision),0) FROM finance_bank_facts_v2 fact
-    WHERE fact.financial_account_id='account-pb01') AS pb01BankFactRevisionSum,
+    WHERE fact.financial_account_id='account-pb01'
+      AND (NOT EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry
+            WHERE entry.ownership_cycle_id=cycle.id)
+        OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+            WHERE scoped.bank_fact_id=fact.id AND scoped.ownership_cycle_id=cycle.id))) AS pb01BankFactRevisionSum,
   (SELECT COALESCE(SUM(fact.amount_rial),0) FROM finance_bank_facts_v2 fact
-    WHERE fact.financial_account_id='account-pb01') AS pb01BankFactAmountSum,
+    WHERE fact.financial_account_id='account-pb01'
+      AND (NOT EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry
+            WHERE entry.ownership_cycle_id=cycle.id)
+        OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+            WHERE scoped.bank_fact_id=fact.id AND scoped.ownership_cycle_id=cycle.id))) AS pb01BankFactAmountSum,
   (SELECT COUNT(*) FROM finance_allocations_v2 allocation
     JOIN finance_bank_facts_v2 fact ON fact.id=allocation.bank_fact_id
-    WHERE fact.financial_account_id='account-pb01') AS pb01AllocationCount,
+    WHERE fact.financial_account_id='account-pb01'
+      AND (NOT EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry
+            WHERE entry.ownership_cycle_id=cycle.id)
+        OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+            WHERE scoped.bank_fact_id=fact.id AND scoped.ownership_cycle_id=cycle.id))) AS pb01AllocationCount,
   (SELECT COALESCE(SUM(allocation.revision),0) FROM finance_allocations_v2 allocation
     JOIN finance_bank_facts_v2 fact ON fact.id=allocation.bank_fact_id
-    WHERE fact.financial_account_id='account-pb01') AS pb01AllocationRevisionSum,
+    WHERE fact.financial_account_id='account-pb01'
+      AND (NOT EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry
+            WHERE entry.ownership_cycle_id=cycle.id)
+        OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+            WHERE scoped.bank_fact_id=fact.id AND scoped.ownership_cycle_id=cycle.id))) AS pb01AllocationRevisionSum,
   (SELECT COALESCE(SUM(allocation.amount_rial),0) FROM finance_allocations_v2 allocation
     JOIN finance_bank_facts_v2 fact ON fact.id=allocation.bank_fact_id
-    WHERE fact.financial_account_id='account-pb01') AS pb01AllocationAmountSum,
+    WHERE fact.financial_account_id='account-pb01'
+      AND (NOT EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry
+            WHERE entry.ownership_cycle_id=cycle.id)
+        OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+            WHERE scoped.bank_fact_id=fact.id AND scoped.ownership_cycle_id=cycle.id))) AS pb01AllocationAmountSum,
   (SELECT COUNT(*) FROM finance_allocations_v2 allocation
     JOIN r1_g05_finance_event_links finance_link ON finance_link.obligation_id=allocation.obligation_id
     WHERE finance_link.ownership_cycle_id=cycle.id) AS cycleAllocationCount,
@@ -164,13 +188,43 @@ const DECISION_STATE_VECTOR_SELECT = `SELECT
   (SELECT COALESCE(SUM(allocation.amount_rial),0) FROM finance_allocations_v2 allocation
     JOIN r1_g05_finance_event_links finance_link ON finance_link.obligation_id=allocation.obligation_id
     WHERE finance_link.ownership_cycle_id=cycle.id) AS cycleAllocationAmountSum,
-  (SELECT COUNT(*) FROM finance_idempotency_receipts_v2 receipt
-    WHERE receipt.command_type LIKE 'r1_g05.finance.%') AS r1FinanceReceiptCount,
-  (SELECT COUNT(*) FROM finance_audit_events_v2 audit
-    WHERE audit.reason_code IN ('R1_G05_CANONICAL_CREATE','R1_G05_CLOSEOUT')) AS r1FinanceAuditCount,
+  CASE WHEN EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry WHERE entry.ownership_cycle_id=cycle.id)
+      AND EXISTS (SELECT 1 FROM r1_g05_closeout_receipts receipt WHERE receipt.ownership_cycle_id=cycle.id)
+    THEN (SELECT COUNT(*) FROM finance_idempotency_receipts_v2 receipt
+      WHERE receipt.command_type LIKE 'r1_g05.finance.%' AND (
+        EXISTS (SELECT 1 FROM r1_g05_finance_event_links link
+          WHERE link.ownership_cycle_id=cycle.id AND link.obligation_id=receipt.target_id)
+        OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+          WHERE scoped.ownership_cycle_id=cycle.id AND scoped.bank_fact_id=receipt.target_id)
+        OR EXISTS (SELECT 1 FROM finance_allocations_v2 allocation
+          JOIN r1_g05_finance_event_links link ON link.obligation_id=allocation.obligation_id
+          WHERE link.ownership_cycle_id=cycle.id AND allocation.id=receipt.target_id)
+      ))
+    ELSE (SELECT COUNT(*) FROM finance_idempotency_receipts_v2 receipt
+      WHERE receipt.command_type LIKE 'r1_g05.finance.%') END AS r1FinanceReceiptCount,
+  CASE WHEN EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry WHERE entry.ownership_cycle_id=cycle.id)
+    THEN (SELECT COUNT(*) FROM finance_audit_events_v2 audit
+      WHERE audit.reason_code IN ('R1_G05_CANONICAL_CREATE','R1_G05_CLOSEOUT') AND (
+        EXISTS (SELECT 1 FROM r1_g05_finance_event_links link
+          WHERE link.ownership_cycle_id=cycle.id AND link.obligation_id=audit.target_id)
+        OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+          WHERE scoped.ownership_cycle_id=cycle.id AND scoped.bank_fact_id=audit.target_id)
+        OR EXISTS (SELECT 1 FROM finance_allocations_v2 allocation
+          JOIN r1_g05_finance_event_links link ON link.obligation_id=allocation.obligation_id
+          WHERE link.ownership_cycle_id=cycle.id AND allocation.id=audit.target_id)
+        OR EXISTS (SELECT 1 FROM r1_g05_closeout_receipts receipt
+          WHERE receipt.ownership_cycle_id=cycle.id AND receipt.id=audit.target_id)
+      ))
+    ELSE (SELECT COUNT(*) FROM finance_audit_events_v2 audit
+      WHERE audit.reason_code IN ('R1_G05_CANONICAL_CREATE','R1_G05_CLOSEOUT')) END AS r1FinanceAuditCount,
   (SELECT COUNT(*) FROM r1_g05_closeout_receipts receipt
     WHERE receipt.ownership_cycle_id=cycle.id) AS closeoutReceiptCount,
-  (SELECT COUNT(*) FROM contact_entities party WHERE party.active=1) AS activePartyCount,
+  CASE WHEN EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry WHERE entry.ownership_cycle_id=cycle.id)
+    THEN (SELECT COUNT(DISTINCT party.id) FROM contact_entities party
+      JOIN finance_obligation_parties_v2 obligation_party ON obligation_party.party_id=party.id
+      JOIN r1_g05_finance_event_links link ON link.obligation_id=obligation_party.obligation_id
+      WHERE link.ownership_cycle_id=cycle.id AND party.active=1)
+    ELSE (SELECT COUNT(*) FROM contact_entities party WHERE party.active=1) END AS activePartyCount,
   (SELECT COUNT(*) FROM inventory_movements movement
     JOIN inventory_movement_cycles movement_cycle ON movement_cycle.movement_id=movement.id
     WHERE movement_cycle.ownership_cycle_id=cycle.id AND movement.vehicle_id=cycle.vehicle_id) AS inventoryMovementCount
@@ -211,11 +265,13 @@ const DECISION_SNAPSHOT_COMPONENTS = Object.freeze([
     'vehicleId',trace.vehicle_id,
     'ownershipCycleId',trace.ownership_cycle_id,
     'eventId',trace.event_id,
+    'taskId',(SELECT task.task_id FROM r1_g05_event_task_links task WHERE task.event_id=trace.event_id),
     'obligationId',trace.obligation_id,
     'evidenceAttachmentId',trace.evidence_attachment_id,
     'evidenceContentSha256',trace.evidence_content_sha256,
     'economicRole',trace.economic_role,
     'economicSourceIdentity',trace.economic_source_identity,
+    'saleId',(SELECT sale.id FROM r1_g01_cycle_sales sale WHERE sale.obligation_id=trace.obligation_id),
     'direction',trace.direction,
     'effectiveAmountRial',trace.effective_amount_rial,
     'allocatedAmountRial',trace.allocated_amount_rial,
@@ -255,7 +311,15 @@ const DECISION_SNAPSHOT_COMPONENTS = Object.freeze([
   ) AS payload
   FROM contact_entities party
   CROSS JOIN state_vector state
-  WHERE party.active=1` },
+  WHERE party.active=1 AND (
+    NOT EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry
+      WHERE entry.ownership_cycle_id=state.ownershipCycleId)
+    OR state.closeoutReceiptCount=0
+    OR EXISTS (SELECT 1 FROM finance_obligation_parties_v2 obligation_party
+      JOIN r1_g05_finance_event_links link ON link.obligation_id=obligation_party.obligation_id
+      WHERE obligation_party.party_id=party.id
+        AND link.ownership_cycle_id=state.ownershipCycleId)
+  )` },
   { section: "attachment", select: `SELECT 'attachment' AS section,json_object(
     'id',integrity.attachment_id,
     'eventId',integrity.source_id,
@@ -323,7 +387,12 @@ const DECISION_SNAPSHOT_COMPONENTS = Object.freeze([
     AND account.privacy_class='financial'
     AND account.currency='IRR'
     AND account.effective_state='active'
-    AND residual.effective_state='active'` },
+    AND residual.effective_state='active'
+    AND (NOT EXISTS (SELECT 1 FROM r1_g01_cycle_entries entry
+          WHERE entry.ownership_cycle_id=state.ownershipCycleId)
+      OR EXISTS (SELECT 1 FROM r1_g01_bank_fact_cycles scoped
+          WHERE scoped.bank_fact_id=residual.bank_fact_id
+            AND scoped.ownership_cycle_id=state.ownershipCycleId))` },
   { section: "account", select: `SELECT 'account' AS section,json_object(
     'id',account.id,
     'currency',account.currency,
@@ -490,6 +559,21 @@ export async function handleR1G05Api(request, env, profile) {
     if (message.includes("R1_G05_ECONOMIC_SOURCE_IDENTITY_INVALID")) {
       return apiError(new ApiError("R1_ECONOMIC_SOURCE_IDENTITY_INVALID", 409, "هویت منبع اقتصادی canonical نامعتبر است"));
     }
+    if (message.includes("R1_G01_ALLOCATION_CROSS_CYCLE_FORBIDDEN")) {
+      return apiError(new ApiError("R1_CROSS_CYCLE_ALLOCATION_FORBIDDEN", 409, "واقعیت بانکی و تعهد باید متعلق به همان چرخه باشند"));
+    }
+    if (message.includes("R1_G01_CLOSEOUT_REQUIRES_DISTINCT_SALE")) {
+      return apiError(new ApiError("R1_DISTINCT_SALE_REQUIRED", 409, "بستن چرخه به فروش مستقل و منطبق همان چرخه نیاز دارد"));
+    }
+    if (message.includes("R1_G01_SALE_SCOPE_INVALID")
+      || message.includes("R1_G01_BANK_FACT_CYCLE_SCOPE_INVALID")
+      || message.includes("R1_G01_FINANCE_EVENT_SCOPE_MISMATCH")
+      || message.includes("R1_G01_OBLIGATION_CROSS_CYCLE_FORBIDDEN")) {
+      return apiError(new ApiError("R1_CYCLE_ISOLATION_CONFLICT", 409, "منبع مالی با چرخه مالکیت منطبق نیست"));
+    }
+    if (message.includes("R1_G01_CYCLE_CLOSE_TRANSITION_INVALID")) {
+      return apiError(new ApiError("R1_CYCLE_CLOSE_STATE_INVALID", 409, "تاریخ بستن باید همه حقایق همان چرخه را پوشش دهد"));
+    }
     if (message.includes("UNIQUE constraint failed") || message.includes("constraint failed")) {
       return apiError(new ApiError("R1_CANONICAL_CONFLICT", 409, "ثبت با حقیقت پایدار موجود تعارض دارد"));
     }
@@ -541,10 +625,14 @@ async function requireObjectScope(db, actor, scopeKind, objectId) {
       AND (scope.valid_to IS NULL OR ?<scope.valid_to)
       AND (scope.revoked_at IS NULL OR ?<scope.revoked_at)
       AND ((scope.scope_kind='organization' AND scope.object_id=?)
-        OR (scope.scope_kind=? AND scope.object_id=?))
+        OR (scope.scope_kind=? AND scope.object_id=?)
+        OR (?='ownership_cycle' AND scope.scope_kind='vehicle'
+          AND EXISTS (SELECT 1 FROM vehicle_ownership_cycles cycle
+            JOIN r1_g01_cycle_entries entry ON entry.ownership_cycle_id=cycle.id
+            WHERE cycle.id=? AND cycle.vehicle_id=scope.object_id)))
     ORDER BY CASE WHEN scope.scope_kind=? AND scope.object_id=? THEN 0 ELSE 1 END,scope.id
     LIMIT 1`, actor.membershipId, actor.authorizedAt, actor.authorizedAt, actor.authorizedAt,
-    actor.organizationId, scopeKind, objectId, scopeKind, objectId);
+    actor.organizationId, scopeKind, objectId, scopeKind, objectId, scopeKind, objectId);
   if (!scoped) throw new ApiError("R1_RESOURCE_UNAVAILABLE", 404, "منبع در دسترس نیست");
   return Object.freeze({
     id: String(scoped.id),
@@ -887,6 +975,16 @@ async function createObligation(request, env, actor) {
     || event.vehicleId !== expectedDecision.vehicleId) {
     throw new ApiError("R1_DECISION_SCOPE_MISMATCH", 409, "هدف فرمان خارج از خودرو یا چرخه تصمیم است");
   }
+  const eventTypeMatches = contract.role === "direct_installed_part_cost"
+    ? ["installed_part", "direct_installed_part"].includes(event.eventType)
+    : event.eventType === (contract.role === "acquisition_cost" ? "vehicle_acquisition" : "vehicle_sale");
+  const g01Cycle = await first(db,
+    "SELECT 1 AS registered FROM r1_g01_cycle_entries WHERE ownership_cycle_id=?",
+    event.ownershipCycleId);
+  if (g01Cycle && (!eventTypeMatches || businessOccurredAt !== event.businessOccurredOn)) {
+    throw new ApiError("R1_CYCLE_ISOLATION_CONFLICT", 409,
+      "نوع و تاریخ تعهد باید با رویداد canonical همان چرخه منطبق باشد");
+  }
   if (!await first(db, "SELECT id FROM contact_entities WHERE id=? AND active=1", partyId)) {
     throw new ApiError("R1_PARTY_UNAVAILABLE", 409, "طرف حساب فعال پیدا نشد");
   }
@@ -1017,6 +1115,10 @@ async function createSyntheticBankFact(request, env, actor) {
         VALUES (?,?,?,'posting',?,'IRR',?,'synthetic_pb01',?,?,?,?,? ,?,'financial','active',0,?,?)`)
         .bind(bankFactId, accountId, direction, amountRial, postingAt, sourceReference,
           sourceArtifactHash, sourceReference, fingerprint, sourceIdentity, fingerprint, receiptId, actor.subjectId),
+      db.prepare(`INSERT INTO r1_g01_bank_fact_cycles (bank_fact_id,ownership_cycle_id)
+        SELECT ?,? WHERE EXISTS (
+          SELECT 1 FROM r1_g01_cycle_entries entry WHERE entry.ownership_cycle_id=?
+        )`).bind(bankFactId, expectedDecision.ownershipCycleId, expectedDecision.ownershipCycleId),
       financeAuditInsert(db, auditId, "bank_fact", bankFactId, actor.subjectId, fingerprint, receiptId),
       financeReceiptComplete(db, receiptId, "bank_fact", bankFactId, fingerprint),
     ]);
@@ -1496,9 +1598,10 @@ function normalizeDecisionStateVector(row) {
 function normalizeSnapshotTrace(row) {
   return {
     vehicleId: String(row.vehicleId), ownershipCycleId: String(row.ownershipCycleId), eventId: String(row.eventId),
-    obligationId: String(row.obligationId), evidenceAttachmentId: nullableString(row.evidenceAttachmentId),
+    taskId: nullableNumber(row.taskId), obligationId: String(row.obligationId),
+    evidenceAttachmentId: nullableString(row.evidenceAttachmentId),
     evidenceContentSha256: nullableString(row.evidenceContentSha256), economicRole: String(row.economicRole),
-    economicSourceIdentity: String(row.economicSourceIdentity), direction: String(row.direction),
+    economicSourceIdentity: String(row.economicSourceIdentity), saleId: nullableString(row.saleId), direction: String(row.direction),
     effectiveAmountRial: Number(row.effectiveAmountRial), allocatedAmountRial: Number(row.allocatedAmountRial),
     outstandingAmountRial: Number(row.outstandingAmountRial), settlementState: String(row.settlementState),
     allocationId: nullableString(row.allocationId), partyId: String(row.partyId),
@@ -1732,9 +1835,10 @@ function uniqueBy(rows, field) {
 function traceRow(row) {
   return {
     vehicleId: String(row.vehicle_id), ownershipCycleId: String(row.ownership_cycle_id), eventId: String(row.event_id),
-    obligationId: String(row.obligation_id), evidenceAttachmentId: nullableString(row.evidence_attachment_id),
+    taskId: nullableNumber(row.task_id), obligationId: String(row.obligation_id),
+    evidenceAttachmentId: nullableString(row.evidence_attachment_id),
     evidenceContentSha256: nullableString(row.evidence_content_sha256), economicRole: String(row.economic_role),
-    economicSourceIdentity: String(row.economic_source_identity),
+    economicSourceIdentity: String(row.economic_source_identity), saleId: nullableString(row.sale_id),
     direction: String(row.direction), effectiveAmountRial: Number(row.effective_amount_rial),
     allocatedAmountRial: Number(row.allocated_amount_rial), outstandingAmountRial: Number(row.outstanding_amount_rial),
     settlementState: String(row.settlement_state), allocationId: nullableString(row.allocation_id),
@@ -1750,9 +1854,13 @@ function traceRow(row) {
 }
 
 async function loadCloseoutReceipt(db, ownershipCycleId) {
-  const row = await first(db, "SELECT * FROM r1_g05_closeout_receipts WHERE ownership_cycle_id=?", ownershipCycleId);
+  const row = await first(db, `SELECT receipt.*,cycle.vehicle_id
+    FROM r1_g05_closeout_receipts receipt
+    JOIN vehicle_ownership_cycles cycle ON cycle.id=receipt.ownership_cycle_id
+    WHERE receipt.ownership_cycle_id=?`, ownershipCycleId);
   return row ? {
-    id: String(row.id), ownershipCycleId: String(row.ownership_cycle_id), idempotencyKey: String(row.idempotency_key),
+    id: String(row.id), vehicleId: String(row.vehicle_id), ownershipCycleId: String(row.ownership_cycle_id),
+    idempotencyKey: String(row.idempotency_key),
     requestFingerprint: String(row.request_fingerprint), financialSnapshotHash: String(row.financial_snapshot_hash),
     effectiveSaleRevenueRial: Number(row.effective_sale_revenue_rial), acquisitionCostRial: Number(row.acquisition_cost_rial),
     directCostRial: Number(row.direct_cost_rial), vehicleProfitRial: Number(row.vehicle_profit_rial),
