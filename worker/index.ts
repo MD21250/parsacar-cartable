@@ -9,6 +9,7 @@
 import parsacarWorker from "../src/worker-v18.js";
 import { handleCanonicalVehicleApi } from "../src/vehicle-intake-v21.js";
 import { handleR1G05Api, isR1G05Path } from "../src/r1-g05-closeout-spine.js";
+import { handleR1G01Api, isR1G01Path } from "../src/r1-g01-two-cycle.js";
 
 type RuntimeEnv = Record<string, unknown>;
 type RuntimeContext = Record<string, unknown> & { waitUntil(promise: Promise<unknown>): void };
@@ -85,13 +86,15 @@ function isCanonicalVehiclePath(pathname: string) {
 const worker = {
   async fetch(request: Request, env: RuntimeEnv, ctx: RuntimeContext) {
     const url = new URL(request.url);
-    if (isR1G05Path(url.pathname)) {
+    if (isR1G05Path(url.pathname) || isR1G01Path(url.pathname)) {
       if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !requestHasValidOrigin(request)) {
         return Response.json({ error: { code: "R1_INVALID_ORIGIN", message: "درخواست نامعتبر است" } }, { status: 403, headers: { "cache-control": "no-store" } });
       }
       const profile = await r1G05Profile(request, env);
       if (!profile) return Response.json({ error: { code: "R1_AUTHENTICATION_REQUIRED", message: "برای ادامه وارد حساب کاربری شوید" } }, { status: 401, headers: { "cache-control": "no-store" } });
-      const response = await handleR1G05Api(request, env, profile);
+      const response = isR1G01Path(url.pathname)
+        ? await handleR1G01Api(request, env, profile)
+        : await handleR1G05Api(request, env, profile);
       if (response) return response;
     }
     let useCanonical = isCanonicalVehiclePath(url.pathname);

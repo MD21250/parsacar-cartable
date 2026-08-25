@@ -14,6 +14,7 @@ const root = process.env.R1_G05_IMPLEMENTATION_ROOT
   ? path.resolve(process.env.R1_G05_IMPLEMENTATION_ROOT)
   : candidateRoot;
 const implementation = await import(pathToFileURL(path.join(root, "src", "r1-g05-closeout-spine.js")).href);
+const g01Implementation = await import(pathToFileURL(path.join(root, "src", "r1-g01-two-cycle.js")).href);
 
 async function importTypeScriptEntrypoint(file) {
   const transpiled = ts.transpileModule(fs.readFileSync(file, "utf8"), {
@@ -35,8 +36,9 @@ async function importTypeScriptEntrypoint(file) {
 
 const worker = (await importTypeScriptEntrypoint(path.join(root, "worker", "index.ts"))).default;
 const { handleR1G05Api, R1_G05_CAPABILITIES, R1_G05_ROLES } = implementation;
+const { handleR1G01Api, R1_G01_CAPABILITIES } = g01Implementation;
 const drizzleDir = path.join(root, "drizzle");
-const candidateMigration = "0036_r1_g05_closeout_spine.sql";
+const candidateMigrations = ["0036_r1_g05_closeout_spine.sql", "0037_r1_g01_two_cycle_isolation.sql"];
 const baseMigrations = fs.readdirSync(drizzleDir)
   .filter((name) => /^\d+.*\.sql$/.test(name) && Number(name.slice(0, 4)) <= 34)
   .sort();
@@ -55,7 +57,7 @@ function baseDb(databasePath = ":memory:") {
 
 function candidateDb(databasePath = ":memory:") {
   const raw = baseDb(databasePath);
-  raw.exec(migrationSql(candidateMigration));
+  for (const migration of candidateMigrations) raw.exec(migrationSql(migration));
   return { raw, DB: new D1Database(raw) };
 }
 
@@ -200,25 +202,27 @@ function seedAuthorizationFoundation(raw) {
   for (const role of roles) {
     raw.prepare("INSERT INTO authorization_roles (id,label_fa,is_active) VALUES (?,?,1)").run(role, `نقش مصنوعی ${role}`);
   }
-  for (const capability of Object.values(R1_G05_CAPABILITIES)) {
+  for (const capability of [...Object.values(R1_G05_CAPABILITIES), ...Object.values(R1_G01_CAPABILITIES)]) {
     const sensitivity = capability.includes("finance") || capability.includes("financial") || capability.includes("closeout") ? "financial" : "normal";
-    raw.prepare("INSERT INTO authorization_capabilities (id,description,sensitivity) VALUES (?,?,?)")
+    raw.prepare("INSERT OR IGNORE INTO authorization_capabilities (id,description,sensitivity) VALUES (?,?,?)")
       .run(capability, `قابلیت مصنوعی ${capability}`, sensitivity);
   }
   const grants = new Map([
-    [R1_G05_ROLES.MANAGEMENT, Object.values(R1_G05_CAPABILITIES)],
+    [R1_G05_ROLES.MANAGEMENT, [...Object.values(R1_G05_CAPABILITIES), ...Object.values(R1_G01_CAPABILITIES)]],
     [R1_G05_ROLES.FINANCE, [
       R1_G05_CAPABILITIES.ACCESS, R1_G05_CAPABILITIES.EVENT_READ,
       R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_READ,
       R1_G05_CAPABILITIES.ATTACHMENT_FINANCIAL_READ,
       R1_G05_CAPABILITIES.ATTACHMENT_FINANCIAL_WRITE,
       R1_G05_CAPABILITIES.FINANCE_READ, R1_G05_CAPABILITIES.FINANCE_WRITE,
+      R1_G01_CAPABILITIES.ACCESS, R1_G01_CAPABILITIES.DOSSIER_READ,
     ]],
     [R1_G05_ROLES.OPERATIONS, [
       R1_G05_CAPABILITIES.ACCESS, R1_G05_CAPABILITIES.EVENT_CREATE,
       R1_G05_CAPABILITIES.EVENT_READ, R1_G05_CAPABILITIES.EVENT_CORRECT,
       R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_READ,
       R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_WRITE,
+      R1_G01_CAPABILITIES.ACCESS, R1_G01_CAPABILITIES.DOSSIER_READ,
     ]],
     [R1_G05_ROLES.TECH_ASSIGNED, []],
     [R1_G05_ROLES.SELF_SERVICE, []],
@@ -334,7 +338,8 @@ async function callJson(env, actor, method, pathname, body, key) {
     requestBody = JSON.stringify(body);
   }
   if (key) headers.set("idempotency-key", key);
-  const response = await handleR1G05Api(new Request(`https://candidate.test${pathname}`, { method, headers, body: requestBody }), env, actor);
+  const handler = pathname.startsWith("/api/r1/g01/") ? handleR1G01Api : handleR1G05Api;
+  const response = await handler(new Request(`https://candidate.test${pathname}`, { method, headers, body: requestBody }), env, actor);
   const text = await response.text();
   let payload = null;
   if (text && response.headers.get("content-type")?.includes("json")) payload = JSON.parse(text);
@@ -870,17 +875,18 @@ test("BE-SEAM-05 rejects existing cross-cycle targets and rechecks snapshot plus
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 0);
 });
 
-test("BE-SEAM-09 base migration chain through 0034 and collision-checked 0036 replay cleanly without excluded 0035", () => {
+test("BE-SEAM-09 base migration chain through 0034 and collision-checked 0036/0037 replay cleanly without excluded 0035", () => {
   assert.equal(baseMigrations.at(-1), "0034_finance_core_v2_foundation.sql");
   assert.equal(fs.existsSync(path.join(drizzleDir, "0035_finance_bank_integration_seams_v2.sql")), false);
   const raw = baseDb();
-  assert.doesNotThrow(() => raw.exec(migrationSql(candidateMigration)));
-  assert.doesNotThrow(() => raw.exec(migrationSql(candidateMigration)));
+  for (const migration of candidateMigrations) assert.doesNotThrow(() => raw.exec(migrationSql(migration)));
+  for (const migration of candidateMigrations) assert.doesNotThrow(() => raw.exec(migrationSql(migration)));
   assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
   assert.equal(raw.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE name='r1_g05_subject_roles'").get().count, 0);
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='r1_g05_event_envelopes'").get().count, 1);
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='index' AND name='r1_g05_finance_event_links_source_unique'").get().count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='r1_g01_cycle_entries'").get().count, 1);
 });
 
 test("R-01 preserves distinct recorder/performer identities, business/recorded time and exactly-once correction projections", async () => {
@@ -1569,4 +1575,393 @@ test("BE-SEAM-07 closeout batch-time authorization revocation returns the unifor
   assert.equal(denied.text, unavailableControl.text);
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts").get().count, 0);
   assert.equal(raw.prepare("SELECT closed_on FROM vehicle_ownership_cycles WHERE id='cycle-g05'").get().closed_on, null);
+});
+
+async function callFreshFinanceForCycle(state, cycleId, actionKind, pathname, body, key, actor = state.finance) {
+  const read = await readFinancialSpineForCycle(state, cycleId, actor);
+  const action = financialAction(read, actionKind);
+  assert.equal(action.enabled, true, `${actionKind} disabled for ${cycleId}: ${JSON.stringify(action.blockers)}`);
+  const result = await callJson(state.env, actor, "POST", pathname, {
+    ...body,
+    expectedDecision: action.precondition,
+  }, key);
+  return { read, action, result };
+}
+
+async function completeG01Cycle(state, {
+  vehicleId, cycleId, cycleNumber, openedOn, directOn, soldOn, closedOn,
+  purchaseRial, directRial, saleRial, inventoryMovementId,
+  parties = { seller: "party-seller", parts: "party-parts", buyer: "party-buyer" },
+}) {
+  const suffix = `g01-c${cycleNumber}`;
+  const eventInputs = [
+    ["acquisition", "vehicle_acquisition", openedOn, `خرید چرخه ${cycleNumber}`],
+    ["direct", "installed_part", directOn, `نصب قطعه چرخه ${cycleNumber}`],
+    ["sale", "vehicle_sale", soldOn, `فروش چرخه ${cycleNumber}`],
+  ];
+  const events = {};
+  for (const [kind, eventType, occurredOn, title] of eventInputs) {
+    const created = await callJson(state.env, state.management, "POST", "/api/r1/g05/events", {
+      vehicleId, ownershipCycleId: cycleId, occurredOn, eventType, title,
+      description: `رویداد مصنوعی مستقل ${suffix}-${kind}`, status: "OPEN",
+      performerSubjectId: state.management.id, assigneeSubjectId: state.management.id,
+    }, `${suffix}-event-${kind}`);
+    assert.equal(created.status, 201, created.text);
+    events[kind] = created.payload.event;
+    assert.equal(events[kind].ownershipCycleId, cycleId);
+    assert.equal(events[kind].vehicleId, vehicleId);
+  }
+
+  const evidenceBytes = new TextEncoder().encode(`SYNTHETIC ${suffix} DIRECT COST EVIDENCE\n`);
+  const attachment = await callAttachment(state.env, state.finance, events.direct.id,
+    evidenceBytes, `${suffix}-attachment`);
+  assert.equal(attachment.status, 201, attachment.text);
+  const attachmentId = attachment.payload.attachment.id;
+
+  state.raw.prepare(`INSERT INTO inventory_movements
+    (id,item_id,vehicle_id,movement_type,quantity,performed_by,note)
+    VALUES (?,9001,?,'install',1,'مدیریت مصنوعی',?)`)
+    .run(inventoryMovementId, vehicleId, `G01 cycle ${cycleNumber} direct install`);
+  state.raw.prepare(`INSERT INTO inventory_movement_cycles (movement_id,ownership_cycle_id)
+    VALUES (?,?)`).run(inventoryMovementId, cycleId);
+
+  if (cycleNumber === 1) {
+    const { result: mismatched } = await callFreshFinanceForCycle(state, cycleId, "obligationCreate",
+      "/api/r1/g05/finance/obligations", {
+        eventId: events.acquisition.id, obligationType: "vehicle_sale", amountRial: saleRial,
+        partyId: parties.buyer, businessOccurredAt: openedOn,
+        sourceReference: `${suffix.toUpperCase()}-MISMATCH-MUST-FAIL`,
+      }, `${suffix}-obligation-mismatch`);
+    assert.equal(mismatched.status, 409, mismatched.text);
+    assert.equal(mismatched.payload.error.code, "R1_CYCLE_ISOLATION_CONFLICT");
+  }
+
+  const obligationInputs = [
+    ["acquisition", events.acquisition.id, "vehicle_acquisition", purchaseRial, parties.seller, openedOn, null, null],
+    ["direct", events.direct.id, "direct_installed_part", directRial, parties.parts, directOn, attachmentId, inventoryMovementId],
+    ["sale", events.sale.id, "vehicle_sale", saleRial, parties.buyer, soldOn, null, null],
+  ];
+  const obligations = {};
+  for (const [kind, eventId, obligationType, amountRial, partyId, businessOccurredAt,
+    evidenceAttachmentId, movementId] of obligationInputs) {
+    const { result } = await callFreshFinanceForCycle(state, cycleId, "obligationCreate",
+      "/api/r1/g05/finance/obligations", {
+        eventId, obligationType, amountRial, partyId, businessOccurredAt,
+        sourceReference: `${suffix.toUpperCase()}-${kind.toUpperCase()}`,
+        ...(evidenceAttachmentId ? { evidenceAttachmentId, inventoryMovementId: movementId } : {}),
+      }, `${suffix}-obligation-${kind}`);
+    assert.equal(result.status, 201, result.text);
+    obligations[kind] = result.payload.obligation.obligationId;
+  }
+
+  const bankInputs = [
+    ["acquisition", "outflow", purchaseRial, obligations.acquisition],
+    ["direct", "outflow", directRial, obligations.direct],
+    ["sale", "inflow", saleRial, obligations.sale],
+  ];
+  const bankFacts = {};
+  for (const [kind, direction, amountRial] of bankInputs) {
+    const { result } = await callFreshFinanceForCycle(state, cycleId,
+      "syntheticPb01BankFactCreate", "/api/r1/g05/finance/bank-facts", {
+        sourceKind: "SYNTHETIC_PB01", synthetic: true, accountId: "account-pb01",
+        direction, amountRial, postingAt: soldOn,
+        sourceReference: `PB-01-${suffix.toUpperCase()}-${kind.toUpperCase()}`,
+      }, `${suffix}-bank-${kind}`);
+    assert.equal(result.status, 201, result.text);
+    bankFacts[kind] = result.payload.bankFact.id;
+  }
+
+  const allocations = {};
+  for (const [kind, , amountRial, obligationId] of bankInputs) {
+    const read = await readFinancialSpineForCycle(state, cycleId, state.finance);
+    const action = financialAction(read, "allocationCreate");
+    const candidate = action.candidates.find((entry) => entry.bankFactId === bankFacts[kind]
+      && entry.obligationId === obligationId);
+    assert.ok(candidate, `missing same-cycle allocation candidate ${cycleId}/${kind}`);
+    const result = await callJson(state.env, state.finance, "POST", "/api/r1/g05/finance/allocations", {
+      bankFactId: bankFacts[kind], obligationId, allocationCandidateRef: candidate.candidateRef,
+      amountRial, reason: `تسویه مستقل ${suffix}-${kind}`, expectedDecision: action.precondition,
+    }, `${suffix}-allocation-${kind}`);
+    assert.equal(result.status, 201, result.text);
+    allocations[kind] = result.payload.allocation.id;
+  }
+
+  const ready = await readFinancialSpineForCycle(state, cycleId, state.management);
+  assert.equal(ready.payload.totals.effectiveSaleRevenueRial, saleRial);
+  assert.equal(ready.payload.totals.acquisitionCostRial, purchaseRial);
+  assert.equal(ready.payload.totals.directCostRial, directRial);
+  assert.equal(ready.payload.totals.vehicleProfitRial, saleRial - purchaseRial - directRial);
+  const closeAction = financialAction(ready, "closeout");
+  assert.equal(closeAction.enabled, true, JSON.stringify(closeAction.blockers));
+  if (cycleNumber === 1) {
+    const tooEarly = await callJson(state.env, state.management, "POST",
+      `/api/r1/g05/cycles/${cycleId}/closeout`, {
+        closedOn: directOn, expectedDecision: closeAction.precondition,
+      }, `${suffix}-closeout-too-early`);
+    assert.equal(tooEarly.status, 409, tooEarly.text);
+    assert.equal(tooEarly.payload.error.code, "R1_CYCLE_CLOSE_STATE_INVALID");
+    assert.equal(state.raw.prepare("SELECT COUNT(*) AS count FROM r1_g05_closeout_receipts WHERE ownership_cycle_id=?")
+      .get(cycleId).count, 0);
+  }
+  const close = await callJson(state.env, state.management, "POST",
+    `/api/r1/g05/cycles/${cycleId}/closeout`, {
+      closedOn, expectedDecision: closeAction.precondition,
+    }, `${suffix}-closeout`);
+  assert.equal(close.status, 201, close.text);
+  assert.equal(close.payload.receipt.ownershipCycleId, cycleId);
+  assert.equal(close.payload.receipt.vehicleId, vehicleId);
+
+  return {
+    events, attachmentId, obligations, bankFacts, allocations,
+    saleId: state.raw.prepare("SELECT id FROM r1_g01_cycle_sales WHERE ownership_cycle_id=?").get(cycleId).id,
+    closeoutId: close.payload.receipt.id,
+  };
+}
+
+test("G01 / GV-01 completes two immutable VIN-stable cycles with exact isolated economics and source IDs", async () => {
+  const state = setup();
+  const { raw, env, management, finance, operations } = state;
+  const fullVin = "R1GLDNN0000000001";
+  const acquisitionBody = { fullVin, name: "خودروی طلایی G01", openedOn: "2026-01-05" };
+
+  const first = await callJson(env, management, "POST", "/api/r1/g01/vehicle-assets",
+    acquisitionBody, "g01-acquire-cycle-1");
+  assert.equal(first.status, 201, first.text);
+  assert.equal(first.payload.reacquiredExistingAsset, false);
+  assert.equal(first.payload.cycle.number, 1);
+  const vehicleId = first.payload.vehicle.id;
+  const cycle1Id = first.payload.cycle.id;
+
+  const firstReplay = await callJson(env, management, "POST", "/api/r1/g01/vehicle-assets",
+    acquisitionBody, "g01-acquire-cycle-1");
+  assert.equal(firstReplay.status, 201, firstReplay.text);
+  assert.equal(firstReplay.payload.idempotentReplay, true);
+  assert.equal(firstReplay.payload.vehicle.id, vehicleId);
+  assert.equal(firstReplay.payload.cycle.id, cycle1Id);
+
+  const premature = await callJson(env, management, "POST", "/api/r1/g01/vehicle-assets", {
+    fullVin, name: "خودروی طلایی G01", openedOn: "2026-02-01",
+  }, "g01-premature-cycle-2");
+  assert.equal(premature.status, 409, premature.text);
+  assert.equal(premature.payload.error.code, "R1_ACTIVE_CYCLE_EXISTS");
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM vehicle_asset_identities WHERE full_vin=?").get(fullVin).count, 1);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g01_cycle_entries WHERE vehicle_id=?").get(vehicleId).count, 1);
+
+  const cycle1 = await completeG01Cycle(state, {
+    vehicleId, cycleId: cycle1Id, cycleNumber: 1,
+    openedOn: "2026-01-05", directOn: "2026-01-06", soldOn: "2026-01-07", closedOn: "2026-01-10",
+    purchaseRial: 1_000_000_000, directRial: 20_000_000, saleRial: 1_150_000_000,
+    inventoryMovementId: 9201,
+  });
+  const cycle1ClosedRead = await readFinancialSpineForCycle(state, cycle1Id, finance);
+  const cycle1Revision = cycle1ClosedRead.payload.decisionContext.stateRevision;
+
+  const cycle2Parties = {
+    seller: "party-cycle2-seller", parts: "party-cycle2-parts", buyer: "party-cycle2-buyer",
+  };
+  for (const [id, displayName] of [
+    [cycle2Parties.seller, "فروشنده مستقل چرخه دوم"],
+    [cycle2Parties.parts, "تأمین‌کننده مستقل چرخه دوم"],
+    [cycle2Parties.buyer, "خریدار مستقل چرخه دوم"],
+  ]) {
+    raw.prepare(`INSERT INTO contact_entities
+      (id,display_name,entity_group,identity_status,active)
+      VALUES (?,?,'آزمایشی G01','تأییدشده',1)`).run(id, displayName);
+  }
+
+  const second = await callJson(env, management, "POST", "/api/r1/g01/vehicle-assets", {
+    fullVin, name: "خودروی طلایی G01", openedOn: "2026-02-01",
+  }, "g01-acquire-cycle-2");
+  assert.equal(second.status, 201, second.text);
+  assert.equal(second.payload.reacquiredExistingAsset, true);
+  assert.equal(second.payload.vehicle.id, vehicleId);
+  assert.equal(second.payload.cycle.number, 2);
+  const cycle2Id = second.payload.cycle.id;
+  assert.notEqual(cycle2Id, cycle1Id);
+
+  const cycle2 = await completeG01Cycle(state, {
+    vehicleId, cycleId: cycle2Id, cycleNumber: 2,
+    openedOn: "2026-02-01", directOn: "2026-02-02", soldOn: "2026-02-03", closedOn: "2026-02-06",
+    purchaseRial: 1_100_000_000, directRial: 30_000_000, saleRial: 1_300_000_000,
+    inventoryMovementId: 9202, parties: cycle2Parties,
+  });
+
+  const economics = raw.prepare(`SELECT ownership_cycle_id,cycle_number,effective_sale_revenue_rial,
+      acquisition_cost_rial,direct_cost_rial,vehicle_profit_rial,party_balance_residual_rial,
+      inventory_effect_count,completeness_state,sale_id,closeout_id
+    FROM r1_g01_cycle_economics_v1 WHERE vehicle_id=? ORDER BY cycle_number`).all(vehicleId);
+  assert.deepEqual(economics.map((row) => ({ ...row })), [
+    {
+      ownership_cycle_id: cycle1Id, cycle_number: 1, effective_sale_revenue_rial: 1_150_000_000,
+      acquisition_cost_rial: 1_000_000_000, direct_cost_rial: 20_000_000,
+      vehicle_profit_rial: 130_000_000, party_balance_residual_rial: 0,
+      inventory_effect_count: 1, completeness_state: "COMPLETE",
+      sale_id: cycle1.saleId, closeout_id: cycle1.closeoutId,
+    },
+    {
+      ownership_cycle_id: cycle2Id, cycle_number: 2, effective_sale_revenue_rial: 1_300_000_000,
+      acquisition_cost_rial: 1_100_000_000, direct_cost_rial: 30_000_000,
+      vehicle_profit_rial: 170_000_000, party_balance_residual_rial: 0,
+      inventory_effect_count: 1, completeness_state: "COMPLETE",
+      sale_id: cycle2.saleId, closeout_id: cycle2.closeoutId,
+    },
+  ]);
+
+  const lifetime = raw.prepare(`SELECT vehicle_id,full_vin,ownership_cycle_id,cycle_number,status,sale_id,closeout_id
+    FROM r1_g01_lifetime_dossier_v1 WHERE vehicle_id=? ORDER BY cycle_number`).all(vehicleId);
+  assert.equal(new Set(lifetime.map((row) => row.vehicle_id)).size, 1);
+  assert.deepEqual(lifetime.map((row) => [row.full_vin, row.ownership_cycle_id, row.cycle_number, row.status]), [
+    [fullVin, cycle1Id, 1, "بسته"], [fullVin, cycle2Id, 2, "بسته"],
+  ]);
+  assert.equal(new Set(lifetime.map((row) => row.sale_id)).size, 2);
+  assert.equal(new Set(lifetime.map((row) => row.closeout_id)).size, 2);
+
+  const sourceRows = raw.prepare(`SELECT ownership_cycle_id,event_id,task_id,obligation_id,bank_fact_id,
+      allocation_id,inventory_movement_id,evidence_attachment_id,sale_id,closeout_id,economic_source_identity
+    FROM r1_g01_cycle_source_trace_v1 WHERE vehicle_id=? ORDER BY cycle_number,economic_role`).all(vehicleId);
+  const sourceSets = new Map([cycle1Id, cycle2Id].map((cycleId) => [cycleId, new Set()]));
+  for (const row of sourceRows) {
+    for (const [kind, value] of Object.entries(row)) {
+      if (kind === "ownership_cycle_id" || value == null) continue;
+      sourceSets.get(row.ownership_cycle_id).add(`${kind}:${value}`);
+    }
+  }
+  assert.equal(sourceRows.filter((row) => row.ownership_cycle_id === cycle1Id).length, 3);
+  assert.equal(sourceRows.filter((row) => row.ownership_cycle_id === cycle2Id).length, 3);
+  assert.deepEqual([...sourceSets.get(cycle1Id)].filter((value) => sourceSets.get(cycle2Id).has(value)), []);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g01_bank_fact_cycles WHERE ownership_cycle_id=?").get(cycle1Id).count, 3);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM r1_g01_bank_fact_cycles WHERE ownership_cycle_id=?").get(cycle2Id).count, 3);
+
+  const cycle1AfterCycle2 = await readFinancialSpineForCycle(state, cycle1Id, finance);
+  assert.equal(cycle1AfterCycle2.payload.totals.vehicleProfitRial, 130_000_000);
+  assert.equal(cycle1AfterCycle2.payload.decisionContext.stateRevision, cycle1Revision);
+  const cycle2Read = await readFinancialSpineForCycle(state, cycle2Id, finance);
+  assert.equal(cycle2Read.payload.totals.vehicleProfitRial, 170_000_000);
+  assert.deepEqual(new Set(cycle1AfterCycle2.payload.trace.map((row) => row.ownershipCycleId)), new Set([cycle1Id]));
+  assert.deepEqual(new Set(cycle2Read.payload.trace.map((row) => row.ownershipCycleId)), new Set([cycle2Id]));
+  assert.equal(cycle1AfterCycle2.payload.trace.find((row) => row.economicRole === "sale_revenue").saleId, cycle1.saleId);
+  assert.equal(cycle2Read.payload.trace.find((row) => row.economicRole === "sale_revenue").saleId, cycle2.saleId);
+  assert.ok(cycle1AfterCycle2.payload.trace.every((row) => Number.isSafeInteger(row.taskId)));
+  assert.ok(cycle2Read.payload.trace.every((row) => Number.isSafeInteger(row.taskId)));
+
+  assert.throws(() => raw.prepare(`UPDATE vehicle_ownership_cycles
+    SET closed_on=NULL,status='فعال' WHERE id=?`).run(cycle1Id), /R1_G01_CLOSED_CYCLE_IMMUTABLE/);
+  assert.throws(() => raw.prepare("UPDATE vehicle_asset_identities SET full_vin='R1GLDNN0000000002' WHERE vehicle_id=?")
+    .run(vehicleId), /R1_G01_VEHICLE_IDENTITY_IMMUTABLE/);
+  assert.throws(() => raw.prepare("DELETE FROM vehicle_asset_identities WHERE vehicle_id=?")
+    .run(vehicleId), /R1_G01_VEHICLE_IDENTITY_IMMUTABLE/);
+  assert.throws(() => raw.prepare("UPDATE task_cycles SET ownership_cycle_id=? WHERE task_id=?")
+    .run(cycle2Id, cycle1.events.acquisition.task.id), /R1_G01_TASK_CYCLE_LINK_IMMUTABLE/);
+  assert.throws(() => raw.prepare("UPDATE tasks SET status='REOPENED' WHERE id=?")
+    .run(cycle1.events.acquisition.task.id), /R1_G05_POST_CLOSE_MUTATION_FORBIDDEN/);
+  assert.throws(() => raw.prepare("UPDATE inventory_movements SET quantity=2 WHERE id=?")
+    .run(9201), /R1_G05_POST_CLOSE_MUTATION_FORBIDDEN/);
+  assert.throws(() => raw.prepare("UPDATE domain_records SET status='REOPENED' WHERE id=?")
+    .run(cycle1.events.acquisition.id), /R1_G05_POST_CLOSE_MUTATION_FORBIDDEN/);
+  assert.throws(() => raw.prepare("UPDATE r1_g01_bank_fact_cycles SET ownership_cycle_id=? WHERE bank_fact_id=?")
+    .run(cycle2Id, cycle1.bankFacts.acquisition), /R1_G01_BANK_FACT_CYCLE_IMMUTABLE/);
+  assert.throws(() => raw.prepare(`INSERT INTO finance_obligation_cycles_v2
+    (obligation_id,ownership_cycle_id,attributed_amount_rial,attribution_state)
+    VALUES (?,'cycle-other',NULL,'linked')`).run(cycle1.obligations.acquisition),
+  /R1_G01_OBLIGATION_CROSS_CYCLE_FORBIDDEN/);
+  assert.throws(() => raw.prepare(`INSERT INTO vehicle_ownership_cycles
+    (id,vehicle_id,cycle_number,cycle_type,opened_on,status,created_by_user_id,created_by)
+    VALUES ('g01-legacy-bypass-cycle',?,3,'مالکیتی','2026-03-01','فعال',?,?)`)
+    .run(vehicleId, management.id, "مدیر مصنوعی"), /R1_G01_LEGACY_CYCLE_CREATION_FORBIDDEN/);
+
+  raw.prepare(`INSERT INTO finance_idempotency_receipts_v2
+    (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
+    VALUES ('g01-lineage-obligation-receipt','test.g01.lineage.obligation','g01-lineage-obligation',
+      'g01-lineage-obligation','pending',?)`).run(finance.id);
+  assert.throws(() => raw.prepare(`INSERT INTO finance_obligations_v2
+    (id,record_kind,direction,effect_type,obligation_type,amount_rial,currency,recognition_state,
+     party_resolution_state,cycle_scope_state,business_occurred_at,due_at,sensitivity,revision,
+     idempotency_receipt_id,source_type,source_reference,source_hash,reversal_of_obligation_id,
+     supersedes_obligation_id,correction_reason,created_by_subject_id)
+    SELECT 'g01-post-close-obligation-reversal',record_kind,direction,'reversal',obligation_type,
+      amount_rial,currency,'reversed',party_resolution_state,cycle_scope_state,business_occurred_at,
+      due_at,sensitivity,0,'g01-lineage-obligation-receipt','test.g01.lineage',
+      'post-close reversal must fail','g01-lineage-obligation',id,NULL,'post-close must fail',?
+    FROM finance_obligations_v2 WHERE id=?`)
+    .run(finance.id, cycle1.obligations.acquisition), /R1_G05_POST_CLOSE_MUTATION_FORBIDDEN/);
+
+  raw.prepare(`INSERT INTO finance_idempotency_receipts_v2
+    (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
+    VALUES ('g01-lineage-bank-receipt','test.g01.lineage.bank','g01-lineage-bank',
+      'g01-lineage-bank','pending',?)`).run(finance.id);
+  assert.throws(() => raw.prepare(`INSERT INTO finance_bank_facts_v2
+    (id,financial_account_id,direction,effect_type,amount_rial,currency,posting_at,source_type,
+     source_reference,source_artifact_hash,source_row_key,source_row_hash,source_identity_key,
+     source_fingerprint,parser_name,parser_version,privacy_class,record_state,revision,
+     idempotency_receipt_id,reversal_of_bank_fact_id,supersedes_bank_fact_id,created_by_subject_id)
+    SELECT 'g01-post-close-bank-reversal',financial_account_id,
+      CASE direction WHEN 'inflow' THEN 'outflow' ELSE 'inflow' END,'reversal',amount_rial,currency,
+      posting_at,'test.g01.lineage','post-close reversal must fail',NULL,NULL,NULL,
+      'g01:post-close-bank-reversal','g01-post-close-bank-reversal',NULL,NULL,privacy_class,'active',0,
+      'g01-lineage-bank-receipt',id,NULL,?
+    FROM finance_bank_facts_v2 WHERE id=?`)
+    .run(finance.id, cycle1.bankFacts.acquisition), /R1_G05_POST_CLOSE_MUTATION_FORBIDDEN/);
+  raw.prepare(`INSERT INTO finance_idempotency_receipts_v2
+    (id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
+    VALUES ('g01-cross-cycle-receipt','test.g01.cross-cycle','g01-cross-cycle','g01-cross-cycle','pending',?)`)
+    .run(finance.id);
+  assert.throws(() => raw.prepare(`INSERT INTO finance_allocations_v2
+    (id,bank_fact_id,obligation_id,effect_type,amount_rial,currency,record_state,reason,revision,
+     idempotency_receipt_id,created_by_subject_id)
+    VALUES ('g01-cross-cycle-allocation',?,?,'apply',1,'IRR','active','must fail',0,
+      'g01-cross-cycle-receipt',?)`)
+    .run(cycle1.bankFacts.acquisition, cycle2.obligations.acquisition, finance.id),
+  /R1_G01_ALLOCATION_CROSS_CYCLE_FORBIDDEN/);
+  assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2 WHERE id='g01-cross-cycle-allocation'").get().count, 0);
+
+  const dossier = await callJson(env, management, "GET", `/api/r1/g01/vehicles/${vehicleId}/dossier`);
+  assert.equal(dossier.status, 200, dossier.text);
+  assert.equal(dossier.payload.schemaVersion, "r1-g01-lifetime-dossier-v1");
+  assert.equal(dossier.payload.vehicle.id, vehicleId);
+  assert.deepEqual(dossier.payload.cycles.map((row) => [row.id, row.number]), [[cycle1Id, 1], [cycle2Id, 2]]);
+  assert.equal(JSON.stringify(dossier.payload).includes("vehicleProfitRial"), false);
+  assert.equal(JSON.stringify(dossier.payload).includes("amountRial"), false);
+
+  grantScope(raw, "membership-subject-operations", "vehicle", vehicleId);
+  const operationsDossier = await callJson(env, operations, "GET", `/api/r1/g01/vehicles/${vehicleId}/dossier`);
+  assert.equal(operationsDossier.status, 200, operationsDossier.text);
+  assert.equal(operationsDossier.text.includes("130000000"), false);
+  assert.equal(operationsDossier.text.includes("170000000"), false);
+  const operationsFinance = await callJson(env, operations, "GET", `/api/r1/g05/cycles/${cycle1Id}/financial-spine`);
+  assert.equal(operationsFinance.status, 403, operationsFinance.text);
+  assertNoProtectedLeak(operationsFinance, [cycle1Id, cycle1.saleId, "130000000"]);
+
+  const vehicleFinance = seedIdentity(raw, "subject-finance-vehicle-g01", "مالی دامنه خودرو G01",
+    R1_G05_ROLES.FINANCE, [["vehicle", vehicleId]]);
+  const vehicleFinanceDossier = await callJson(env, vehicleFinance, "GET",
+    `/api/r1/g01/vehicles/${vehicleId}/dossier`);
+  assert.equal(vehicleFinanceDossier.status, 200, vehicleFinanceDossier.text);
+  assert.equal(vehicleFinanceDossier.payload.cycles.length, 2);
+  for (const cycle of vehicleFinanceDossier.payload.cycles) {
+    const scopedSpine = await callJson(env, vehicleFinance, "GET", cycle.financialSpineUrl);
+    assert.equal(scopedSpine.status, 200, scopedSpine.text);
+    assert.equal(scopedSpine.payload.ownershipCycleId, cycle.id);
+    const scopedReceipt = await callJson(env, vehicleFinance, "GET", cycle.closeoutReceiptUrl);
+    assert.equal(scopedReceipt.status, 200, scopedReceipt.text);
+    assert.equal(scopedReceipt.payload.receipt.ownershipCycleId, cycle.id);
+  }
+
+  const token = "synthetic-g01-management-session";
+  raw.prepare("INSERT INTO auth_sessions (token_hash,person_id,expires_at) VALUES (?,?,?)")
+    .run(createHash("sha256").update(token).digest("base64url"), management.id, "2099-01-01T00:00:00.000Z");
+  const workerDossier = await worker.fetch(new Request(`https://candidate.test/api/r1/g01/vehicles/${vehicleId}/dossier`, {
+    headers: { cookie: `parsacar_session=${token}` },
+  }), env, { waitUntil() {} });
+  assert.equal(workerDossier.status, 200);
+  assert.equal((await workerDossier.json()).cycles.length, 2);
+  const crossOrigin = await worker.fetch(new Request("https://candidate.test/api/r1/g01/vehicle-assets", {
+    method: "POST", headers: {
+      cookie: `parsacar_session=${token}`, origin: "https://cross-origin.invalid", "content-type": "application/json",
+    }, body: JSON.stringify(acquisitionBody),
+  }), env, { waitUntil() {} });
+  assert.equal(crossOrigin.status, 403);
+  assert.equal((await crossOrigin.json()).error.code, "R1_INVALID_ORIGIN");
+
+  assert.deepEqual(raw.prepare("PRAGMA foreign_key_check").all(), []);
+  assert.equal(raw.prepare("PRAGMA quick_check").get().quick_check, "ok");
 });
