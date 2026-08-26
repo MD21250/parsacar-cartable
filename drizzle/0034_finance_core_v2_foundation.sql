@@ -415,7 +415,7 @@ CREATE TRIGGER IF NOT EXISTS `finance_accounts_v2_lineage_insert_guard`
 BEFORE INSERT ON `finance_accounts_v2`
 WHEN NEW.supersedes_account_id IS NOT NULL
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_accounts_v2 original
     WHERE original.id=NEW.supersedes_account_id
       AND original.canonical_identity_key=NEW.canonical_identity_key
@@ -423,25 +423,25 @@ BEGIN
       AND original.legal_owner_party_id=NEW.legal_owner_party_id
       AND original.currency=NEW.currency
       AND original.privacy_class=NEW.privacy_class
-  ) THEN RAISE(ABORT,'incompatible financial account supersession lineage') END;
-  SELECT CASE WHEN EXISTS (
+  ) THEN RAISE(ABORT,'incompatible financial account supersession lineage') END);
+  SELECT (CASE WHEN EXISTS (
     SELECT 1 FROM finance_accounts_v2 successor
     WHERE successor.supersedes_account_id=NEW.supersedes_account_id
-  ) THEN RAISE(ABORT,'financial account predecessor already has canonical replacement') END;
+  ) THEN RAISE(ABORT,'financial account predecessor already has canonical replacement') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_accounts_v2_current_identity_insert_guard`
 BEFORE INSERT ON `finance_accounts_v2`
 BEGIN
-  SELECT CASE WHEN NEW.supersedes_account_id IS NULL AND EXISTS (
+  SELECT (CASE WHEN NEW.supersedes_account_id IS NULL AND EXISTS (
     SELECT 1 FROM finance_accounts_v2 existing
     WHERE existing.canonical_identity_key=NEW.canonical_identity_key
-  ) THEN RAISE(ABORT,'financial account canonical identity already exists') END;
-  SELECT CASE WHEN NEW.supersedes_account_id IS NULL AND NEW.identifier_fingerprint IS NOT NULL AND EXISTS (
+  ) THEN RAISE(ABORT,'financial account canonical identity already exists') END);
+  SELECT (CASE WHEN NEW.supersedes_account_id IS NULL AND NEW.identifier_fingerprint IS NOT NULL AND EXISTS (
     SELECT 1 FROM finance_accounts_v2 existing
     WHERE existing.identifier_fingerprint=NEW.identifier_fingerprint
-  ) THEN RAISE(ABORT,'financial account identifier fingerprint already exists') END;
-  SELECT CASE WHEN NEW.supersedes_account_id IS NOT NULL AND EXISTS (
+  ) THEN RAISE(ABORT,'financial account identifier fingerprint already exists') END);
+  SELECT (CASE WHEN NEW.supersedes_account_id IS NOT NULL AND EXISTS (
     SELECT 1 FROM finance_accounts_v2 existing
     WHERE existing.canonical_identity_key=NEW.canonical_identity_key
       AND existing.id<>NEW.supersedes_account_id
@@ -449,12 +449,12 @@ BEGIN
         SELECT 1 FROM finance_accounts_v2 successor
         WHERE successor.supersedes_account_id=existing.id
       )
-  ) THEN RAISE(ABORT,'financial account canonical identity has another current record') END;
-  SELECT CASE WHEN NEW.supersedes_account_id IS NOT NULL AND NEW.identifier_fingerprint IS NOT NULL AND EXISTS (
+  ) THEN RAISE(ABORT,'financial account canonical identity has another current record') END);
+  SELECT (CASE WHEN NEW.supersedes_account_id IS NOT NULL AND NEW.identifier_fingerprint IS NOT NULL AND EXISTS (
     SELECT 1 FROM finance_accounts_v2 existing
     WHERE existing.identifier_fingerprint=NEW.identifier_fingerprint
       AND existing.canonical_identity_key<>NEW.canonical_identity_key
-  ) THEN RAISE(ABORT,'financial account fingerprint conflicts with current identity') END;
+  ) THEN RAISE(ABORT,'financial account fingerprint conflicts with current identity') END);
 END;
 
 -- Privacy is a storage boundary, not a presentation hint. A fact inherits the
@@ -463,19 +463,19 @@ END;
 CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_privacy_insert_guard`
 BEFORE INSERT ON `finance_bank_facts_v2`
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_accounts_v2
     WHERE id=NEW.financial_account_id AND privacy_class=NEW.privacy_class
-  ) THEN RAISE(ABORT,'bank fact privacy must match financial account') END;
+  ) THEN RAISE(ABORT,'bank fact privacy must match financial account') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_privacy_update_guard`
 BEFORE UPDATE OF `financial_account_id`,`privacy_class` ON `finance_bank_facts_v2`
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_accounts_v2
     WHERE id=NEW.financial_account_id AND privacy_class=NEW.privacy_class
-  ) THEN RAISE(ABORT,'bank fact privacy must match financial account') END;
+  ) THEN RAISE(ABORT,'bank fact privacy must match financial account') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_accounts_v2_privacy_update_guard`
@@ -489,12 +489,12 @@ BEGIN SELECT RAISE(ABORT,'financial account privacy conflicts with bank facts');
 CREATE TRIGGER IF NOT EXISTS `finance_allocations_v2_privacy_insert_guard`
 BEFORE INSERT ON `finance_allocations_v2`
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1
     FROM finance_bank_facts_v2 b
     JOIN finance_obligations_v2 o ON o.id=NEW.obligation_id
     WHERE b.id=NEW.bank_fact_id AND b.privacy_class=o.sensitivity
-  ) THEN RAISE(ABORT,'allocation privacy boundary mismatch') END;
+  ) THEN RAISE(ABORT,'allocation privacy boundary mismatch') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_obligations_v2_privacy_update_guard`
@@ -510,19 +510,19 @@ BEGIN SELECT RAISE(ABORT,'obligation privacy conflicts with allocations'); END;
 CREATE TRIGGER IF NOT EXISTS `finance_obligation_private_details_v2_parent_insert_guard`
 BEFORE INSERT ON `finance_obligation_private_details_v2`
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_obligations_v2
     WHERE id=NEW.obligation_id AND sensitivity='manager_private'
-  ) THEN RAISE(ABORT,'private finance detail requires manager-private obligation') END;
+  ) THEN RAISE(ABORT,'private finance detail requires manager-private obligation') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_obligation_private_details_v2_parent_update_guard`
 BEFORE UPDATE OF `obligation_id` ON `finance_obligation_private_details_v2`
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_obligations_v2
     WHERE id=NEW.obligation_id AND sensitivity='manager_private'
-  ) THEN RAISE(ABORT,'private finance detail requires manager-private obligation') END;
+  ) THEN RAISE(ABORT,'private finance detail requires manager-private obligation') END);
 END;
 
 -- Canonical identity and economic fields are append-only. Corrections create a
@@ -596,18 +596,18 @@ CREATE TRIGGER IF NOT EXISTS `finance_obligations_v2_terminal_state_insert_guard
 BEFORE INSERT ON `finance_obligations_v2`
 WHEN NEW.recognition_state IN ('settled','superseded','reversed')
 BEGIN
-  SELECT CASE WHEN NEW.recognition_state IN ('superseded','reversed')
-    THEN RAISE(ABORT,'terminal obligation state requires canonical lineage') END;
-  SELECT CASE WHEN NEW.recognition_state='settled'
+  SELECT (CASE WHEN NEW.recognition_state IN ('superseded','reversed')
+    THEN RAISE(ABORT,'terminal obligation state requires canonical lineage') END);
+  SELECT (CASE WHEN NEW.recognition_state='settled'
       AND (NEW.effect_type='reversal' OR NEW.amount_rial<>0)
-    THEN RAISE(ABORT,'obligation settlement requires zero outstanding') END;
+    THEN RAISE(ABORT,'obligation settlement requires zero outstanding') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_obligations_v2_terminal_state_update_guard`
 BEFORE UPDATE OF `recognition_state` ON `finance_obligations_v2`
 WHEN NEW.recognition_state<>OLD.recognition_state
 BEGIN
-  SELECT CASE WHEN NEW.recognition_state='settled' AND (
+  SELECT (CASE WHEN NEW.recognition_state='settled' AND (
     NEW.effect_type='reversal' OR NEW.amount_rial<>COALESCE((
       SELECT SUM(CASE WHEN allocation.effect_type='apply' THEN allocation.amount_rial ELSE -allocation.amount_rial END)
       FROM finance_allocations_v2 allocation
@@ -620,22 +620,22 @@ BEGIN
              OR successor.reversal_of_bank_fact_id=bank_fact.id
         )
     ),0)
-  ) THEN RAISE(ABORT,'obligation settlement requires zero outstanding') END;
-  SELECT CASE WHEN NEW.recognition_state='reversed' AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'obligation settlement requires zero outstanding') END);
+  SELECT (CASE WHEN NEW.recognition_state='reversed' AND NOT EXISTS (
     SELECT 1 FROM finance_obligations_v2 successor
     WHERE successor.reversal_of_obligation_id=OLD.id AND successor.effect_type='reversal'
-  ) THEN RAISE(ABORT,'reversed obligation state requires canonical reversal') END;
-  SELECT CASE WHEN NEW.recognition_state='superseded' AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'reversed obligation state requires canonical reversal') END);
+  SELECT (CASE WHEN NEW.recognition_state='superseded' AND NOT EXISTS (
     SELECT 1 FROM finance_obligations_v2 successor
     WHERE successor.supersedes_obligation_id=OLD.id AND successor.effect_type='correction'
-  ) THEN RAISE(ABORT,'superseded obligation state requires canonical successor') END;
+  ) THEN RAISE(ABORT,'superseded obligation state requires canonical successor') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_obligations_v2_lineage_insert_guard`
 BEFORE INSERT ON `finance_obligations_v2`
 WHEN NEW.reversal_of_obligation_id IS NOT NULL OR NEW.supersedes_obligation_id IS NOT NULL
 BEGIN
-  SELECT CASE WHEN NEW.reversal_of_obligation_id IS NOT NULL AND NOT EXISTS (
+  SELECT (CASE WHEN NEW.reversal_of_obligation_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM finance_obligations_v2 original
     WHERE original.id=NEW.reversal_of_obligation_id
       AND original.effect_type IN ('recognition','correction')
@@ -645,8 +645,8 @@ BEGIN
       AND original.amount_rial=NEW.amount_rial
       AND original.currency=NEW.currency
       AND original.sensitivity=NEW.sensitivity
-  ) THEN RAISE(ABORT,'incompatible obligation reversal lineage') END;
-  SELECT CASE WHEN NEW.supersedes_obligation_id IS NOT NULL AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'incompatible obligation reversal lineage') END);
+  SELECT (CASE WHEN NEW.supersedes_obligation_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM finance_obligations_v2 original
     WHERE original.id=NEW.supersedes_obligation_id
       AND original.effect_type IN ('recognition','correction')
@@ -655,12 +655,12 @@ BEGIN
       AND original.obligation_type=NEW.obligation_type
       AND original.currency=NEW.currency
       AND original.sensitivity=NEW.sensitivity
-  ) THEN RAISE(ABORT,'incompatible obligation supersession lineage') END;
-  SELECT CASE WHEN EXISTS (
+  ) THEN RAISE(ABORT,'incompatible obligation supersession lineage') END);
+  SELECT (CASE WHEN EXISTS (
     SELECT 1 FROM finance_obligations_v2 successor
     WHERE successor.reversal_of_obligation_id=COALESCE(NEW.reversal_of_obligation_id,NEW.supersedes_obligation_id)
        OR successor.supersedes_obligation_id=COALESCE(NEW.reversal_of_obligation_id,NEW.supersedes_obligation_id)
-  ) THEN RAISE(ABORT,'obligation predecessor already has canonical replacement') END;
+  ) THEN RAISE(ABORT,'obligation predecessor already has canonical replacement') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_terminal_state_insert_guard`
@@ -671,23 +671,23 @@ BEGIN SELECT RAISE(ABORT,'superseded bank fact state requires canonical successo
 CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_source_identity_insert_guard`
 BEFORE INSERT ON `finance_bank_facts_v2`
 BEGIN
-  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NULL AND EXISTS (
+  SELECT (CASE WHEN NEW.supersedes_bank_fact_id IS NULL AND EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 existing
     WHERE existing.source_identity_key=NEW.source_identity_key
-  ) THEN RAISE(ABORT,'bank source identity already has canonical interpretation') END;
-  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NULL AND EXISTS (
+  ) THEN RAISE(ABORT,'bank source identity already has canonical interpretation') END);
+  SELECT (CASE WHEN NEW.supersedes_bank_fact_id IS NULL AND EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 existing
     WHERE NEW.source_artifact_hash IS NOT NULL
       AND NEW.source_row_key IS NOT NULL
       AND existing.financial_account_id=NEW.financial_account_id
       AND existing.source_artifact_hash=NEW.source_artifact_hash
       AND existing.source_row_key=NEW.source_row_key
-  ) THEN RAISE(ABORT,'bank source row already has canonical interpretation') END;
-  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NULL AND EXISTS (
+  ) THEN RAISE(ABORT,'bank source row already has canonical interpretation') END);
+  SELECT (CASE WHEN NEW.supersedes_bank_fact_id IS NULL AND EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 existing
     WHERE existing.source_fingerprint=NEW.source_fingerprint
-  ) THEN RAISE(ABORT,'bank source fingerprint already has canonical interpretation') END;
-  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NOT NULL AND EXISTS (
+  ) THEN RAISE(ABORT,'bank source fingerprint already has canonical interpretation') END);
+  SELECT (CASE WHEN NEW.supersedes_bank_fact_id IS NOT NULL AND EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 existing
     WHERE existing.source_identity_key=NEW.source_identity_key
       AND existing.id<>NEW.supersedes_bank_fact_id
@@ -697,12 +697,12 @@ BEGIN
         WHERE successor.supersedes_bank_fact_id=existing.id
            OR successor.reversal_of_bank_fact_id=existing.id
       )
-  ) THEN RAISE(ABORT,'bank source identity has another effective interpretation') END;
-  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NOT NULL AND EXISTS (
+  ) THEN RAISE(ABORT,'bank source identity has another effective interpretation') END);
+  SELECT (CASE WHEN NEW.supersedes_bank_fact_id IS NOT NULL AND EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 existing
     WHERE existing.source_fingerprint=NEW.source_fingerprint
       AND existing.source_identity_key<>NEW.source_identity_key
-  ) THEN RAISE(ABORT,'bank source fingerprint belongs to another source identity') END;
+  ) THEN RAISE(ABORT,'bank source fingerprint belongs to another source identity') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_terminal_state_update_guard`
@@ -718,7 +718,7 @@ CREATE TRIGGER IF NOT EXISTS `finance_bank_facts_v2_lineage_insert_guard`
 BEFORE INSERT ON `finance_bank_facts_v2`
 WHEN NEW.reversal_of_bank_fact_id IS NOT NULL OR NEW.supersedes_bank_fact_id IS NOT NULL
 BEGIN
-  SELECT CASE WHEN NEW.reversal_of_bank_fact_id IS NOT NULL AND NOT EXISTS (
+  SELECT (CASE WHEN NEW.reversal_of_bank_fact_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 original
     WHERE original.id=NEW.reversal_of_bank_fact_id
       AND original.effect_type IN ('posting','credit')
@@ -727,8 +727,8 @@ BEGIN
       AND original.amount_rial=NEW.amount_rial
       AND original.direction<>NEW.direction
       AND original.privacy_class=NEW.privacy_class
-  ) THEN RAISE(ABORT,'incompatible bank fact reversal lineage') END;
-  SELECT CASE WHEN NEW.supersedes_bank_fact_id IS NOT NULL AND (
+  ) THEN RAISE(ABORT,'incompatible bank fact reversal lineage') END);
+  SELECT (CASE WHEN NEW.supersedes_bank_fact_id IS NOT NULL AND (
     NEW.effect_type='reversal' OR NOT EXISTS (
       SELECT 1 FROM finance_bank_facts_v2 original
       WHERE original.id=NEW.supersedes_bank_fact_id
@@ -742,12 +742,12 @@ BEGIN
         AND original.source_artifact_hash IS NEW.source_artifact_hash
         AND original.source_row_key IS NEW.source_row_key
     )
-  ) THEN RAISE(ABORT,'incompatible bank fact supersession lineage') END;
-  SELECT CASE WHEN EXISTS (
+  ) THEN RAISE(ABORT,'incompatible bank fact supersession lineage') END);
+  SELECT (CASE WHEN EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 successor
     WHERE successor.reversal_of_bank_fact_id=COALESCE(NEW.reversal_of_bank_fact_id,NEW.supersedes_bank_fact_id)
        OR successor.supersedes_bank_fact_id=COALESCE(NEW.reversal_of_bank_fact_id,NEW.supersedes_bank_fact_id)
-  ) THEN RAISE(ABORT,'bank fact predecessor already has canonical replacement') END;
+  ) THEN RAISE(ABORT,'bank fact predecessor already has canonical replacement') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_open_commitments_v2_terminal_state_insert_guard`
@@ -759,21 +759,21 @@ CREATE TRIGGER IF NOT EXISTS `finance_open_commitments_v2_terminal_state_update_
 BEFORE UPDATE OF `status` ON `finance_open_commitments_v2`
 WHEN NEW.status<>OLD.status
 BEGIN
-  SELECT CASE WHEN NEW.status='reversed' AND NOT EXISTS (
+  SELECT (CASE WHEN NEW.status='reversed' AND NOT EXISTS (
     SELECT 1 FROM finance_open_commitments_v2 successor
     WHERE successor.reversal_of_commitment_id=OLD.id
-  ) THEN RAISE(ABORT,'reversed commitment state requires canonical reversal') END;
-  SELECT CASE WHEN NEW.status='superseded' AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'reversed commitment state requires canonical reversal') END);
+  SELECT (CASE WHEN NEW.status='superseded' AND NOT EXISTS (
     SELECT 1 FROM finance_open_commitments_v2 successor
     WHERE successor.supersedes_commitment_id=OLD.id
-  ) THEN RAISE(ABORT,'superseded commitment state requires canonical successor') END;
+  ) THEN RAISE(ABORT,'superseded commitment state requires canonical successor') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_open_commitments_v2_lineage_insert_guard`
 BEFORE INSERT ON `finance_open_commitments_v2`
 WHEN NEW.reversal_of_commitment_id IS NOT NULL OR NEW.supersedes_commitment_id IS NOT NULL
 BEGIN
-  SELECT CASE WHEN NEW.reversal_of_commitment_id IS NOT NULL AND NOT EXISTS (
+  SELECT (CASE WHEN NEW.reversal_of_commitment_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM finance_open_commitments_v2 original
     WHERE original.id=NEW.reversal_of_commitment_id
       AND original.commitment_type=NEW.commitment_type
@@ -782,20 +782,20 @@ BEGIN
       AND original.currency=NEW.currency
       AND original.party_id IS NEW.party_id
       AND original.sensitivity=NEW.sensitivity
-  ) THEN RAISE(ABORT,'incompatible commitment reversal lineage') END;
-  SELECT CASE WHEN NEW.supersedes_commitment_id IS NOT NULL AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'incompatible commitment reversal lineage') END);
+  SELECT (CASE WHEN NEW.supersedes_commitment_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM finance_open_commitments_v2 original
     WHERE original.id=NEW.supersedes_commitment_id
       AND original.commitment_type=NEW.commitment_type
       AND original.currency=NEW.currency
       AND original.party_id IS NEW.party_id
       AND original.sensitivity=NEW.sensitivity
-  ) THEN RAISE(ABORT,'incompatible commitment supersession lineage') END;
-  SELECT CASE WHEN EXISTS (
+  ) THEN RAISE(ABORT,'incompatible commitment supersession lineage') END);
+  SELECT (CASE WHEN EXISTS (
     SELECT 1 FROM finance_open_commitments_v2 successor
     WHERE successor.reversal_of_commitment_id=COALESCE(NEW.reversal_of_commitment_id,NEW.supersedes_commitment_id)
        OR successor.supersedes_commitment_id=COALESCE(NEW.reversal_of_commitment_id,NEW.supersedes_commitment_id)
-  ) THEN RAISE(ABORT,'commitment predecessor already has canonical replacement') END;
+  ) THEN RAISE(ABORT,'commitment predecessor already has canonical replacement') END);
 END;
 
 -- Prevent allocation overflow while preserving non-negative money. Reversals are
@@ -803,7 +803,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS `finance_allocations_v2_effective_reference_insert_guard`
 BEFORE INSERT ON `finance_allocations_v2`
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 bank_fact
     WHERE bank_fact.id=NEW.bank_fact_id
       AND bank_fact.effect_type<>'reversal'
@@ -812,8 +812,8 @@ BEGIN
         WHERE successor.supersedes_bank_fact_id=bank_fact.id
            OR successor.reversal_of_bank_fact_id=bank_fact.id
       )
-  ) THEN RAISE(ABORT,'allocation requires effective bank fact') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'allocation requires effective bank fact') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_obligations_v2 obligation
     WHERE obligation.id=NEW.obligation_id
       AND obligation.effect_type<>'reversal'
@@ -822,15 +822,15 @@ BEGIN
         WHERE successor.supersedes_obligation_id=obligation.id
            OR successor.reversal_of_obligation_id=obligation.id
       )
-  ) THEN RAISE(ABORT,'allocation requires effective obligation') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'allocation requires effective obligation') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1
     FROM finance_bank_facts_v2 bank_fact
     JOIN finance_obligations_v2 obligation ON obligation.id=NEW.obligation_id
     WHERE bank_fact.id=NEW.bank_fact_id
       AND ((bank_fact.direction='inflow' AND obligation.direction='receivable')
         OR (bank_fact.direction='outflow' AND obligation.direction='payable'))
-  ) THEN RAISE(ABORT,'allocation direction incompatible with obligation') END;
+  ) THEN RAISE(ABORT,'allocation direction incompatible with obligation') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_allocations_v2_settled_obligation_insert_guard`
@@ -840,7 +840,7 @@ WHEN EXISTS (
   WHERE o.id=NEW.obligation_id AND o.recognition_state='settled'
 )
 BEGIN
-  SELECT CASE WHEN (
+  SELECT (CASE WHEN (
     COALESCE((SELECT SUM(CASE WHEN allocation.effect_type='apply' THEN allocation.amount_rial ELSE -allocation.amount_rial END)
       FROM finance_allocations_v2 allocation
       JOIN finance_bank_facts_v2 bank_fact ON bank_fact.id=allocation.bank_fact_id
@@ -853,29 +853,29 @@ BEGIN
         )),0)
     + CASE WHEN NEW.effect_type='apply' THEN NEW.amount_rial ELSE -NEW.amount_rial END
   )<>(SELECT amount_rial FROM finance_obligations_v2 WHERE id=NEW.obligation_id)
-  THEN RAISE(ABORT,'settled obligation must retain zero outstanding') END;
+  THEN RAISE(ABORT,'settled obligation must retain zero outstanding') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_allocations_v2_apply_insert_guard`
 BEFORE INSERT ON `finance_allocations_v2`
 WHEN NEW.effect_type='apply' AND NEW.record_state='active'
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_bank_fact_effective_states_v2
     WHERE id=NEW.bank_fact_id AND effective_state='active'
-  ) THEN RAISE(ABORT,'allocation requires effective bank fact') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'allocation requires effective bank fact') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_obligation_lineage_states_v2
     WHERE id=NEW.obligation_id AND lineage_state='active'
-  ) THEN RAISE(ABORT,'allocation requires effective obligation') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'allocation requires effective obligation') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 bank_fact
     JOIN finance_obligations_v2 obligation ON obligation.id=NEW.obligation_id
     WHERE bank_fact.id=NEW.bank_fact_id
       AND ((bank_fact.direction='inflow' AND obligation.direction='receivable')
         OR (bank_fact.direction='outflow' AND obligation.direction='payable'))
-  ) THEN RAISE(ABORT,'allocation direction incompatible with obligation') END;
-  SELECT CASE WHEN (
+  ) THEN RAISE(ABORT,'allocation direction incompatible with obligation') END);
+  SELECT (CASE WHEN (
     COALESCE((SELECT SUM(CASE WHEN allocation.effect_type='apply' THEN allocation.amount_rial ELSE -allocation.amount_rial END)
       FROM finance_allocations_v2 allocation
       JOIN finance_obligations_v2 obligation ON obligation.id=allocation.obligation_id
@@ -887,8 +887,8 @@ BEGIN
              OR successor.reversal_of_obligation_id=obligation.id
         )),0) + NEW.amount_rial
     > (SELECT amount_rial FROM finance_bank_facts_v2 WHERE id=NEW.bank_fact_id)
-  ) THEN RAISE(ABORT,'bank fact overallocation') END;
-  SELECT CASE WHEN (
+  ) THEN RAISE(ABORT,'bank fact overallocation') END);
+  SELECT (CASE WHEN (
     COALESCE((SELECT SUM(CASE WHEN allocation.effect_type='apply' THEN allocation.amount_rial ELSE -allocation.amount_rial END)
       FROM finance_allocations_v2 allocation
       JOIN finance_bank_facts_v2 bank_fact ON bank_fact.id=allocation.bank_fact_id
@@ -900,29 +900,29 @@ BEGIN
              OR successor.reversal_of_bank_fact_id=bank_fact.id
         )),0) + NEW.amount_rial
     > (SELECT amount_rial FROM finance_obligations_v2 WHERE id=NEW.obligation_id)
-  ) THEN RAISE(ABORT,'obligation overallocation') END;
+  ) THEN RAISE(ABORT,'obligation overallocation') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_allocations_v2_reversal_insert_guard`
 BEFORE INSERT ON `finance_allocations_v2`
 WHEN NEW.effect_type='reversal'
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_bank_fact_effective_states_v2
     WHERE id=NEW.bank_fact_id AND effective_state='active'
-  ) THEN RAISE(ABORT,'allocation requires effective bank fact') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'allocation requires effective bank fact') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_obligation_lineage_states_v2
     WHERE id=NEW.obligation_id AND lineage_state='active'
-  ) THEN RAISE(ABORT,'allocation requires effective obligation') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'allocation requires effective obligation') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_bank_facts_v2 bank_fact
     JOIN finance_obligations_v2 obligation ON obligation.id=NEW.obligation_id
     WHERE bank_fact.id=NEW.bank_fact_id
       AND ((bank_fact.direction='inflow' AND obligation.direction='receivable')
         OR (bank_fact.direction='outflow' AND obligation.direction='payable'))
-  ) THEN RAISE(ABORT,'allocation direction incompatible with obligation') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'allocation direction incompatible with obligation') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_allocations_v2 original
     WHERE original.id=NEW.reversal_of_allocation_id
       AND original.effect_type='apply'
@@ -930,64 +930,64 @@ BEGIN
       AND original.bank_fact_id=NEW.bank_fact_id
       AND original.obligation_id=NEW.obligation_id
       AND original.amount_rial=NEW.amount_rial
-  ) THEN RAISE(ABORT,'invalid allocation reversal') END;
+  ) THEN RAISE(ABORT,'invalid allocation reversal') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_obligation_cycles_v2_amount_insert_guard`
 BEFORE INSERT ON `finance_obligation_cycles_v2`
 WHEN NEW.attributed_amount_rial IS NOT NULL
 BEGIN
-  SELECT CASE WHEN (
+  SELECT (CASE WHEN (
     COALESCE((SELECT SUM(attributed_amount_rial) FROM finance_obligation_cycles_v2
       WHERE obligation_id=NEW.obligation_id),0) + NEW.attributed_amount_rial
     > (SELECT amount_rial FROM finance_obligations_v2 WHERE id=NEW.obligation_id)
-  ) THEN RAISE(ABORT,'obligation cycle overallocation') END;
+  ) THEN RAISE(ABORT,'obligation cycle overallocation') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_commitment_cycles_v2_amount_insert_guard`
 BEFORE INSERT ON `finance_commitment_cycles_v2`
 BEGIN
-  SELECT CASE WHEN NEW.reserved_amount_rial IS NOT NULL AND EXISTS (
+  SELECT (CASE WHEN NEW.reserved_amount_rial IS NOT NULL AND EXISTS (
     SELECT 1 FROM finance_open_commitments_v2
     WHERE id=NEW.commitment_id AND amount_state='unpriced'
-  ) THEN RAISE(ABORT,'unpriced commitment cannot reserve a money amount') END;
-  SELECT CASE WHEN NEW.reserved_amount_rial IS NOT NULL AND (
+  ) THEN RAISE(ABORT,'unpriced commitment cannot reserve a money amount') END);
+  SELECT (CASE WHEN NEW.reserved_amount_rial IS NOT NULL AND (
     COALESCE((SELECT SUM(reserved_amount_rial) FROM finance_commitment_cycles_v2
       WHERE commitment_id=NEW.commitment_id),0) + NEW.reserved_amount_rial
     > (SELECT amount_rial FROM finance_open_commitments_v2 WHERE id=NEW.commitment_id)
-  ) THEN RAISE(ABORT,'commitment cycle overallocation') END;
+  ) THEN RAISE(ABORT,'commitment cycle overallocation') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_internal_transfer_pairs_v2_direction_insert_guard`
 BEFORE INSERT ON `finance_internal_transfer_pairs_v2`
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_bank_facts_v2
     WHERE id=NEW.outflow_bank_fact_id AND direction='outflow'
-  ) THEN RAISE(ABORT,'internal transfer requires outflow fact') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'internal transfer requires outflow fact') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1 FROM finance_bank_facts_v2
     WHERE id=NEW.inflow_bank_fact_id AND direction='inflow'
-  ) THEN RAISE(ABORT,'internal transfer requires inflow fact') END;
-  SELECT CASE WHEN NEW.fee_obligation_id IS NOT NULL AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'internal transfer requires inflow fact') END);
+  SELECT (CASE WHEN NEW.fee_obligation_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM finance_obligations_v2
     WHERE id=NEW.fee_obligation_id AND obligation_type='bank_fee' AND direction='payable'
-  ) THEN RAISE(ABORT,'internal transfer fee requires explicit bank-fee obligation') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'internal transfer fee requires explicit bank-fee obligation') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1
     FROM finance_bank_facts_v2 outgoing
     JOIN finance_bank_facts_v2 incoming ON incoming.id=NEW.inflow_bank_fact_id
     WHERE outgoing.id=NEW.outflow_bank_fact_id
       AND outgoing.privacy_class=incoming.privacy_class
-  ) THEN RAISE(ABORT,'internal transfer privacy boundary mismatch') END;
-  SELECT CASE WHEN NEW.pair_state='confirmed' AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'internal transfer privacy boundary mismatch') END);
+  SELECT (CASE WHEN NEW.pair_state='confirmed' AND NOT EXISTS (
     SELECT 1
     FROM finance_bank_facts_v2 outgoing
     JOIN finance_bank_facts_v2 incoming ON incoming.id=NEW.inflow_bank_fact_id
     WHERE outgoing.id=NEW.outflow_bank_fact_id
       AND outgoing.amount_rial=incoming.amount_rial
-  ) THEN RAISE(ABORT,'confirmed internal transfer requires equal principal amounts') END;
-  SELECT CASE WHEN NEW.pair_state='confirmed' AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'confirmed internal transfer requires equal principal amounts') END);
+  SELECT (CASE WHEN NEW.pair_state='confirmed' AND NOT EXISTS (
     SELECT 1
     FROM finance_bank_facts_v2 outgoing
     JOIN finance_bank_facts_v2 incoming ON incoming.id=NEW.inflow_bank_fact_id
@@ -1004,8 +1004,8 @@ BEGIN
         WHERE successor.supersedes_bank_fact_id=incoming.id
            OR successor.reversal_of_bank_fact_id=incoming.id
       )
-  ) THEN RAISE(ABORT,'confirmed internal transfer requires effective bank facts') END;
-  SELECT CASE WHEN NEW.pair_state='confirmed' AND NEW.fee_obligation_id IS NOT NULL AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'confirmed internal transfer requires effective bank facts') END);
+  SELECT (CASE WHEN NEW.pair_state='confirmed' AND NEW.fee_obligation_id IS NOT NULL AND NOT EXISTS (
     SELECT 1
     FROM finance_obligations_v2 fee
     JOIN finance_bank_facts_v2 outgoing ON outgoing.id=NEW.outflow_bank_fact_id
@@ -1022,13 +1022,13 @@ BEGIN
         WHERE successor.supersedes_obligation_id=fee.id
            OR successor.reversal_of_obligation_id=fee.id
       )
-  ) THEN RAISE(ABORT,'confirmed internal transfer requires effective proven fee in same privacy boundary') END;
+  ) THEN RAISE(ABORT,'confirmed internal transfer requires effective proven fee in same privacy boundary') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_internal_transfer_pairs_v2_current_facts_insert_guard`
 BEFORE INSERT ON `finance_internal_transfer_pairs_v2`
 BEGIN
-  SELECT CASE WHEN EXISTS (
+  SELECT (CASE WHEN EXISTS (
     SELECT 1 FROM finance_internal_transfer_pairs_v2 existing
     WHERE existing.outflow_bank_fact_id=NEW.outflow_bank_fact_id
       AND existing.inflow_bank_fact_id=NEW.inflow_bank_fact_id
@@ -1038,7 +1038,7 @@ BEGIN
         WHERE successor.supersedes_transfer_pair_id=existing.id
            OR successor.reversal_of_transfer_pair_id=existing.id
       )
-  ) THEN RAISE(ABORT,'internal transfer facts already have canonical interpretation') END;
+  ) THEN RAISE(ABORT,'internal transfer facts already have canonical interpretation') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_internal_transfer_pairs_v2_facts_immutable`
@@ -1056,36 +1056,36 @@ CREATE TRIGGER IF NOT EXISTS `finance_internal_transfer_pairs_v2_terminal_state_
 BEFORE UPDATE OF `pair_state` ON `finance_internal_transfer_pairs_v2`
 WHEN NEW.pair_state<>OLD.pair_state
 BEGIN
-  SELECT CASE WHEN OLD.pair_state='confirmed' AND NEW.pair_state IN ('candidate','needs_review')
+  SELECT (CASE WHEN OLD.pair_state='confirmed' AND NEW.pair_state IN ('candidate','needs_review')
       AND NOT EXISTS (
         SELECT 1 FROM finance_internal_transfer_pairs_v2 successor
         WHERE successor.supersedes_transfer_pair_id=OLD.id
            OR successor.reversal_of_transfer_pair_id=OLD.id
       )
-    THEN RAISE(ABORT,'confirmed internal transfer correction requires canonical lineage') END;
-  SELECT CASE WHEN NEW.pair_state='reversed' AND NOT EXISTS (
+    THEN RAISE(ABORT,'confirmed internal transfer correction requires canonical lineage') END);
+  SELECT (CASE WHEN NEW.pair_state='reversed' AND NOT EXISTS (
     SELECT 1 FROM finance_internal_transfer_pairs_v2 successor
     WHERE successor.reversal_of_transfer_pair_id=OLD.id
-  ) THEN RAISE(ABORT,'reversed internal transfer state requires canonical reversal') END;
-  SELECT CASE WHEN NEW.pair_state='superseded' AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'reversed internal transfer state requires canonical reversal') END);
+  SELECT (CASE WHEN NEW.pair_state='superseded' AND NOT EXISTS (
     SELECT 1 FROM finance_internal_transfer_pairs_v2 successor
     WHERE successor.supersedes_transfer_pair_id=OLD.id
-  ) THEN RAISE(ABORT,'superseded internal transfer state requires canonical successor') END;
+  ) THEN RAISE(ABORT,'superseded internal transfer state requires canonical successor') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_internal_transfer_pairs_v2_lineage_insert_guard`
 BEFORE INSERT ON `finance_internal_transfer_pairs_v2`
 WHEN NEW.supersedes_transfer_pair_id IS NOT NULL OR NEW.reversal_of_transfer_pair_id IS NOT NULL
 BEGIN
-  SELECT CASE WHEN NEW.reversal_of_transfer_pair_id IS NOT NULL AND NOT EXISTS (
+  SELECT (CASE WHEN NEW.reversal_of_transfer_pair_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM finance_internal_transfer_pairs_v2 original
     WHERE original.id=NEW.reversal_of_transfer_pair_id
       AND original.reversal_of_transfer_pair_id IS NULL
       AND original.outflow_bank_fact_id=NEW.outflow_bank_fact_id
       AND original.inflow_bank_fact_id=NEW.inflow_bank_fact_id
       AND original.fee_obligation_id IS NEW.fee_obligation_id
-  ) THEN RAISE(ABORT,'incompatible internal transfer reversal lineage') END;
-  SELECT CASE WHEN NEW.supersedes_transfer_pair_id IS NOT NULL AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'incompatible internal transfer reversal lineage') END);
+  SELECT (CASE WHEN NEW.supersedes_transfer_pair_id IS NOT NULL AND NOT EXISTS (
     SELECT 1
     FROM finance_internal_transfer_pairs_v2 original
     JOIN finance_bank_facts_v2 old_outgoing ON old_outgoing.id=original.outflow_bank_fact_id
@@ -1100,26 +1100,26 @@ BEGIN
       AND old_incoming.privacy_class=new_incoming.privacy_class
       AND (new_outgoing.id=old_outgoing.id OR new_outgoing.supersedes_bank_fact_id=old_outgoing.id)
       AND (new_incoming.id=old_incoming.id OR new_incoming.supersedes_bank_fact_id=old_incoming.id)
-  ) THEN RAISE(ABORT,'incompatible internal transfer supersession lineage') END;
-  SELECT CASE WHEN EXISTS (
+  ) THEN RAISE(ABORT,'incompatible internal transfer supersession lineage') END);
+  SELECT (CASE WHEN EXISTS (
     SELECT 1 FROM finance_internal_transfer_pairs_v2 successor
     WHERE successor.supersedes_transfer_pair_id=COALESCE(NEW.supersedes_transfer_pair_id,NEW.reversal_of_transfer_pair_id)
        OR successor.reversal_of_transfer_pair_id=COALESCE(NEW.supersedes_transfer_pair_id,NEW.reversal_of_transfer_pair_id)
-  ) THEN RAISE(ABORT,'internal transfer predecessor already has canonical replacement') END;
+  ) THEN RAISE(ABORT,'internal transfer predecessor already has canonical replacement') END);
 END;
 
 CREATE TRIGGER IF NOT EXISTS `finance_internal_transfer_pairs_v2_confirmed_amount_update_guard`
 BEFORE UPDATE OF `pair_state` ON `finance_internal_transfer_pairs_v2`
 WHEN NEW.pair_state='confirmed'
 BEGIN
-  SELECT CASE WHEN NOT EXISTS (
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1
     FROM finance_bank_facts_v2 outgoing
     JOIN finance_bank_facts_v2 incoming ON incoming.id=NEW.inflow_bank_fact_id
     WHERE outgoing.id=NEW.outflow_bank_fact_id
       AND outgoing.amount_rial=incoming.amount_rial
-  ) THEN RAISE(ABORT,'confirmed internal transfer requires equal principal amounts') END;
-  SELECT CASE WHEN NOT EXISTS (
+  ) THEN RAISE(ABORT,'confirmed internal transfer requires equal principal amounts') END);
+  SELECT (CASE WHEN NOT EXISTS (
     SELECT 1
     FROM finance_bank_facts_v2 outgoing
     JOIN finance_bank_facts_v2 incoming ON incoming.id=NEW.inflow_bank_fact_id
@@ -1136,8 +1136,8 @@ BEGIN
         WHERE successor.supersedes_bank_fact_id=incoming.id
            OR successor.reversal_of_bank_fact_id=incoming.id
       )
-  ) THEN RAISE(ABORT,'confirmed internal transfer requires effective bank facts') END;
-  SELECT CASE WHEN NEW.fee_obligation_id IS NOT NULL AND NOT EXISTS (
+  ) THEN RAISE(ABORT,'confirmed internal transfer requires effective bank facts') END);
+  SELECT (CASE WHEN NEW.fee_obligation_id IS NOT NULL AND NOT EXISTS (
     SELECT 1
     FROM finance_obligations_v2 fee
     JOIN finance_bank_facts_v2 outgoing ON outgoing.id=NEW.outflow_bank_fact_id
@@ -1154,7 +1154,7 @@ BEGIN
         WHERE successor.supersedes_obligation_id=fee.id
            OR successor.reversal_of_obligation_id=fee.id
       )
-  ) THEN RAISE(ABORT,'confirmed internal transfer requires effective proven fee in same privacy boundary') END;
+  ) THEN RAISE(ABORT,'confirmed internal transfer requires effective proven fee in same privacy boundary') END);
 END;
 
 -- Optimistic revisions must advance exactly once per update. The caller still

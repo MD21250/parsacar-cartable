@@ -6,10 +6,18 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Add the complete R1 G04 internal bank-transfer slice: one immutable transfer identity, an atomic PB-01 debit/PB-02 credit Bank Fact pair, retry-safe commands, append-only correction/reversal lineage, zero vehicle-cost/revenue/profit-and-loss effect, backend organization/role/capability/account authorization, reconciliation, and a Persian RTL Finance/Management UI.
+- Add the complete R1 G03 third-party payer and non-destructive financial-reversal slice: explicit buyer/payer/recipient identities, immutable original/reversal/valid Bank Fact trace, same-cycle exact allocation and residual reconciliation, canonical account/profit derivation, and a Persian RTL capability-driven Finance/Management UI.
+- Add the complete R1 G02/GV-02 inventory-return slice: Operations-owned receipt/install/return capabilities, immutable receipt-lot provenance, Finance-owned valuation and PB-01 settlement through the canonical Financial Spine, exact parent-install cost restoration, and a Persian RTL capability-driven UI without recreating purchase expense.
+- Add the local-only R1 G01/GV-01 vertical slice: one VIN-stable Vehicle Asset, idempotent initial acquisition and post-close reacquisition, two sequential lifetime-dossier rows, explicit per-cycle Bank Fact and sale identities, independent G05 Financial Spine drill-downs, and Persian RTL Management/Finance/Operations UI coverage.
+- Add the bounded local-only Persian RTL R1 G05 Frontend V2 for Management, Finance, and Operations against Backend Seam V4 `28dcbe20`: authoritative decision metadata, fail-closed Finance actions, monotonic financial disclosure, same-snapshot allocation, exact projection continuity, and candidate-bound browser evidence.
+- Add the local-only R1 G05 backend closeout spine: membership/role/capability/object-scope authorization, canonical event revisions and projections, recoverable content-hashed D1/R2 attachment linkage, Finance Core V2 obligation/bank/allocation APIs, Party and inventory-aware vehicle-profit evidence trace, and an atomically guarded immutable idempotent closeout receipt.
 - Add the Issue #99 Finance Core V2 persistence foundation for explicit obligations/claims, financial accounts, bank facts, many-to-many allocations, residuals, open commitments, internal transfers, cycle attribution, idempotency/revision receipts, non-destructive audit, and Manager-Private storage isolation without legacy backfill or runtime cutover.
 
 ### Fixed
 
+- Correct the local-only R1 G05 Backend/API seam with one server-derived Financial Spine decision envelope, separate read-integrity and business-readiness states, canonical obligation/PB-01/allocation action contexts, same-snapshot dual residuals, stale-snapshot invalidation, and batch-time state/authorization preconditions without changing schema or accounting rules.
+- Separate canonical Event recorder, performer, task assignee, business date and recorded time; reject alternate-key duplicate G05 economic sources at the database boundary; bind synthetic PB-01 Bank Facts to server-owned account provenance; and keep Finance read-only for Event creation/correction.
 - Preserve the authoritative gross bank movement while exposing allocated, unallocated and inconsistent amounts separately; any residual now remains review-required and blocks the “ready for Sepidar control” state until the full bank amount is accounted for.
 - Add a synthetic regression fixture for an economic payment with a small residual, without modifying any historical bank or master-review row.
 
@@ -20,6 +28,13 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Security
 
+- Enforce G04 Finance mutation and Management read/reconciliation access with current organization, membership, capability, and per-account debit/credit scopes; recheck authorization inside every atomic batch, block orphan or allocated internal-transfer facts, and return uniform non-leaking unavailable responses.
+- Enforce G03 Finance write and Management read-only access at the current membership/capability/object-scope boundary, recheck authorization and G03 state inside every atomic D1 batch, reject cross-cycle or duplicate effects, preserve reversal reason/actor/time, and return uniform unavailable responses to Operations, technical and self-service roles.
+- Enforce dedicated G02 physical capabilities at the current organization/membership/role/object-scope boundary without mapping them to G05, keep Operations responses amount-free, reject cross-cycle leakage, negative stock and over-return in D1, verify canonical R2 valuation evidence, preserve append-only movement/evidence/audit lineage, and block ordinary inventory changes after closeout.
+- Enforce G01 cycle terminality and source-link immutability in D1, reject cross-cycle Bank Fact allocations, scope PB-01 decision facts to the exact registered cycle, and keep lifetime dossier reads amount-free so Operations receives no finance payload.
+- Bind every material G05 Finance/closeout action to its Backend V4 decision precondition, clear protected state on uniform denial, suppress partial monetary/residual disclosure, and keep the Operations surface free of financial text and protected finance identifiers.
+- Bind R1 G05 material Finance commands to opaque server-returned decision/action references; suppress amounts and actions on partial reads; and preserve uniform unavailable responses when membership, capability, object scope, or attachment authority is absent or revoked.
+- Enforce R1 G05 finance and server-derived attachment authorization in the Worker/API, revalidate current R2 bytes before evidence use, block ordinary post-close mutations, and return a uniform unavailable response to technical/self-service roles so protected amounts, identifiers, metadata, bytes, counts, and existence are not disclosed.
 - Hardened the recurring Production D1 backup workflow so Wrangler export output is captured on the runner and URL-shaped values are redacted before any failure log is emitted.
 - Kept all 2,318 uncertain master-review rows outside repository maintenance: no automatic resolution, merge, deletion, re-import or canonicalization.
 

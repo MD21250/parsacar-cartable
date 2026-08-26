@@ -67,6 +67,20 @@ Sepidar یک Integration adapter است؛ فیلدهای خاص Sepidar نبای
 
 > هیچ مصرف قطعه‌ای بدون منشأ معتبر نباید ظاهر شود.
 
+### مالکیت اختیار فیزیکی R1 G02
+
+- عملیات مالک حقیقت فیزیکی انبار است و با capabilityهای مستقل
+  `r1.g02.inventory.read`، `r1.g02.inventory.receive`، `r1.g02.inventory.install` و
+  `r1.g02.inventory.return` دریافت، نصب روی Ownership Cycle و برگشت را انجام می‌دهد.
+- مالی فقط انبار و تطبیق مالی آن را می‌خواند و اقدام‌های مالی مجاز را از Financial Spine
+  انجام می‌دهد؛ دریافت، نصب یا برگشت فیزیکی در اختیار مالی نیست.
+- مدیریت فقط نظارت خواندنی دارد و هیچ mutation انبار یا مالی از مسیر G02 انجام نمی‌دهد.
+- mutation فیزیکی انبار نباید به capabilityهای `r1.g05.*` نگاشت شود. Worker/API مرز
+  قطعی Authorization است و پنهان‌سازی UI جای آن را نمی‌گیرد.
+- هر mutation باید سازمان‌محور، Ownership-Cycle-scoped، auditable، idempotent، دارای
+  source identity canonical و در برابر نشت بین چرخه‌ها محافظت‌شده باشد. اثر پولی فقط از
+  Financial Spine ساخته می‌شود؛ عملیات fact مالی و مالی state فیزیکی را مستقیماً ویرایش نمی‌کند.
+
 مدل هدف باید این زنجیره‌ها را پشتیبانی کند:
 - Purchase / source
 - Receipt / lot

@@ -74,6 +74,13 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
   let isReopened = false;
   let vehicleId;
   if (vehicle) {
+    const g01Managed = await env.DB.prepare(`SELECT 1 AS managed
+      FROM r1_g01_cycle_entries WHERE vehicle_id=? LIMIT 1`).bind(vehicle.id).first();
+    if (g01Managed) {
+      return jsonError("چرخه بعدی این دارایی فقط از مسیر کنترل‌شده G01 ساخته می‌شود", 409, {
+        code: "R1_G01_COMMAND_REQUIRED",
+      });
+    }
     const current = await activeCycle(env.DB, vehicle.id);
     if (current) return jsonError("این VIN هم‌اکنون یک چرخه فعال در مجموعه دارد", 409, { vehicleId: vehicle.id, ownershipCycleId: current.id });
     vehicleId = vehicle.id;
@@ -131,7 +138,16 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
     .bind(profile.fullName, isReopened ? "بازگشایی خودرو در چرخه جدید" : "ایجاد Asset خودرو با VIN", "vehicle_ownership_cycle", cycleId,
       JSON.stringify({ vehicleId, fullVin: vin, cycleId, cycleNumber, cycleType: type, plate: plateParts.display, alias: aliasChoice.alias, openedAt }), profile.fullName));
 
-  await env.DB.batch(statements);
+  try {
+    await env.DB.batch(statements);
+  } catch (error) {
+    if (String(error?.message || error).includes("R1_G01_LEGACY_CYCLE_CREATION_FORBIDDEN")) {
+      return jsonError("چرخه بعدی این دارایی فقط از مسیر کنترل‌شده G01 ساخته می‌شود", 409, {
+        code: "R1_G01_COMMAND_REQUIRED",
+      });
+    }
+    throw error;
+  }
   vehicle = await env.DB.prepare("SELECT * FROM vehicles WHERE id=?").bind(vehicleId).first();
   return Response.json({ vehicle, vehicleId, fullVin: vin, ownershipCycleId: cycleId, cycleNumber, operationalAlias: aliasChoice.alias, plate: plateParts.display, reopenedExistingAsset: isReopened }, { status: 201, headers: { "cache-control": "no-store" } });
 }

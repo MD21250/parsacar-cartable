@@ -192,7 +192,9 @@ function plain(row) {
 test("0034 is additive, replay-safe, and leaves legacy finance rows untouched", () => {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys=ON");
-  const files = fs.readdirSync(drizzleDir).filter((name) => /^\d+.*\.sql$/.test(name)).sort();
+  const files = fs.readdirSync(drizzleDir)
+    .filter((name) => /^\d+.*\.sql$/.test(name) && name <= migrationName)
+    .sort();
   for (const file of files.filter((name) => name !== migrationName)) db.exec(migrationSql(file));
   db.prepare(`INSERT INTO financial_entries
     (vehicle_id,entry_type,amount_rial,counterparty,created_by)

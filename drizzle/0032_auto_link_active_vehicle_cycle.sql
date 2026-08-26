@@ -73,6 +73,7 @@ BEGIN
 END;
 
 CREATE VIEW IF NOT EXISTS `vehicle_cycle_link_mismatches_v21` AS
+WITH `mismatch_part_1`(`entity_type`,`entity_id`,`vehicle_id`,`cycle_vehicle_id`,`ownership_cycle_id`) AS (
 SELECT 'vehicle_deal' AS entity_type,d.id AS entity_id,d.vehicle_id,c.vehicle_id AS cycle_vehicle_id,x.ownership_cycle_id
 FROM vehicle_deals d JOIN vehicle_deal_cycles x ON x.deal_id=d.id JOIN vehicle_ownership_cycles c ON c.id=x.ownership_cycle_id
 WHERE d.vehicle_id<>c.vehicle_id
@@ -92,7 +93,8 @@ UNION ALL
 SELECT 'financial_claim',f.id,f.vehicle_id,c.vehicle_id,x.ownership_cycle_id
 FROM financial_claims f JOIN financial_claim_cycles x ON x.claim_id=f.id JOIN vehicle_ownership_cycles c ON c.id=x.ownership_cycle_id
 WHERE f.vehicle_id<>c.vehicle_id
-UNION ALL
+),
+`mismatch_part_2`(`entity_type`,`entity_id`,`vehicle_id`,`cycle_vehicle_id`,`ownership_cycle_id`) AS (
 SELECT 'domain_record',d.id,d.vehicle_id,c.vehicle_id,x.ownership_cycle_id
 FROM domain_records d JOIN domain_record_cycles x ON x.domain_record_id=d.id JOIN vehicle_ownership_cycles c ON c.id=x.ownership_cycle_id
 WHERE d.vehicle_id<>c.vehicle_id
@@ -111,4 +113,8 @@ WHERE l.vehicle_id<>c.vehicle_id
 UNION ALL
 SELECT 'sales_operation',CAST(s.id AS TEXT),s.vehicle_id,c.vehicle_id,x.ownership_cycle_id
 FROM sales_operations s JOIN sales_operation_cycles x ON x.sales_operation_id=s.id JOIN vehicle_ownership_cycles c ON c.id=x.ownership_cycle_id
-WHERE s.vehicle_id<>c.vehicle_id;
+WHERE s.vehicle_id<>c.vehicle_id
+)
+SELECT * FROM `mismatch_part_1`
+UNION ALL
+SELECT * FROM `mismatch_part_2`;
