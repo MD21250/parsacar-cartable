@@ -1,0 +1,21 @@
+#r1-g03-app .r1g05-shell { display:grid; width:min(100%,1240px); gap:18px; margin-inline:auto; }
+#r1-g03-app .r1g05-header { width:100%; padding-inline:0; }
+#r1-g03-app .r1g05-header h1 { margin:0; font-size:clamp(1.65rem,4vw,2.6rem); line-height:1.35; }
+#r1-g03-app .r1g05-header p:last-child { max-width:800px; color:var(--r1-muted); }
+#r1-g03-app .r1g03-actions, #r1-g03-app .r1g03-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+#r1-g03-app .r1g03-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
+#r1-g03-app .r1g03-card { min-width:0; padding:17px; border:1px solid var(--r1-line); border-radius:16px; background:linear-gradient(145deg,#fff,#fff7f1); }
+#r1-g03-app .r1g03-card span { display:block; color:var(--r1-muted); font-size:.78rem; }
+#r1-g03-app .r1g03-card strong { display:block; margin-block-start:7px; color:var(--r1-orange-dark); overflow-wrap:anywhere; }
+#r1-g03-app .r1g03-step { display:grid; grid-template-columns:36px 1fr; align-items:start; gap:12px; padding:12px 0; border-block-end:1px solid var(--r1-line); }
+#r1-g03-app .r1g03-step:last-child { border-block-end:0; }
+#r1-g03-app .r1g03-step__number { display:grid; place-items:center; width:32px; height:32px; border-radius:999px; color:#fff; background:var(--r1-orange); font-weight:800; }
+#r1-g03-app .r1g03-step[data-complete="false"] .r1g03-step__number { color:var(--r1-muted); background:#ece6de; }
+#r1-g03-app .r1g03-party-link { appearance:none; border:0; padding:0; color:var(--r1-orange-dark); background:none; font:inherit; font-weight:700; text-decoration:underline; cursor:pointer; }
+#r1-g03-app .r1g03-net-zero { color:#17663a; font-weight:800; }
+#r1-g03-app .r1g03-warning { color:#8a3c14; font-weight:700; }
+#r1-g03-app .r1g03-id { overflow-wrap:anywhere; font-family:Consolas,"Courier New",monospace; font-size:.82em; }
+#r1-g03-app .r1g03-party-page { border-inline-start:4px solid var(--r1-orange); }
+#r1g03-message:empty { display:none; }
+@media (max-width:900px) { #r1-g03-app .r1g03-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:560px) { #r1-g03-app .r1g03-grid { grid-template-columns:1fr; } .r1g05-safe-page { padding:14px; } }

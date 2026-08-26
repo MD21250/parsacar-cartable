@@ -1,7 +1,7 @@
 const PREFIX = "/api/r1/g05";
 const FINANCIAL_SPINE_SCHEMA_VERSION = "r1-g05-financial-spine-v2";
 const FINANCIAL_SPINE_READ_CONTRACT_VERSION = "r1-g05-financial-spine-read-v4";
-const FINANCIAL_SPINE_DATABASE_SCHEMA_VERSION = "0038-r1-g02-inventory-return";
+const FINANCIAL_SPINE_DATABASE_SCHEMA_VERSION = "0039-r1-g03-third-party-reversal";
 
 export const R1_G05_ROLES = Object.freeze({
   MANAGEMENT: "ROLE-MANAGEMENT",
