@@ -12,6 +12,7 @@ const pageScripts = names.map((name) => `${name}-v18.js`);
 const r1G05Assets = ["r1-g05-v20.html", "r1-g05-v20.js", "r1-g05-view-model.js", "r1-g05-v20.css"];
 const r1G01Assets = ["r1-g01-v1.html", "r1-g01-v1.js"];
 const r1G02Assets = ["r1-g02-v1.html", "r1-g02-v1.js", "r1-g02-v1.css"];
+const r1G04Assets = ["r1-g04-v1.html", "r1-g04-v1.js", "r1-g04-v1.css"];
 let checks = 0;
 
 async function exists(file, label) {
@@ -57,6 +58,7 @@ for (const script of pageScripts) {
 for (const asset of r1G05Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
 for (const asset of r1G01Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
 for (const asset of r1G02Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
+for (const asset of r1G04Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
 const r1G05Html = await readFile(path.join(client, "r1-g05-v20.html"), "utf8");
 checks += 1;
 assert.match(r1G05Html, /<html lang="fa" dir="rtl">/, "G05 shell is Persian RTL");
@@ -76,6 +78,27 @@ assert.doesNotMatch(r1G05Client, /localStorage|sessionStorage|javascript:/i, "G0
 for (const personalName of ["pejman", "mobin", "alireza", "zahra", "amir", "dariush", "abolfazl", "yousef", "moslem"]) {
   checks += 1;
   assert.doesNotMatch(r1G05Client, new RegExp(`\\b${personalName}\\b`, "i"), `G05 client does not authorize personal identity ${personalName}`);
+}
+
+const r1G04Html = await readFile(path.join(client, "r1-g04-v1.html"), "utf8");
+checks += 1;
+assert.match(r1G04Html, /<html lang="fa" dir="rtl">/, "G04 shell is Persian RTL");
+checks += 1;
+assert.match(r1G04Html, /<script type="module" src="\/r1-g04-v1\.js"><\/script>/, "G04 shell loads only its external module");
+checks += 1;
+assert.match(r1G04Html, /<link rel="stylesheet" href="\/r1-g04-v1\.css">/, "G04 shell loads its scoped responsive layout");
+checks += 1;
+assert.doesNotMatch(r1G04Html, /<script(?![^>]*\bsrc=)[^>]*>/i, "G04 shell has no inline script");
+checks += 1;
+assert.doesNotMatch(r1G04Html, /\son[a-z]+\s*=/i, "G04 shell has no inline event handler");
+const r1G04Client = await readFile(path.join(client, "r1-g04-v1.js"), "utf8");
+checks += 1;
+assert.match(r1G04Client, /AbortController/, "G04 client bounds network waits");
+checks += 1;
+assert.doesNotMatch(r1G04Client, /localStorage|sessionStorage|javascript:/i, "G04 client keeps protected state out of browser persistence and script URLs");
+for (const personalName of ["pejman", "mobin", "alireza", "zahra", "amir", "dariush", "abolfazl", "yousef", "moslem"]) {
+  checks += 1;
+  assert.doesNotMatch(r1G04Client, new RegExp(`\\b${personalName}\\b`, "i"), `G04 client does not authorize personal identity ${personalName}`);
 }
 
 const r1G01Html = await readFile(path.join(client, "r1-g01-v1.html"), "utf8");
@@ -127,6 +150,11 @@ for (const requirement of ["بازگشت", "ثبت تراکنش", "اسناد م
   checks += 1;
   assert.match(financeHtml, new RegExp(requirement), `finance UI includes ${requirement}`);
 }
+checks += 1;
+assert.match(financeHtml, /href="\/r1-g04-v1\.html"/, "Finance UI links to the G04 transfer workbench");
+const managerHtml = await readFile(path.join(client, "manager-v18.html"), "utf8");
+checks += 1;
+assert.match(managerHtml, /href="\/r1-g04-v1\.html"/, "Management UI links to the G04 transfer workbench");
 
 const alirezaJs = await readFile(path.join(client, "alireza-v18.js"), "utf8");
 checks += 1;
