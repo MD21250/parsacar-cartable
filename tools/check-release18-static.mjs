@@ -11,6 +11,7 @@ const pages = names.map((name) => `${name}-v18.html`);
 const pageScripts = names.map((name) => `${name}-v18.js`);
 const r1G05Assets = ["r1-g05-v20.html", "r1-g05-v20.js", "r1-g05-view-model.js", "r1-g05-v20.css"];
 const r1G01Assets = ["r1-g01-v1.html", "r1-g01-v1.js"];
+const r1G02Assets = ["r1-g02-v1.html", "r1-g02-v1.js", "r1-g02-v1.css"];
 let checks = 0;
 
 async function exists(file, label) {
@@ -55,6 +56,7 @@ for (const script of pageScripts) {
 
 for (const asset of r1G05Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
 for (const asset of r1G01Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
+for (const asset of r1G02Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
 const r1G05Html = await readFile(path.join(client, "r1-g05-v20.html"), "utf8");
 checks += 1;
 assert.match(r1G05Html, /<html lang="fa" dir="rtl">/, "G05 shell is Persian RTL");
@@ -90,6 +92,29 @@ checks += 1;
 assert.match(r1G01Client, /AbortController/, "G01 client bounds network waits");
 checks += 1;
 assert.doesNotMatch(r1G01Client, /localStorage|sessionStorage|javascript:/i, "G01 client keeps protected state out of browser persistence and script URLs");
+
+const r1G02Html = await readFile(path.join(client, "r1-g02-v1.html"), "utf8");
+checks += 1;
+assert.match(r1G02Html, /<html lang="fa" dir="rtl">/, "G02 shell is Persian RTL");
+checks += 1;
+assert.match(r1G02Html, /<script type="module" src="\/r1-g02-v1\.js"><\/script>/, "G02 shell loads only its external module");
+checks += 1;
+assert.match(r1G02Html, /<link rel="stylesheet" href="\/r1-g02-v1\.css">/, "G02 shell loads its scoped responsive layout");
+checks += 1;
+assert.doesNotMatch(r1G02Html, /<script(?![^>]*\bsrc=)[^>]*>/i, "G02 shell has no inline script");
+checks += 1;
+assert.doesNotMatch(r1G02Html, /\son[a-z]+\s*=/i, "G02 shell has no inline event handler");
+checks += 1;
+assert.doesNotMatch(r1G02Html, /FIN-Q-COST-001|FTR-T-INV-001|FTR-T-COST-001|CLOSE-G-GATE-001/, "G02 shell has no protected component before server authority resolves");
+const r1G02Client = await readFile(path.join(client, "r1-g02-v1.js"), "utf8");
+checks += 1;
+assert.match(r1G02Client, /AbortController/, "G02 client bounds network waits");
+checks += 1;
+assert.doesNotMatch(r1G02Client, /localStorage|sessionStorage|javascript:/i, "G02 client keeps protected state out of browser persistence and script URLs");
+for (const personalName of ["pejman", "mobin", "alireza", "zahra", "amir", "dariush", "abolfazl", "yousef", "moslem"]) {
+  checks += 1;
+  assert.doesNotMatch(r1G02Client, new RegExp(`\\b${personalName}\\b`, "i"), `G02 client does not authorize personal identity ${personalName}`);
+}
 
 const sharedCss = await readFile(path.join(client, "app-v18.css"), "utf8");
 checks += 1;
