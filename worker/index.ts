@@ -12,6 +12,7 @@ import { handleR1G05Api, isR1G05Path } from "../src/r1-g05-closeout-spine.js";
 import { handleR1G01Api, isR1G01Path } from "../src/r1-g01-two-cycle.js";
 import { handleR1G02Api, isR1G02Path } from "../src/r1-g02-inventory-return.js";
 import { handleR1G03Api, isR1G03Path } from "../src/r1-g03-third-party-reversal.js";
+import { handleR1G04Api, isR1G04Path } from "../src/r1-g04-internal-transfer.js";
 
 type RuntimeEnv = Record<string, unknown>;
 type RuntimeContext = Record<string, unknown> & { waitUntil(promise: Promise<unknown>): void };
@@ -89,7 +90,7 @@ const worker = {
   async fetch(request: Request, env: RuntimeEnv, ctx: RuntimeContext) {
     const url = new URL(request.url);
     if (isR1G05Path(url.pathname) || isR1G01Path(url.pathname)
-      || isR1G02Path(url.pathname) || isR1G03Path(url.pathname)) {
+      || isR1G02Path(url.pathname) || isR1G03Path(url.pathname) || isR1G04Path(url.pathname)) {
       if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !requestHasValidOrigin(request)) {
         return Response.json({ error: { code: "R1_INVALID_ORIGIN", message: "درخواست نامعتبر است" } }, { status: 403, headers: { "cache-control": "no-store" } });
       }
@@ -101,7 +102,9 @@ const worker = {
           ? await handleR1G02Api(request, env, profile)
           : isR1G03Path(url.pathname)
             ? await handleR1G03Api(request, env, profile)
-            : await handleR1G05Api(request, env, profile);
+            : isR1G04Path(url.pathname)
+              ? await handleR1G04Api(request, env, profile)
+              : await handleR1G05Api(request, env, profile);
       if (response) return response;
     }
     let useCanonical = isCanonicalVehiclePath(url.pathname);

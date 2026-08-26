@@ -6,6 +6,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Add the complete R1 G04 internal bank-transfer slice: one immutable transfer identity, an atomic PB-01 debit/PB-02 credit Bank Fact pair, retry-safe commands, append-only correction/reversal lineage, zero vehicle-cost/revenue/profit-and-loss effect, backend organization/role/capability/account authorization, reconciliation, and a Persian RTL Finance/Management UI.
 - Add the complete R1 G03 third-party payer and non-destructive financial-reversal slice: explicit buyer/payer/recipient identities, immutable original/reversal/valid Bank Fact trace, same-cycle exact allocation and residual reconciliation, canonical account/profit derivation, and a Persian RTL capability-driven Finance/Management UI.
 - Add the complete R1 G02/GV-02 inventory-return slice: Operations-owned receipt/install/return capabilities, immutable receipt-lot provenance, Finance-owned valuation and PB-01 settlement through the canonical Financial Spine, exact parent-install cost restoration, and a Persian RTL capability-driven UI without recreating purchase expense.
 - Add the local-only R1 G01/GV-01 vertical slice: one VIN-stable Vehicle Asset, idempotent initial acquisition and post-close reacquisition, two sequential lifetime-dossier rows, explicit per-cycle Bank Fact and sale identities, independent G05 Financial Spine drill-downs, and Persian RTL Management/Finance/Operations UI coverage.
@@ -27,6 +28,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Security
 
+- Enforce G04 Finance mutation and Management read/reconciliation access with current organization, membership, capability, and per-account debit/credit scopes; recheck authorization inside every atomic batch, block orphan or allocated internal-transfer facts, and return uniform non-leaking unavailable responses.
 - Enforce G03 Finance write and Management read-only access at the current membership/capability/object-scope boundary, recheck authorization and G03 state inside every atomic D1 batch, reject cross-cycle or duplicate effects, preserve reversal reason/actor/time, and return uniform unavailable responses to Operations, technical and self-service roles.
 - Enforce dedicated G02 physical capabilities at the current organization/membership/role/object-scope boundary without mapping them to G05, keep Operations responses amount-free, reject cross-cycle leakage, negative stock and over-return in D1, verify canonical R2 valuation evidence, preserve append-only movement/evidence/audit lineage, and block ordinary inventory changes after closeout.
 - Enforce G01 cycle terminality and source-link immutability in D1, reject cross-cycle Bank Fact allocations, scope PB-01 decision facts to the exact registered cycle, and keep lifetime dossier reads amount-free so Operations receives no finance payload.

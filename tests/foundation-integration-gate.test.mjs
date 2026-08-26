@@ -32,6 +32,7 @@ test("integrated foundation gate replays every repository migration on a fresh S
     "0032_auto_link_active_vehicle_cycle.sql",
     "0033_authorization_foundation.sql",
     "0034_finance_core_v2_foundation.sql",
+    "0040_r1_g04_internal_transfer.sql",
   ]) {
     assert.ok(migrationFiles.includes(required), `missing required foundation migration: ${required}`);
   }
@@ -70,6 +71,11 @@ test("integrated foundation gate replays every repository migration on a fresh S
       "finance_allocations_v2",
       "finance_open_commitments_v2",
       "finance_internal_transfer_pairs_v2",
+      "r1_g04_organization_accounts",
+      "r1_g04_membership_account_scopes",
+      "r1_g04_internal_transfers",
+      "r1_g04_transfer_effects",
+      "r1_g04_reconciliations",
     ]) {
       assert.equal(tableExists(db, table), true, `missing integrated foundation table: ${table}`);
     }
