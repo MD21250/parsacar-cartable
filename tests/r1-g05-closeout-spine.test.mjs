@@ -38,7 +38,11 @@ const worker = (await importTypeScriptEntrypoint(path.join(root, "worker", "inde
 const { handleR1G05Api, R1_G05_CAPABILITIES, R1_G05_ROLES } = implementation;
 const { handleR1G01Api, R1_G01_CAPABILITIES } = g01Implementation;
 const drizzleDir = path.join(root, "drizzle");
-const candidateMigrations = ["0036_r1_g05_closeout_spine.sql", "0037_r1_g01_two_cycle_isolation.sql"];
+const candidateMigrations = [
+  "0036_r1_g05_closeout_spine.sql",
+  "0037_r1_g01_two_cycle_isolation.sql",
+  "0038_r1_g02_inventory_return.sql",
+];
 const baseMigrations = fs.readdirSync(drizzleDir)
   .filter((name) => /^\d+.*\.sql$/.test(name) && Number(name.slice(0, 4)) <= 34)
   .sort();
@@ -875,7 +879,7 @@ test("BE-SEAM-05 rejects existing cross-cycle targets and rechecks snapshot plus
   assert.equal(raw.prepare("SELECT COUNT(*) AS count FROM finance_allocations_v2").get().count, 0);
 });
 
-test("BE-SEAM-09 base migration chain through 0034 and collision-checked 0036/0037 replay cleanly without excluded 0035", () => {
+test("BE-SEAM-09 base migration chain through 0034 and collision-checked 0036/0037/0038 replay cleanly without excluded 0035", () => {
   assert.equal(baseMigrations.at(-1), "0034_finance_core_v2_foundation.sql");
   assert.equal(fs.existsSync(path.join(drizzleDir, "0035_finance_bank_integration_seams_v2.sql")), false);
   const raw = baseDb();

@@ -6,6 +6,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Add the complete R1 G02/GV-02 inventory-return slice: Operations-owned receipt/install/return capabilities, immutable receipt-lot provenance, Finance-owned valuation and PB-01 settlement through the canonical Financial Spine, exact parent-install cost restoration, and a Persian RTL capability-driven UI without recreating purchase expense.
 - Add the local-only R1 G01/GV-01 vertical slice: one VIN-stable Vehicle Asset, idempotent initial acquisition and post-close reacquisition, two sequential lifetime-dossier rows, explicit per-cycle Bank Fact and sale identities, independent G05 Financial Spine drill-downs, and Persian RTL Management/Finance/Operations UI coverage.
 - Add the bounded local-only Persian RTL R1 G05 Frontend V2 for Management, Finance, and Operations against Backend Seam V4 `28dcbe20`: authoritative decision metadata, fail-closed Finance actions, monotonic financial disclosure, same-snapshot allocation, exact projection continuity, and candidate-bound browser evidence.
 - Add the local-only R1 G05 backend closeout spine: membership/role/capability/object-scope authorization, canonical event revisions and projections, recoverable content-hashed D1/R2 attachment linkage, Finance Core V2 obligation/bank/allocation APIs, Party and inventory-aware vehicle-profit evidence trace, and an atomically guarded immutable idempotent closeout receipt.
@@ -25,6 +26,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Security
 
+- Enforce dedicated G02 physical capabilities at the current organization/membership/role/object-scope boundary without mapping them to G05, keep Operations responses amount-free, reject cross-cycle leakage, negative stock and over-return in D1, verify canonical R2 valuation evidence, preserve append-only movement/evidence/audit lineage, and block ordinary inventory changes after closeout.
 - Enforce G01 cycle terminality and source-link immutability in D1, reject cross-cycle Bank Fact allocations, scope PB-01 decision facts to the exact registered cycle, and keep lifetime dossier reads amount-free so Operations receives no finance payload.
 - Bind every material G05 Finance/closeout action to its Backend V4 decision precondition, clear protected state on uniform denial, suppress partial monetary/residual disclosure, and keep the Operations surface free of financial text and protected finance identifiers.
 - Bind R1 G05 material Finance commands to opaque server-returned decision/action references; suppress amounts and actions on partial reads; and preserve uniform unavailable responses when membership, capability, object scope, or attachment authority is absent or revoked.

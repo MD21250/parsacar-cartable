@@ -56,3 +56,4 @@
 52. Web controlled daily-use release می‌تواند قبل از تکمیل Android/Search/Reporting پیشرفته انجام شود، اگر Flowهای فعال تمام Gateهای Identity/RBAC/Integrity/Audit/UX/Backup را پاس کنند.
 53. Feature ناقص یا ناامن باید Disable/Unavailable باشد؛ وجود صفحه نیمه‌کاره نباید به‌عنوان قابلیت آماده نمایش داده شود.
 54. Android native UI، SMS collector، FCM، full offline sync، public API product و plugin marketplace فعلاً Deferred هستند؛ فقط Seam معماری آنها اکنون حفظ می‌شود.
+55. مالکیت mutation فیزیکی انبار با Operations و capabilityهای مستقل `r1.g02.inventory.*` است؛ Finance فقط تطبیق/اثر مالی را از Financial Spine انجام می‌دهد و Management فقط خواندنی است. mutation فیزیکی به `r1.g05.*` نگاشت نمی‌شود و API مرز قطعی Authorization است.

@@ -1,7 +1,7 @@
 const PREFIX = "/api/r1/g05";
 const FINANCIAL_SPINE_SCHEMA_VERSION = "r1-g05-financial-spine-v2";
 const FINANCIAL_SPINE_READ_CONTRACT_VERSION = "r1-g05-financial-spine-read-v4";
-const FINANCIAL_SPINE_DATABASE_SCHEMA_VERSION = "0037-r1-g01-two-cycle-isolation";
+const FINANCIAL_SPINE_DATABASE_SCHEMA_VERSION = "0038-r1-g02-inventory-return";
 
 export const R1_G05_ROLES = Object.freeze({
   MANAGEMENT: "ROLE-MANAGEMENT",
@@ -274,6 +274,7 @@ const DECISION_SNAPSHOT_COMPONENTS = Object.freeze([
     'saleId',(SELECT sale.id FROM r1_g01_cycle_sales sale WHERE sale.obligation_id=trace.obligation_id),
     'direction',trace.direction,
     'effectiveAmountRial',trace.effective_amount_rial,
+    'attributedCostRial',trace.attributed_cost_rial,
     'allocatedAmountRial',trace.allocated_amount_rial,
     'outstandingAmountRial',trace.outstanding_amount_rial,
     'settlementState',trace.settlement_state,
@@ -1350,6 +1351,23 @@ async function loadAttachmentMetadata(db, attachmentId) {
   };
 }
 
+export async function verifyR1G05AttachmentForCanonicalUse(env, attachmentId, expected) {
+  if (!env?.DB?.prepare) {
+    throw new ApiError("R1_ATTACHMENT_STORE_UNAVAILABLE", 503, "پایگاه فراداده پیوست در دسترس نیست");
+  }
+  const metadata = await loadAttachmentMetadata(env.DB, attachmentId);
+  if (!metadata || metadata.availabilityState !== "available"
+    || metadata.sourceId !== expected.sourceId
+    || metadata.vehicleId !== expected.vehicleId
+    || metadata.ownershipCycleId !== expected.ownershipCycleId
+    || metadata.authorizationClass !== expected.authorizationClass) {
+    throw new ApiError("R1_ATTACHMENT_SCOPE_INVALID", 409,
+      "پیوست canonical با رویداد، خودرو، چرخه یا رده دسترسی منطبق نیست");
+  }
+  await verifyAttachmentObject(env.BUCKET, metadata);
+  return metadata;
+}
+
 async function loadAuthorizedAttachmentMetadata(db, actor, attachmentId) {
   const allowedClasses = [];
   if (actor.capabilities.has(R1_G05_CAPABILITIES.ATTACHMENT_OPERATIONAL_READ)) allowedClasses.push("operational");
@@ -1602,7 +1620,8 @@ function normalizeSnapshotTrace(row) {
     evidenceAttachmentId: nullableString(row.evidenceAttachmentId),
     evidenceContentSha256: nullableString(row.evidenceContentSha256), economicRole: String(row.economicRole),
     economicSourceIdentity: String(row.economicSourceIdentity), saleId: nullableString(row.saleId), direction: String(row.direction),
-    effectiveAmountRial: Number(row.effectiveAmountRial), allocatedAmountRial: Number(row.allocatedAmountRial),
+    effectiveAmountRial: Number(row.effectiveAmountRial), attributedCostRial: Number(row.attributedCostRial),
+    allocatedAmountRial: Number(row.allocatedAmountRial),
     outstandingAmountRial: Number(row.outstandingAmountRial), settlementState: String(row.settlementState),
     allocationId: nullableString(row.allocationId), partyId: String(row.partyId),
     canonicalPartyRole: String(row.canonicalPartyRole), contextualPartyRole: String(row.contextualPartyRole),
@@ -1685,7 +1704,8 @@ function assessFinancialReadIntegrity(spineRow, totals, trace, stateVector) {
     if (row.ownershipCycleId !== stateVector.ownershipCycleId || row.vehicleId !== stateVector.vehicleId) {
       issues.add("TRACE_SCOPE_MISMATCH");
     }
-    for (const field of ["effectiveAmountRial", "allocatedAmountRial", "outstandingAmountRial", "partyBalanceRial"]) {
+    for (const field of ["effectiveAmountRial", "attributedCostRial", "allocatedAmountRial",
+      "outstandingAmountRial", "partyBalanceRial"]) {
       if (!Number.isSafeInteger(row[field])) issues.add("TRACE_TYPE_INVALID");
     }
     if (row.effectiveAmountRial !== row.allocatedAmountRial + row.outstandingAmountRial) {
@@ -1699,10 +1719,16 @@ function assessFinancialReadIntegrity(spineRow, totals, trace, stateVector) {
   }
   const roleSum = (role) => obligations.filter((row) => row.economicRole === role)
     .reduce((sum, row) => sum + row.effectiveAmountRial, 0);
+  const g02DirectCost = trace.filter((row) => row.economicRole === "direct_installed_part_cost"
+    && row.economicSourceIdentity.startsWith("r1-g02:"))
+    .reduce((sum, row) => sum + row.attributedCostRial, 0);
+  const legacyDirectCost = uniqueBy(trace.filter((row) => row.economicRole === "direct_installed_part_cost"
+    && !row.economicSourceIdentity.startsWith("r1-g02:")), "obligationId")
+    .reduce((sum, row) => sum + row.attributedCostRial, 0);
   const recomputed = {
     effectiveSaleRevenueRial: roleSum("sale_revenue"),
     acquisitionCostRial: roleSum("acquisition_cost"),
-    directCostRial: roleSum("direct_installed_part_cost"),
+    directCostRial: legacyDirectCost + g02DirectCost,
   };
   recomputed.vehicleProfitRial = recomputed.effectiveSaleRevenueRial
     - recomputed.acquisitionCostRial - recomputed.directCostRial;
@@ -1840,6 +1866,7 @@ function traceRow(row) {
     evidenceContentSha256: nullableString(row.evidence_content_sha256), economicRole: String(row.economic_role),
     economicSourceIdentity: String(row.economic_source_identity), saleId: nullableString(row.sale_id),
     direction: String(row.direction), effectiveAmountRial: Number(row.effective_amount_rial),
+    attributedCostRial: Number(row.attributed_cost_rial),
     allocatedAmountRial: Number(row.allocated_amount_rial), outstandingAmountRial: Number(row.outstanding_amount_rial),
     settlementState: String(row.settlement_state), allocationId: nullableString(row.allocation_id),
     partyId: String(row.party_id), canonicalPartyRole: String(row.canonical_party_role),
