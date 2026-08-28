@@ -7,6 +7,7 @@
 - Add a server-authorized Persian RTL role workspace with scoped vehicle and ownership-cycle selectors and least-privilege navigation.
 - Make `/operations-v18` the canonical Operations landing, retain person-named URLs only as redirects, and remove internal release terminology from rendered workspace copy.
 - Add a read-only empty-ledger authorization preflight, a separately confirmed transaction-bound data-only bootstrap, and an active-subject membership preview that refuses unmapped apply.
+- Isolate person-named route aliases in a legacy compatibility module and replace the stale numbered login footer with the Persian product label.
 
 All material changes to Parsacar Cartable are recorded here.
 

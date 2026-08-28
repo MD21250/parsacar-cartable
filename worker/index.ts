@@ -14,6 +14,7 @@ import { handleR1G02Api, isR1G02Path } from "../src/r1-g02-inventory-return.js";
 import { handleR1G03Api, isR1G03Path } from "../src/r1-g03-third-party-reversal.js";
 import { handleR1G04Api, isR1G04Path } from "../src/r1-g04-internal-transfer.js";
 import { handleR1WorkspaceApi, isR1WorkspacePath } from "../src/r1-role-workspace.js";
+import { redirectLegacyCompatibilityRoute } from "../src/legacy-route-compatibility.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -102,11 +103,8 @@ function legacyEnvironment(env: Env): Env {
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
-    if (["GET", "HEAD"].includes(request.method)
-      && /^\/alireza(?:-v(?:16|17|18))?(?:\.html)?\/?$/.test(url.pathname)) {
-      url.pathname = "/operations-v18";
-      return Response.redirect(url, 302);
-    }
+    const compatibilityRedirect = redirectLegacyCompatibilityRoute(request);
+    if (compatibilityRedirect) return compatibilityRedirect;
     const requiredContext = new Map([
       ["/r1-g01-v1", "vehicle"],
       ["/r1-g02-v1", "cycle"],

@@ -202,16 +202,25 @@ test("legacy HTML aliases cross the fallback boundary as canonical asset URLs", 
   assert.deepEqual(assetPaths, ["/manager-v18"]);
 });
 
-test("person-named Operations URLs redirect to the canonical role route", async () => {
+test("dedicated legacy compatibility routing preserves Operations aliases and query parameters", async () => {
   const worker = (await importTypeScriptEntrypoint(path.join(root, "worker", "index.ts"))).default;
-  for (const legacyPath of ["/alireza", "/alireza-v16.html", "/alireza-v17", "/alireza-v18.html"]) {
+  for (const [legacyPath, method] of [
+    ["/alireza", "GET"],
+    ["/alireza-v16.html", "GET"],
+    ["/alireza-v17", "GET"],
+    ["/alireza-v18.html", "GET"],
+    ["/alireza-v18/", "HEAD"],
+  ]) {
     const response = await worker.fetch(
-      new Request("https://example.test" + legacyPath + "?source=legacy"),
+      new Request("https://example.test" + legacyPath + "?source=legacy&view=compact", { method }),
       {},
       { waitUntil() {}, passThroughOnException() {}, props: {} },
     );
     assert.equal(response.status, 302);
-    assert.equal(response.headers.get("location"), "https://example.test/operations-v18?source=legacy");
+    assert.equal(
+      response.headers.get("location"),
+      "https://example.test/operations-v18?source=legacy&view=compact",
+    );
   }
 });
 
