@@ -1,0 +1,9 @@
+.r1-friendly-context [data-form="dossier-load"],
+.r1-friendly-context [data-form="cycle-select"],
+.r1-friendly-context [data-form="cycle"] {
+  display: none !important;
+}
+
+.r1-friendly-context [data-form="receipt"] label:has(> input[name="vehicleId"]) {
+  display: none !important;
+}

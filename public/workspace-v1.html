@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fe6625">
+  <title>فضای کاری R1 پارساکار</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/workspace-v1.css">
+  <link rel="manifest" href="/manifest-v18.webmanifest">
+</head>
+<body>
+  <main class="workspace-shell">
+    <header class="workspace-header">
+      <div>
+        <p class="eyebrow">کارتابل یکپارچه پارساکار</p>
+        <h1>فضای کاری مجاز R1</h1>
+        <p id="roleLine">در حال دریافت نقش و محدوده مجاز…</p>
+      </div>
+      <a class="legacy-link" id="legacyLink" href="/" hidden>میز کار اصلی</a>
+    </header>
+
+    <section class="context-card" id="contextCard" hidden aria-labelledby="contextTitle">
+      <div>
+        <p class="eyebrow">انتخاب زمینه کاری</p>
+        <h2 id="contextTitle">خودرو و چرخه مالکیت</h2>
+        <p>نام، پلاک و شماره چرخه را انتخاب کنید؛ شناسه فنی در رابط نمایش داده نمی‌شود.</p>
+      </div>
+      <div class="selectors">
+        <label>
+          <span>خودرو</span>
+          <select id="vehicleSelect">
+            <option value="">یک خودرو انتخاب کنید</option>
+          </select>
+        </label>
+        <label>
+          <span>چرخه مالکیت</span>
+          <select id="cycleSelect" disabled>
+            <option value="">ابتدا خودرو را انتخاب کنید</option>
+          </select>
+        </label>
+      </div>
+    </section>
+
+    <section class="navigation-card" aria-labelledby="navigationTitle">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">دسترسی‌های فعال</p>
+          <h2 id="navigationTitle">مسیرهای کاری</h2>
+        </div>
+        <span class="status" id="status" role="status">در حال بارگذاری…</span>
+      </div>
+      <nav class="feature-grid" id="featureGrid" aria-label="قابلیت‌های مجاز R1"></nav>
+      <p class="empty-state" id="emptyState" hidden>برای این نقش، قابلیت گسترده R1 فعال نیست. از میز کار اصلی خود استفاده کنید.</p>
+    </section>
+
+    <div class="error-card" id="errorCard" role="alert" hidden></div>
+  </main>
+  <script type="module" src="/workspace-v1.js"></script>
+</body>
+</html>

@@ -1,5 +1,11 @@
 # Changelog
 
+## R1 Production cutover remediation candidate
+
+- Route the canonical G01-G05 Worker modules through worker/index.ts while preserving the complete legacy fetch and scheduled-handler fallback.
+- Add an additive, conflict-safe role/capability bootstrap and a preview-first membership activation tool; no user membership is activated by migration.
+- Add a server-authorized Persian RTL role workspace with scoped vehicle and ownership-cycle selectors and least-privilege navigation.
+
 All material changes to Parsacar Cartable are recorded here.
 
 ## [Unreleased]

@@ -61,7 +61,9 @@ for (const asset of r1G02Assets) await exists(path.join(client, asset), `${asset
 for (const asset of r1G04Assets) await exists(path.join(client, asset), `${asset} exists in the built client`);
 const r1G05Html = await readFile(path.join(client, "r1-g05-v20.html"), "utf8");
 checks += 1;
-assert.match(r1G05Html, /<html lang="fa" dir="rtl">/, "G05 shell is Persian RTL");
+assert.match(r1G05Html, /<html lang="fa" dir="rtl"(?:\s[^>]*)?>/, "G05 shell is Persian RTL");
+checks += 1;
+assert.match(r1G05Html, /r1-friendly-context/, "G05 shell uses friendly ownership-cycle navigation");
 checks += 1;
 assert.match(r1G05Html, /<script type="module" src="\/r1-g05-v20\.js"><\/script>/, "G05 shell loads only its external module");
 checks += 1;
@@ -103,7 +105,7 @@ for (const personalName of ["pejman", "mobin", "alireza", "zahra", "amir", "dari
 
 const r1G01Html = await readFile(path.join(client, "r1-g01-v1.html"), "utf8");
 checks += 1;
-assert.match(r1G01Html, /<html lang="fa" dir="rtl">/, "G01 shell is Persian RTL");
+assert.match(r1G01Html, /<html lang="fa" dir="rtl"(?:\s[^>]*)?>/, "G01 shell is Persian RTL");
 checks += 1;
 assert.match(r1G01Html, /<script type="module" src="\/r1-g01-v1\.js"><\/script>/, "G01 shell loads only its external module");
 checks += 1;
@@ -118,7 +120,7 @@ assert.doesNotMatch(r1G01Client, /localStorage|sessionStorage|javascript:/i, "G0
 
 const r1G02Html = await readFile(path.join(client, "r1-g02-v1.html"), "utf8");
 checks += 1;
-assert.match(r1G02Html, /<html lang="fa" dir="rtl">/, "G02 shell is Persian RTL");
+assert.match(r1G02Html, /<html lang="fa" dir="rtl"(?:\s[^>]*)?>/, "G02 shell is Persian RTL");
 checks += 1;
 assert.match(r1G02Html, /<script type="module" src="\/r1-g02-v1\.js"><\/script>/, "G02 shell loads only its external module");
 checks += 1;
