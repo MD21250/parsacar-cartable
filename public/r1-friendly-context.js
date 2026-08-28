@@ -25,7 +25,7 @@ async function authorizeContext() {
       location.replace("/workspace-v1");
       return null;
     }
-    return { value, vehicleId: vehicle.id };
+    return { value, vehicleId: vehicle.id, dossierEligible: Boolean(vehicle.dossierEligible) };
   }
   for (const vehicle of workspace.vehicles) {
     if (vehicle.cycles.some((cycle) => cycle.id === value)) {
@@ -34,6 +34,25 @@ async function authorizeContext() {
   }
   location.replace("/workspace-v1");
   return null;
+}
+
+function showDossierVinGate() {
+  const root = document.querySelector("#r1-g01-app");
+  if (!root || root.querySelector("[data-dossier-vin-gate]")) return;
+  root.setAttribute("aria-busy", "false");
+  root.innerHTML = `<main class="r1g05-safe-page" id="r1g01-main" tabindex="-1">
+    <section class="r1g05-forbidden" data-dossier-vin-gate>
+      <h1>پرونده مالکیت هنوز آماده نیست</h1>
+      <p>برای استفاده از پرونده مالکیت، ابتدا VIN معتبر این خودرو را تکمیل کنید.</p>
+      <a class="r1g05-button" href="/workspace-v1">بازگشت به انتخاب خودرو</a>
+    </section>
+  </main>`;
+}
+
+function keepDossierVinGateVisible() {
+  showDossierVinGate();
+  const root = document.querySelector("#r1-g01-app");
+  if (root) new MutationObserver(showDossierVinGate).observe(root, { childList: true, subtree: true });
 }
 
 function submitFriendlyContext(context) {
@@ -59,6 +78,10 @@ function bindReceiptVehicle(context) {
 
 authorizeContext().then((context) => {
   if (!context) return;
+  if (page === "/r1-g01-v1" && !context.dossierEligible) {
+    keepDossierVinGateVisible();
+    return;
+  }
   const reconcile = () => {
     submitFriendlyContext(context);
     if (page === "/r1-g02-v1") bindReceiptVehicle(context);
