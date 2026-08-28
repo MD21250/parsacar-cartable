@@ -26,5 +26,6 @@ test("Operations exposes a capability-gated canonical vehicle intake on the mobi
 test("Assistant navigation uses the role workspace instead of a person-named intake route", () => {
   const worker = read("src/worker-v18.js");
   assert.match(worker, /href: "\/operations-v18#intake"/);
+  assert.match(worker, /data\.profile=\{\.\.\.\(data\.profile\|\|\{\}\),canRegisterVehicle:Boolean\(profile\.canRegisterVehicle\)\}/);
   assert.doesNotMatch(worker, /href: "\/alireza-v18#intake"/);
 });
