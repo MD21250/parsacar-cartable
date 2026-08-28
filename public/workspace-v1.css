@@ -93,6 +93,16 @@ select {
 select:focus { outline: 3px solid rgba(254, 102, 37, .18); border-color: var(--orange); }
 select:disabled { background: #edf1f3; color: #87939b; }
 
+.context-notice {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #fff2ed;
+  color: #8b3517;
+  line-height: 1.8;
+}
+
 .navigation-card { margin-top: 22px; padding: 30px; }
 .section-heading { display: flex; justify-content: space-between; gap: 18px; align-items: start; }
 .status { border-radius: 999px; padding: 8px 12px; background: #eaf7f0; color: #18704a; font-size: .82rem; }

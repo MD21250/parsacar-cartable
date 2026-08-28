@@ -40,7 +40,6 @@ function unavailable() {
 function labelForVehicle(row) {
   const parts = [String(row.vehicle_name || "خودرو")];
   if (row.plate_display) parts.push("پلاک " + String(row.plate_display));
-  if (row.vin_last9) parts.push("VIN …" + String(row.vin_last9));
   return parts.join(" · ");
 }
 
@@ -82,29 +81,34 @@ async function readCapabilities(db, roleId) {
 
 async function readVehicleOptions(db, authority, capabilities, now) {
   if (!capabilities.has("r1.g01.dossier.read")) return [];
-  const dossierRows = await queryAll(db, [
-    "SELECT dossier.vehicle_id,dossier.vehicle_name,dossier.ownership_cycle_id,",
-    "dossier.cycle_number,dossier.opened_on,dossier.closed_on,dossier.status,",
-    "identity.vin_last9,COALESCE((",
+  const projectionRows = await queryAll(db, [
+    "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,",
+    "cycle.id AS ownership_cycle_id,cycle.cycle_number,cycle.opened_on,",
+    "cycle.closed_on,cycle.status,CASE WHEN EXISTS (",
+    "SELECT 1 FROM r1_g01_cycle_entries entry",
+    "WHERE entry.vehicle_id=vehicle.id AND entry.ownership_cycle_id=cycle.id",
+    "AND entry.cycle_number=cycle.cycle_number) THEN 1 ELSE 0 END AS dossier_eligible,",
+    "COALESCE((",
     "SELECT plate.plate_display FROM vehicle_plate_assignments plate",
-    "WHERE plate.vehicle_id=dossier.vehicle_id",
-    "AND (plate.ownership_cycle_id=dossier.ownership_cycle_id OR plate.ownership_cycle_id IS NULL)",
+    "WHERE plate.vehicle_id=vehicle.id",
+    "AND (plate.ownership_cycle_id=cycle.id OR plate.ownership_cycle_id IS NULL)",
     "AND plate.valid_from<=? AND (plate.valid_to IS NULL OR plate.valid_to>=?)",
     "ORDER BY plate.ownership_cycle_id IS NULL,",
     "plate.valid_from DESC LIMIT 1),vehicle.plate,'') AS plate_display",
-    "FROM r1_g01_lifetime_dossier_v1 dossier",
-    "JOIN vehicle_asset_identities identity ON identity.vehicle_id=dossier.vehicle_id",
-    "JOIN vehicles vehicle ON vehicle.id=dossier.vehicle_id",
+    "FROM vehicles vehicle",
+    "JOIN vehicle_asset_identities identity ON identity.vehicle_id=vehicle.id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id",
     "WHERE EXISTS (SELECT 1 FROM r1_g05_membership_object_scopes scope",
     "WHERE scope.membership_id=? AND scope.valid_from<=?",
     "AND (scope.valid_to IS NULL OR scope.valid_to>?) AND scope.revoked_at IS NULL",
     "AND ((scope.scope_kind='organization' AND scope.object_id=?)",
-    "OR (scope.scope_kind='vehicle' AND scope.object_id=dossier.vehicle_id)",
-    "OR (scope.scope_kind='ownership_cycle' AND scope.object_id=dossier.ownership_cycle_id)))",
-    "ORDER BY dossier.vehicle_name,dossier.cycle_number",
+    "OR (scope.scope_kind='vehicle' AND scope.object_id=vehicle.id)",
+    "OR (scope.scope_kind='ownership_cycle' AND scope.object_id=cycle.id)))",
+    "ORDER BY vehicle.name,cycle.cycle_number,cycle.id",
   ].join(" "), now, now, authority.membership_id, now, now, authority.organization_id);
   const vehicles = new Map();
-  for (const row of dossierRows) {
+  const cyclesByVehicle = new Map();
+  for (const row of projectionRows) {
     const vehicleId = String(row.vehicle_id);
     let vehicle = vehicles.get(vehicleId);
     if (!vehicle) {
@@ -112,16 +116,31 @@ async function readVehicleOptions(db, authority, capabilities, now) {
         id: vehicleId,
         label: labelForVehicle(row),
         cycles: [],
+        dossierEligible: false,
       };
       vehicles.set(vehicleId, vehicle);
+      cyclesByVehicle.set(vehicleId, new Map());
     }
-    vehicle.cycles.push({
-      id: String(row.ownership_cycle_id),
+    const cycleId = String(row.ownership_cycle_id);
+    const dossierEligible = Number(row.dossier_eligible) === 1;
+    const cycleById = cyclesByVehicle.get(vehicleId);
+    const existingCycle = cycleById.get(cycleId);
+    if (existingCycle) {
+      if (dossierEligible) existingCycle.dossierEligible = true;
+      vehicle.dossierEligible ||= dossierEligible;
+      continue;
+    }
+    const cycle = {
+      id: cycleId,
       label: labelForCycle(row),
       cycleNumber: Number(row.cycle_number),
       status: String(row.status || ""),
       isClosed: Boolean(row.closed_on),
-    });
+      dossierEligible,
+    };
+    cycleById.set(cycleId, cycle);
+    vehicle.cycles.push(cycle);
+    vehicle.dossierEligible ||= dossierEligible;
   }
   return [...vehicles.values()];
 }

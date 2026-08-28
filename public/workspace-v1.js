@@ -4,6 +4,7 @@ const elements = {
   contextCard: document.querySelector("#contextCard"),
   vehicleSelect: document.querySelector("#vehicleSelect"),
   cycleSelect: document.querySelector("#cycleSelect"),
+  contextNotice: document.querySelector("#contextNotice"),
   featureGrid: document.querySelector("#featureGrid"),
   emptyState: document.querySelector("#emptyState"),
   status: document.querySelector("#status"),
@@ -12,13 +13,21 @@ const elements = {
 
 let workspace = null;
 
+const DOSSIER_VIN_REQUIRED = "برای استفاده از پرونده مالکیت، ابتدا VIN معتبر این خودرو را تکمیل کنید.";
+
 function selectedVehicle() {
   return workspace?.vehicles.find((vehicle) => vehicle.id === elements.vehicleSelect.value) || null;
+}
+
+function selectedCycle(vehicle) {
+  return vehicle?.cycles.find((cycle) => cycle.id === elements.cycleSelect.value) || null;
 }
 
 function updateNavigation() {
   const vehicle = selectedVehicle();
   const cycleId = elements.cycleSelect.value;
+  const cycle = selectedCycle(vehicle);
+  let dossierGated = false;
   for (const link of elements.featureGrid.querySelectorAll(".feature-link")) {
     const context = link.dataset.context;
     const baseHref = link.dataset.href;
@@ -32,10 +41,22 @@ function updateNavigation() {
       enabled = Boolean(cycleId);
       if (enabled) url.searchParams.set("cycle", cycleId);
     }
+    if (link.dataset.feature === "g01" && enabled) {
+      const dossierEligible = cycle ? cycle.dossierEligible : vehicle?.dossierEligible;
+      if (!dossierEligible) {
+        enabled = false;
+        dossierGated = Boolean(vehicle);
+      }
+    }
     link.href = enabled ? url.pathname + url.search : "#";
     link.setAttribute("aria-disabled", enabled ? "false" : "true");
     link.tabIndex = enabled ? 0 : -1;
+    const detail = link.querySelector("span");
+    if (detail) detail.textContent = link.dataset.feature === "g01" && dossierGated
+      ? DOSSIER_VIN_REQUIRED : link.dataset.defaultDetail;
   }
+  elements.contextNotice.textContent = dossierGated ? DOSSIER_VIN_REQUIRED : "";
+  elements.contextNotice.hidden = !dossierGated;
 }
 
 function renderCycles() {
@@ -85,6 +106,7 @@ function renderWorkspace(data) {
         ? "پس از انتخاب چرخه مالکیت باز می‌شود."
         : "ورود مستقیم به این بخش مجاز است.";
     link.append(title, detail);
+    link.dataset.defaultDetail = detail.textContent;
     link.addEventListener("click", (event) => {
       if (link.getAttribute("aria-disabled") === "true") event.preventDefault();
     });
