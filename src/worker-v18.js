@@ -1920,6 +1920,7 @@ async function handleMasterInventory(request, env, ctx, profile) {
   if (url.pathname!=="/api/operations/bootstrap" || request.method!=="GET" || !OPERATIONS.has(profile.id)) return null;
   const response=await legacyWorker.fetch(request,env,ctx); if (!response.ok) return response;
   const data=await response.json();
+  data.profile={...(data.profile||{}),canRegisterVehicle:Boolean(profile.canRegisterVehicle)};
   const rows=await env.DB.prepare(`SELECT p.event_id,p.item_name,p.quantity,p.unit,p.movement_type,
     e.canonical_vehicle_id AS vehicle_id,v.name AS vehicle_name,e.occurred_on,p.match_state
     FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id
