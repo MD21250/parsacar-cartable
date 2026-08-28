@@ -2029,7 +2029,7 @@ async function handleAssistant(request, env, ctx, profile) {
     const data = await legacyResponse.clone().json().catch(() => ({}));
     const actions = [];
     const normalized = normalizeText(message);
-    if (/(خرید|خودرو|ماشین|پلاک)/.test(normalized) && profile.canManageTasks) actions.push({ actionType: "navigate", title: "باز کردن ثبت خودرو", href: "/alireza-v18#intake", requiresConfirmation: false });
+    if (/(خرید|خودرو|ماشین|پلاک)/.test(normalized) && profile.canManageTasks) actions.push({ actionType: "navigate", title: "باز کردن ثبت خودرو", href: "/operations-v18#intake", requiresConfirmation: false });
     if (/(هزینه|پرداخت|دریافت|بانک|مالی)/.test(normalized) && profile.canFinance) actions.push({ actionType: "navigate", title: "باز کردن ثبت مالی", href: "/finance-v18#new", requiresConfirmation: false });
     return Response.json({ ...data, actions });
   }
