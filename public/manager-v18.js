@@ -1,5 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
-const HOME = { pejman:'/manager-v18', mobin:'/manager-v18', alireza:'/alireza-v18', zahra:'/finance-v18', amir:'/employee-v18', dariush:'/employee-v18', abolfazl:'/employee-v18', yousef:'/employee-v18', moslem:'/technical-v19' };
+const HOME = { pejman:'/manager-v18', mobin:'/manager-v18', alireza:'/operations-v18', zahra:'/finance-v18', amir:'/employee-v18', dariush:'/employee-v18', abolfazl:'/employee-v18', yousef:'/employee-v18', moslem:'/technical-v19' };
 const state = { profile:null, metrics:null, performance:[], performanceMeta:null, vehicles:[], tasks:[], notifications:[], errors:[] };
 const TASK_STATUSES = ['جدید','دیده‌شده','شروع‌شده','متوقف','منتظر شخص دیگر','منتظر قطعه/هزینه/تأیید','انجام‌شده و منتظر بررسی','تأییدشده','برگشت برای اصلاح','لغوشده'];
 const GENERAL_ASSIGNEES = ['پژمان آقمیان','مبین داس‌دار','علیرضا محمودی','امیر ذوالفقاری','داریوش سعادتی','ابوالفضل شاهرخی','یوسف ذوالفقاری'];

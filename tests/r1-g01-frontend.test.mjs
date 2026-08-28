@@ -250,7 +250,8 @@ function authority(role) {
 test("standalone G01 shell is Persian RTL and contains no role-private data before authority", async () => {
   const html = await readFile(new URL("../public/r1-g01-v1.html", import.meta.url), "utf8");
   const worker = await readFile(new URL("../src/worker-v18.js", import.meta.url), "utf8");
-  assert.match(html, /<html lang="fa" dir="rtl">/);
+  assert.match(html, /<html lang="fa" dir="rtl"(?:\s[^>]*)?>/);
+  assert.match(html, /r1-friendly-context/);
   assert.match(html, /<script type="module" src="\/r1-g01-v1\.js"><\/script>/);
   assert.match(html, /href="\/r1-g05-v20\.css"/);
   assert.match(await readFile(new URL("../public/r1-g01-v1.js", import.meta.url), "utf8"), /name="name" maxlength="160"/);

@@ -12,7 +12,8 @@ const legacyRouter = fs.readFileSync(path.join(root, "src", "worker-v18.js"), "u
 const headers = fs.readFileSync(path.join(root, "public", "_headers"), "utf8");
 
 test("G02 shell is a minimal authenticated Persian RTL surface", () => {
-  assert.match(html, /<html lang="fa" dir="rtl">/);
+  assert.match(html, /<html lang="fa" dir="rtl"(?:\s[^>]*)?>/);
+  assert.match(html, /r1-friendly-context/);
   assert.match(html, /<meta name="viewport"/);
   assert.match(html, /<script type="module" src="\/r1-g02-v1\.js"><\/script>/);
   assert.match(html, /<link rel="stylesheet" href="\/r1-g02-v1\.css">/);

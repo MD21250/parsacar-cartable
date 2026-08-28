@@ -290,7 +290,7 @@ function roleLabel(role) {
 function renderHeader(model) {
   return `<header class="r1g05-header"><div class="r1g05-brand">
     <img src="/parsacar-logo.jpg" alt="پارساکار" width="52" height="52">
-    <div><p class="r1g05-eyebrow">برش کنترل‌شده R1 · G01</p><h1>پرونده عمر خودرو و دوره‌های مالکیت</h1></div>
+    <div><p class="r1g05-eyebrow">پرونده و چرخه مالکیت</p><h1>پرونده عمر خودرو و دوره‌های مالکیت</h1></div>
   </div><div class="r1g05-session">${stateTag("role", `نقش ${roleLabel(model.role)}`)}
     <span>Subject ${machine(model.subjectId || "—", "شناسه Subject")}</span><a href="/">میز کار اصلی</a></div></header>`;
 }
@@ -412,13 +412,13 @@ function renderLoading(text) {
 function renderForbidden() {
   return `<main class="r1g05-safe-page" id="r1g01-main" tabindex="-1"><section id="PG-FORBID-001" class="r1g05-forbidden">
     <h1>دسترسی به این بخش مجاز نیست</h1><p>حساب جاری امکان مشاهده این ناحیه را ندارد.</p>
-    <p>مرجع امن: ${machine("R1-G01-ACCESS", "مرجع امن")}</p><a class="r1g05-button" href="/">بازگشت به میز کار مجاز</a></section></main>`;
+    <p>این درخواست بدون نمایش جزئیات داخلی ثبت و رد شده است.</p><a class="r1g05-button" href="/">بازگشت به میز کار مجاز</a></section></main>`;
 }
 
 function renderError() {
   return `<main class="r1g05-safe-page" id="r1g01-main" tabindex="-1"><section class="r1g05-error" role="alert">
     <h1>داده پرونده قابل تأیید نیست</h1><p>اطلاعات دوره‌ها پاک شد. دریافت تازه لازم است.</p>
-    <p>مرجع امن: ${machine("R1-G01-READ", "مرجع امن")}</p><button class="r1g05-button" type="button" data-action="retry-last">تلاش دوباره</button></section></main>`;
+    <p>برای دریافت نسخه تازه پرونده دوباره تلاش کنید.</p><button class="r1g05-button" type="button" data-action="retry-last">تلاش دوباره</button></section></main>`;
 }
 
 export function renderR1G01App(model) {

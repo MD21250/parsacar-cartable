@@ -1,16 +1,4 @@
 const $ = (selector) => document.querySelector(selector);
-const HOME = {
-  pejman: '/manager-v18',
-  mobin: '/manager-v18',
-  alireza: '/alireza-v18',
-  zahra: '/finance-v18',
-  amir: '/employee-v18',
-  dariush: '/employee-v18',
-  abolfazl: '/employee-v18',
-  yousef: '/employee-v18',
-  moslem: '/technical-v19',
-};
-
 async function api(path, options = {}, timeoutMs = 15000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -35,17 +23,20 @@ async function api(path, options = {}, timeoutMs = 15000) {
   }
 }
 
-function goHome(user) {
-  const home = HOME[user?.id];
-  if (!home) throw new Error('برای این حساب میز کاری تعریف نشده است.');
-  window.location.replace(home);
+async function goHome() {
+  const { response, data } = await api('/api/r1/workspace');
+  if (!response.ok) {
+    const message = data?.error?.message || data?.error || 'برای این حساب فضای کاری مجاز فعال نیست.';
+    throw new Error(message);
+  }
+  window.location.replace('/workspace-v1');
 }
 
 async function checkExistingSession() {
   $('#status').textContent = 'در حال بررسی نشست قبلی…';
   try {
-    const { response, data } = await api('/api/session');
-    if (response.ok) return goHome(data.user);
+    const { response } = await api('/api/session');
+    if (response.ok) return await goHome();
   } catch {}
   $('#status').textContent = 'نام کاربری و رمز خود را وارد کنید.';
   $('#username').focus();
@@ -77,7 +68,7 @@ $('#loginForm').addEventListener('submit', async (event) => {
     });
     if (!response.ok) throw new Error(data.error || `ورود انجام نشد (${response.status})`);
     submit.textContent = 'ورود موفق؛ انتقال به میز کار…';
-    goHome(data.user);
+    await goHome();
   } catch (error) {
     errorBox.textContent = error instanceof Error ? error.message : 'ورود انجام نشد.';
     errorBox.hidden = false;

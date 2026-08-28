@@ -66,7 +66,9 @@ match(technicalHtml, /فقط دستورکارهای ارجاع‌شده/, "techn
 match(technicalJs, /\/api\/technical\/bootstrap/, "technical UI uses only its scoped bootstrap");
 match(technicalJs, /\/api\/technical\/work-orders/, "technical UI writes only scoped work-order progress");
 noMatch(technicalJs, /\/api\/(?:finance|tasks|reports|vehicles|inventory)/, "technical UI has no broad or financial API route");
-match(loginJs, /moslem: '\/technical-v19'/, "login redirects technical account correctly");
+match(loginJs, /api\('\/api\/r1\/workspace'\)/, "login resolves the canonical workspace from server authorization");
+match(loginJs, /window\.location\.replace\('\/workspace-v1'\)/, "login redirects every authorized role to normal workspace navigation");
+noMatch(loginJs, /pejman|mobin|alireza|zahra|moslem/, "login contains no person-named authorization route");
 match(appJs, /abolfazl:"\/employee-v18"[\s\S]*yousef:"\/employee-v18"[\s\S]*moslem:"\/technical-v19"/, "shared dashboard map includes all completed roles");
 for (const username of ["amir", "dariush", "abolfazl", "yousef", "moslem"]) match(activation, new RegExp(`username: "${username}"`), `secure activation includes ${username}`);
 match(activation, /plaintext passwords were never written to a file/, "activation keeps plaintext passwords out of files");

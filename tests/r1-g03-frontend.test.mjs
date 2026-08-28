@@ -9,7 +9,8 @@ const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 test("G03 page is Persian RTL and exposes only the frozen G03 drill-down components", () => {
   const html = read("public/r1-g03-v1.html");
   const script = read("public/r1-g03-v1.js");
-  assert.match(html, /<html lang="fa" dir="rtl">/);
+  assert.match(html, /<html lang="fa" dir="rtl"(?:\s[^>]*)?>/);
+  assert.match(html, /r1-friendly-context/);
   assert.match(html, /r1-g03-v1\.js/);
   assert.match(html, /r1-g03-v1\.css/);
   for (const component of ["FIN-Q-BANK-001", "FIN-Q-ALLOC-001", "FIN-Q-PARTY-001",
