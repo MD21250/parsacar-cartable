@@ -629,7 +629,7 @@ function renderSafeError(model) {
   return `<div class="r1g05-error" role="alert">
     <h2>درخواست تأیید نشد</h2>
     <p>${escapeHtml(safeErrorCopy(code))}</p>
-    <p>مرجع امن: ${machine("R1-G05-UI", "مرجع امن")}</p>
+    <p>اطلاعات داخلی خطا نمایش داده نمی‌شود.</p>
     <button type="button" class="r1g05-button" data-action="retry-last">تلاش دوباره</button>
   </div>`;
 }
@@ -640,7 +640,7 @@ export function renderForbidden() {
       <p class="r1g05-component-id">${machine("PG-FORBID-001", "شناسه مؤلفه")}</p>
       <h1 id="r1g05-forbidden-title">دسترسی به این بخش مجاز نیست</h1>
       <p>حساب جاری امکان مشاهده این ناحیه را ندارد.</p>
-      <p>مرجع امن: ${machine("R1-G05-ACCESS", "مرجع امن")}</p>
+      <p>جزئیات داخلی مجوز نمایش داده نمی‌شود.</p>
       <a class="r1g05-button" href="/">بازگشت به میز کار مجاز</a>
       <form action="/api/auth/logout" method="post"><button class="r1g05-link-button" type="submit">خروج از حساب</button></form>
     </section>
@@ -650,7 +650,7 @@ export function renderForbidden() {
 function renderAuthenticationRequired() {
   return `<main class="r1g05-safe-page" id="r1g05-main" tabindex="-1">
     <section class="r1g05-forbidden" aria-labelledby="r1g05-auth-title">
-      <p class="r1g05-eyebrow">R1 · G05</p>
+      <p class="r1g05-eyebrow">ستون مالی چرخه</p>
       <h1 id="r1g05-auth-title">برای ادامه وارد حساب کاربری شوید</h1>
       <p>پس از ورود، نقش و دامنه مجاز فقط از سرور دریافت می‌شود.</p>
       <a class="r1g05-button" href="/">رفتن به صفحه ورود</a>
@@ -662,7 +662,7 @@ function renderRoleHeader(model) {
   return `<header class="r1g05-header">
     <div class="r1g05-brand">
       <img src="/parsacar-logo.jpg" alt="پارساکار" width="52" height="52">
-      <div><p class="r1g05-eyebrow">برش کنترل‌شده R1 · G05</p><h1>${escapeHtml(ROLE_WORKSPACE_TITLES[model.role])}</h1></div>
+      <div><p class="r1g05-eyebrow">ستون مالی و بستن چرخه</p><h1>${escapeHtml(ROLE_WORKSPACE_TITLES[model.role])}</h1></div>
     </div>
     <div class="r1g05-session">
       ${stateTag("role", `نقش ${roleLabel(model.role)}`)}

@@ -102,6 +102,11 @@ function legacyEnvironment(env: Env): Env {
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
+    if (["GET", "HEAD"].includes(request.method)
+      && /^\/alireza(?:-v(?:16|17|18))?(?:\.html)?\/?$/.test(url.pathname)) {
+      url.pathname = "/operations-v18";
+      return Response.redirect(url, 302);
+    }
     const requiredContext = new Map([
       ["/r1-g01-v1", "vehicle"],
       ["/r1-g02-v1", "cycle"],

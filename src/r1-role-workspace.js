@@ -5,7 +5,7 @@ const WORKSPACE_CAPABILITY = "r1.workspace.access";
 const ROLE_LANDINGS = Object.freeze({
   "ROLE-MANAGEMENT": Object.freeze({ label: "داشبورد مدیریت", href: "/manager-v18" }),
   "ROLE-FINANCE": Object.freeze({ label: "داشبورد مالی", href: "/finance-v18" }),
-  "ROLE-OPERATIONS": Object.freeze({ label: "داشبورد عملیات", href: "/alireza-v18" }),
+  "ROLE-OPERATIONS": Object.freeze({ label: "داشبورد فروش و عملیات", href: "/operations-v18" }),
   "ROLE-TECH-ASSIGNED": Object.freeze({ label: "میز کار فنی", href: "/technical-v19" }),
   "ROLE-SELF-SERVICE": Object.freeze({ label: "میز کار شخصی", href: "/employee-v18" }),
 });

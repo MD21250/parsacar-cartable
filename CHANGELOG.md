@@ -5,6 +5,8 @@
 - Route the canonical G01-G05 Worker modules through worker/index.ts while preserving the complete legacy fetch and scheduled-handler fallback.
 - Add an additive, conflict-safe role/capability bootstrap and a preview-first membership activation tool; no user membership is activated by migration.
 - Add a server-authorized Persian RTL role workspace with scoped vehicle and ownership-cycle selectors and least-privilege navigation.
+- Make `/operations-v18` the canonical Operations landing, retain person-named URLs only as redirects, and remove internal release terminology from rendered workspace copy.
+- Add a read-only empty-ledger authorization preflight, a separately confirmed transaction-bound data-only bootstrap, and an active-subject membership preview that refuses unmapped apply.
 
 All material changes to Parsacar Cartable are recorded here.
 

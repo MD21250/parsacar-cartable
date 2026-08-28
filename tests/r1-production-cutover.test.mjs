@@ -8,7 +8,19 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
 import { handleR1WorkspaceApi } from "../src/r1-role-workspace.js";
-import { planMemberships, renderApplySql } from "../tools/r1-membership-activation.mjs";
+import {
+  assertMembershipApplyAllowed,
+  buildMembershipPreview,
+  planMemberships,
+  renderApplySql,
+} from "../tools/r1-membership-activation.mjs";
+import {
+  assessAuthorizationPreflight,
+  authorizationSnapshotFromDatabase,
+  readAuthorizationBootstrapDefinition,
+  verifyAuthorizationBootstrap,
+} from "../tools/r1-production-authorization-preflight.mjs";
+import { renderDirectBootstrapSql } from "../tools/r1-production-authorization-bootstrap.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const drizzleDir = path.join(root, "drizzle");
@@ -190,6 +202,19 @@ test("legacy HTML aliases cross the fallback boundary as canonical asset URLs", 
   assert.deepEqual(assetPaths, ["/manager-v18"]);
 });
 
+test("person-named Operations URLs redirect to the canonical role route", async () => {
+  const worker = (await importTypeScriptEntrypoint(path.join(root, "worker", "index.ts"))).default;
+  for (const legacyPath of ["/alireza", "/alireza-v16.html", "/alireza-v17", "/alireza-v18.html"]) {
+    const response = await worker.fetch(
+      new Request("https://example.test" + legacyPath + "?source=legacy"),
+      {},
+      { waitUntil() {}, passThroughOnException() {}, props: {} },
+    );
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("location"), "https://example.test/operations-v18?source=legacy");
+  }
+});
+
 test("0041 applies on an empty database, replays safely, and creates no membership", () => {
   const raw = new DatabaseSync(":memory:");
   raw.exec("PRAGMA foreign_keys=ON");
@@ -256,6 +281,7 @@ test("workspace derives role and scoped friendly selectors from server facts wit
   assert.equal(response.status, 200);
   const payload = await response.json();
   assert.equal(payload.role.id, "ROLE-OPERATIONS");
+  assert.equal(payload.navigation[0].href, "/operations-v18");
   assert.deepEqual(payload.vehicles.map((vehicle) => vehicle.id), [allowed.vehicleId]);
   assert.equal(payload.vehicles[0].cycles[0].id, allowed.cycleId);
   assert.match(payload.vehicles[0].label, /خودروی مصنوعی/);
@@ -295,19 +321,74 @@ test("workspace denies missing and ambiguous membership facts", async () => {
   assert.equal(ambiguous.status, 403);
 });
 
-test("membership activation remains preview-first and generates a separately applied conflict-safe plan", () => {
+test("membership activation lists every active subject and refuses unmapped apply", () => {
   const people = [
     { id: "synthetic-management", access_level: "full", active: 1 },
     { id: "synthetic-operations", access_level: "operations_no_finance", active: 1 },
     { id: "inactive", access_level: "finance", active: 0 },
     { id: "unknown", access_level: "unknown", active: 1 },
   ];
+  const preview = buildMembershipPreview(people, "synthetic-org", "2026-08-28T00:00:00.000Z");
+  assert.deepEqual(preview.activeSubjects, [
+    {
+      subjectId: "synthetic-management", accessLevel: "full", proposedRole: "ROLE-MANAGEMENT",
+      proposedScope: { kind: "organization", objectId: "synthetic-org" },
+    },
+    {
+      subjectId: "synthetic-operations", accessLevel: "operations_no_finance", proposedRole: "ROLE-OPERATIONS",
+      proposedScope: { kind: "organization", objectId: "synthetic-org" },
+    },
+    { subjectId: "unknown", accessLevel: "unknown", proposedRole: null, proposedScope: null },
+  ]);
+  assert.deepEqual(preview.unmappedActive, [{ subjectId: "unknown", accessLevel: "unknown" }]);
+  assert.throws(() => assertMembershipApplyAllowed(preview), /unmappedActive must be 0/);
+  assert.doesNotMatch(JSON.stringify(preview), /password|session|credential|token/i);
   const plan = planMemberships(people, "synthetic-org", "2026-08-28T00:00:00.000Z");
   assert.deepEqual(plan.map((item) => item.roleId), ["ROLE-MANAGEMENT", "ROLE-OPERATIONS"]);
   const sql = renderApplySql(plan);
   assert.match(sql, /^BEGIN TRANSACTION;/);
   assert.match(sql, /INSERT OR IGNORE INTO r1_g05_organization_memberships/);
   assert.match(sql, /COMMIT;$/);
+  assert.doesNotThrow(() => assertMembershipApplyAllowed(
+    buildMembershipPreview(people.slice(0, 3), "synthetic-org", "2026-08-28T00:00:00.000Z"),
+  ));
+});
+
+test("Production authorization preflight and direct bootstrap stay ledger-safe and exact", () => {
+  const raw = new DatabaseSync(":memory:");
+  raw.exec("PRAGMA foreign_keys=ON");
+  raw.exec([
+    "CREATE TABLE d1_migrations (",
+    "id INTEGER PRIMARY KEY AUTOINCREMENT,",
+    "name TEXT NOT NULL UNIQUE,",
+    "applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  ].join(" "));
+  applyThrough(raw, 40);
+  const definition = readAuthorizationBootstrapDefinition();
+  const before = authorizationSnapshotFromDatabase(raw);
+  const preflight = assessAuthorizationPreflight(before, definition);
+  assert.equal(preflight.ok, true);
+  assert.equal(preflight.ledgerCount, 0);
+  assert.deepEqual(preflight.missingPrerequisiteCapabilityIds, []);
+
+  const directSql = renderDirectBootstrapSql(definition);
+  assert.match(directSql, /^BEGIN TRANSACTION;/);
+  assert.doesNotMatch(directSql, /d1_migrations/i);
+  const sqlStructure = directSql.replace(/\x27(?:\x27\x27|[^\x27])*\x27/g, "\x27\x27");
+  assert.doesNotMatch(sqlStructure, /\b(?:CREATE|ALTER|DROP|DELETE|UPDATE)\b/i);
+  raw.exec(directSql);
+  const after = authorizationSnapshotFromDatabase(raw);
+  const verification = verifyAuthorizationBootstrap(before, after, definition);
+  assert.equal(verification.ok, true);
+  assert.equal(after.ledgerCount, 0);
+  assert.equal(after.foreignKeyViolations.length, 0);
+  assert.equal(after.roles.length, verification.expectedCounts.roles);
+  assert.equal(after.capabilities.length, verification.expectedCounts.capabilities);
+  assert.equal(after.grants.length, verification.expectedCounts.grants);
+
+  const nonEmptyLedger = assessAuthorizationPreflight({ ...before, ledgerCount: 1 }, definition);
+  assert.equal(nonEmptyLedger.ok, false);
+  assert.match(nonEmptyLedger.issues.join(","), /ledger_must_exist_and_be_empty/);
 });
 
 test("normal navigation has no person routing or visible raw vehicle/cycle entry", () => {
@@ -321,5 +402,35 @@ test("normal navigation has no person routing or visible raw vehicle/cycle entry
   assert.match(workerSource, /requiredContext/);
   for (const page of ["r1-g01-v1.html", "r1-g02-v1.html", "r1-g03-v1.html", "r1-g05-v20.html"]) {
     assert.match(fs.readFileSync(path.join(root, "public", page), "utf8"), /r1-friendly-context/);
+  }
+});
+
+test("user-facing role pages contain no personal Operations label or R1 release copy", () => {
+  const operationsAlias = fs.readFileSync(path.join(root, "public", "alireza-v18.html"), "utf8");
+  const operationsAliasScript = fs.readFileSync(path.join(root, "public", "alireza-v18.js"), "utf8");
+  const operations = fs.readFileSync(path.join(root, "public", "operations-v18.html"), "utf8");
+  assert.doesNotMatch(operationsAlias, /علیرضا|>[^<]*R1[^<]*</);
+  assert.doesNotMatch(operationsAliasScript, /علیرضا/);
+  assert.match(operationsAlias, /میز کار فروش و عملیات/);
+  assert.match(operations, /href="\/workspace-v1">فضای کاری مجاز/);
+
+  const htmlFiles = [
+    "workspace-v1.html", "manager-v18.html", "finance-v18.html", "employee-v18.html",
+    "technical-v19.html", "r1-g01-v1.html", "r1-g02-v1.html", "r1-g03-v1.html",
+    "r1-g04-v1.html", "r1-g05-v20.html",
+  ];
+  for (const file of htmlFiles) {
+    const source = fs.readFileSync(path.join(root, "public", file), "utf8");
+    assert.doesNotMatch(source, />[^<]*R1[^<]*</, file);
+  }
+
+  const renderedSources = {
+    "r1-g01-v1.js": /برش کنترل‌شده R1|R1-G01-(?:ACCESS|READ)/,
+    "r1-g02-v1.js": /R1 · G02|\$\{error\.code/,
+    "r1-g03-v1.js": /R1 · G03/,
+    "r1-g05-view-model.js": /برش کنترل‌شده R1|R1 · G05|R1-G05-(?:UI|ACCESS)/,
+  };
+  for (const [file, pattern] of Object.entries(renderedSources)) {
+    assert.doesNotMatch(fs.readFileSync(path.join(root, "public", file), "utf8"), pattern, file);
   }
 });

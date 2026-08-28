@@ -56,7 +56,7 @@ function requestError(response, body) {
 function shell(content) {
   main.innerHTML = `<div class="r1g05-shell">
     <header class="r1g05-header">
-      <div><p class="r1g05-eyebrow">R1 · G02</p><h1>دریافت، نصب و برگشت موجودی</h1>
+      <div><p class="r1g05-eyebrow">گردش موجودی و قطعات</p><h1>دریافت، نصب و برگشت موجودی</h1>
       <p>حقیقت فیزیکی در اختیار عملیات است؛ قیمت‌گذاری و تسویه فقط از ستون مالی canonical می‌آید.</p></div>
       <nav class="r1g05-actions" aria-label="پیوندهای پرونده">
         <a class="r1g05-button r1g05-button--secondary" href="/">میز کار</a>
@@ -320,7 +320,7 @@ async function submit(form) {
     }
     if (result) await load();
   } catch (error) {
-    showMessage("error", `${error.code || "R1_REQUEST_FAILED"}: ${error.message}`);
+    showMessage("error", error.message || "درخواست انجام نشد.");
   } finally {
     state.busy = false;
     if (button?.isConnected) button.disabled = false;

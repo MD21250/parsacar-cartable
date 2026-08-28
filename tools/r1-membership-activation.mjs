@@ -50,26 +50,58 @@ function parseWranglerRows(output) {
   return Array.isArray(first && first.results) ? first.results : [];
 }
 
-export function planMemberships(people, organizationId, validFrom) {
-  return people
-    .filter((person) => Number(person.active) === 1 && ACCESS_LEVEL_ROLE[String(person.access_level)])
-    .map((person) => {
-      const subjectId = String(person.id);
-      const roleId = ACCESS_LEVEL_ROLE[String(person.access_level)];
+function plannedMembership(subject, organizationId, validFrom) {
+  const subjectId = subject.subjectId;
+  const roleId = subject.proposedRole;
       const digest = createHash("sha256")
         .update([organizationId, subjectId, roleId, validFrom].join("|"))
         .digest("hex").slice(0, 24);
+  return {
+    subjectId,
+    roleId,
+    membershipId: "r1-membership-" + digest,
+    assignmentId: "r1-role-assignment-" + digest,
+    scopeId: "r1-organization-scope-" + digest,
+    organizationId,
+    validFrom,
+    organizationScope: SCOPED_ROLES.has(roleId),
+  };
+}
+
+export function buildMembershipPreview(people, organizationId, validFrom) {
+  const activeSubjects = people
+    .filter((person) => Number(person.active) === 1)
+    .map((person) => {
+      const accessLevel = String(person.access_level || "");
+      const proposedRole = ACCESS_LEVEL_ROLE[accessLevel] || null;
       return {
-        subjectId,
-        roleId,
-        membershipId: "r1-membership-" + digest,
-        assignmentId: "r1-role-assignment-" + digest,
-        scopeId: "r1-organization-scope-" + digest,
-        organizationId,
-        validFrom,
-        organizationScope: SCOPED_ROLES.has(roleId),
+        subjectId: String(person.id),
+        accessLevel,
+        proposedRole,
+        proposedScope: proposedRole
+          ? (SCOPED_ROLES.has(proposedRole)
+            ? { kind: "organization", objectId: organizationId }
+            : { kind: "none", objectId: null })
+          : null,
       };
     });
+  const unmappedActive = activeSubjects
+    .filter((subject) => !subject.proposedRole)
+    .map(({ subjectId, accessLevel }) => ({ subjectId, accessLevel }));
+  const plan = activeSubjects
+    .filter((subject) => subject.proposedRole)
+    .map((subject) => plannedMembership(subject, organizationId, validFrom));
+  return { activeSubjects, unmappedActive, plan };
+}
+
+export function planMemberships(people, organizationId, validFrom) {
+  return buildMembershipPreview(people, organizationId, validFrom).plan;
+}
+
+export function assertMembershipApplyAllowed(preview) {
+  if (preview.unmappedActive.length !== 0) {
+    throw new Error("Apply refused: unmappedActive must be 0");
+  }
 }
 
 function quote(value) {
@@ -129,21 +161,29 @@ async function main(argv) {
     "d1", "execute", options.database, "--remote", "--config", options.config,
     "--command", "SELECT id,access_level,active FROM people ORDER BY id", "--json",
   ]);
-  const plan = planMemberships(
+  const preview = buildMembershipPreview(
     parseWranglerRows(peopleOutput),
     options.organization,
     options.validFrom || "PREVIEW_REQUIRES_EXPLICIT_VALID_FROM",
   );
-  const summary = plan.reduce((result, item) => {
+  const summary = preview.plan.reduce((result, item) => {
     result[item.roleId] = (result[item.roleId] || 0) + 1;
     return result;
   }, {});
-  process.stdout.write(JSON.stringify({ mode: options.apply ? "apply" : "preview", count: plan.length, roles: summary }, null, 2) + "\n");
+  process.stdout.write(JSON.stringify({
+    mode: options.apply ? "apply" : "preview",
+    activeSubjects: preview.activeSubjects,
+    mappedActive: preview.plan.length,
+    unmappedActive: preview.unmappedActive,
+    unmappedActiveCount: preview.unmappedActive.length,
+    roles: summary,
+  }, null, 2) + "\n");
   if (!options.apply) return;
+  assertMembershipApplyAllowed(preview);
   const directory = await mkdtemp(join(tmpdir(), "r1-membership-"));
   const sqlPath = join(directory, "apply.sql");
   try {
-    await writeFile(sqlPath, renderApplySql(plan), { encoding: "utf8", mode: 0o600 });
+    await writeFile(sqlPath, renderApplySql(preview.plan), { encoding: "utf8", mode: 0o600 });
     runWrangler(["d1", "execute", options.database, "--remote", "--config", options.config, "--file", sqlPath]);
   } finally {
     await rm(directory, { recursive: true, force: true });

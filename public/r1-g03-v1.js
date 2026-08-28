@@ -31,7 +31,7 @@ async function apiJson(path, options = {}) {
 
 function shell(content) {
   main.innerHTML = `<div class="r1g05-shell"><header class="r1g05-header">
-    <div><p class="r1g05-eyebrow">R1 · G03</p><h1>پرداخت شخص ثالث و اصلاح مالی</h1>
+    <div><p class="r1g05-eyebrow">پرداخت و اصلاح مالی</p><h1>پرداخت شخص ثالث و اصلاح مالی</h1>
     <p>خریدار، پرداخت‌کننده و صاحب حساب جدا می‌مانند؛ اثر اشتباه حذف نمی‌شود و فقط با reversal قابل‌ردیابی خنثی می‌شود.</p></div>
     <nav class="r1g03-actions" aria-label="پیوندهای پرونده">
       <a class="r1g05-button r1g05-button--secondary" href="/">میز کار</a>
