@@ -1920,6 +1920,7 @@ async function handleMasterInventory(request, env, ctx, profile) {
   if (url.pathname!=="/api/operations/bootstrap" || request.method!=="GET" || !OPERATIONS.has(profile.id)) return null;
   const response=await legacyWorker.fetch(request,env,ctx); if (!response.ok) return response;
   const data=await response.json();
+  data.profile={...(data.profile||{}),canRegisterVehicle:Boolean(profile.canRegisterVehicle)};
   const rows=await env.DB.prepare(`SELECT p.event_id,p.item_name,p.quantity,p.unit,p.movement_type,
     e.canonical_vehicle_id AS vehicle_id,v.name AS vehicle_name,e.occurred_on,p.match_state
     FROM master_event_parts p JOIN master_operational_events e ON e.id=p.event_id
@@ -2029,7 +2030,7 @@ async function handleAssistant(request, env, ctx, profile) {
     const data = await legacyResponse.clone().json().catch(() => ({}));
     const actions = [];
     const normalized = normalizeText(message);
-    if (/(خرید|خودرو|ماشین|پلاک)/.test(normalized) && profile.canManageTasks) actions.push({ actionType: "navigate", title: "باز کردن ثبت خودرو", href: "/alireza-v18#intake", requiresConfirmation: false });
+    if (/(خرید|خودرو|ماشین|پلاک)/.test(normalized) && profile.canManageTasks) actions.push({ actionType: "navigate", title: "باز کردن ثبت خودرو", href: "/operations-v18#intake", requiresConfirmation: false });
     if (/(هزینه|پرداخت|دریافت|بانک|مالی)/.test(normalized) && profile.canFinance) actions.push({ actionType: "navigate", title: "باز کردن ثبت مالی", href: "/finance-v18#new", requiresConfirmation: false });
     return Response.json({ ...data, actions });
   }

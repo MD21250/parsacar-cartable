@@ -22,7 +22,7 @@
 
     <section class="hero">
       <div><p>گردش یکپارچه عملیات</p><h1>دستورکار، گزارش و کنترل انبار</h1><span>تمام تغییرات در پایگاه داده و تاریخچه حسابرسی ثبت می‌شوند.</span></div>
-      <button id="newWorkOrder" class="primary">＋ دستورکار جدید</button>
+      <div class="heroActions"><button id="newVehicle" class="primary">＋ ثبت خودرو</button><button id="newWorkOrder" class="heroSecondary">＋ دستورکار جدید</button></div>
     </section>
 
     <nav class="tabs" aria-label="بخش‌های عملیات">
@@ -52,6 +52,26 @@
       <div id="inventoryMovements" class="list compact"></div>
     </section>
   </main>
+
+
+  <dialog id="vehicleIntakeDialog">
+    <form method="dialog" id="vehicleIntakeForm" class="form">
+      <header><div><strong>ثبت خودرو / چرخه ورود</strong><small>هویت فیزیکی خودرو با VIN نگهداری می‌شود؛ پلاک، شناسه دائمی خودرو نیست.</small></div><button value="cancel" aria-label="بستن">×</button></header>
+      <div class="intakeNotice">این مرحله فقط خودرو، VIN، پلاک زمان‌دار و چرخه ورود را ثبت می‌کند. خرید، پرداخت، مدارک و پذیرش فنی در مرحله‌های بعد و در مسیرهای تخصصی خودشان ثبت می‌شوند.</div>
+      <div class="fields">
+        <label class="wide"><span>نام / شرح خودرو *</span><input name="name" required maxlength="160" autocomplete="off" placeholder="مثلاً نیسان پیکاپ دوکابین"></label>
+        <label><span>VIN کامل *</span><input name="fullVin" required minlength="17" maxlength="17" dir="ltr" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="17 characters"><small class="fieldHint">۱۷ کاراکتر؛ حروف I، O و Q مجاز نیستند.</small></label>
+        <label><span>پلاک کامل *</span><input name="plate" required autocomplete="off" placeholder="مثلاً 33 ایران 636 و 75"><small class="fieldHint">کد ایران، سه رقم، حرف و دو رقم را کامل وارد کنید.</small></label>
+        <label><span>تاریخ واقعی ورود *</span><input name="entryDate" type="date" required><small class="fieldHint">زمان ثبت امروز جایگزین تاریخ واقعی ورود نمی‌شود.</small></label>
+        <label><span>نوع چرخه *</span><select name="cycleType" required><option value="مالکیتی">مالکیتی</option><option value="امانی">امانی</option><option value="مشارکتی">مشارکتی</option></select></label>
+        <label><span>مدل سال</span><input name="modelYear" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="مثلاً 1391"></label>
+        <label><span>رنگ</span><input name="color" maxlength="60" autocomplete="off" placeholder="مثلاً سفید"></label>
+        <label class="wide"><span>یادداشت چرخه ورود</span><textarea name="notes" maxlength="1000" placeholder="وضعیت مالکیت یا نکته‌ای که باید در همین چرخه باقی بماند…"></textarea></label>
+        <p id="vehicleIntakeFormError" class="formError wide" role="alert" hidden></p>
+      </div>
+      <footer><button value="cancel">انصراف</button><button id="submitVehicleIntake" type="submit" value="default" class="primary">ثبت خودرو و چرخه ورود</button></footer>
+    </form>
+  </dialog>
 
   <dialog id="workDialog">
     <form method="dialog" id="workForm" class="form">
