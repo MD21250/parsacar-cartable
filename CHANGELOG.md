@@ -25,6 +25,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Fixed
 
+- Restore a mobile-first canonical vehicle-intake dialog on the Operations workspace, bind `#intake` and the internal assistant to `/operations-v18#intake`, and submit VIN/temporal-plate/ownership-cycle data through `POST /api/vehicle-assets` without adding a parallel legacy write path.
 - Include existing canonical vehicle identities and ownership cycles in the authorized workspace selector when no G01 dossier entry exists yet, while preserving scope isolation and keeping VIN-dependent G01 actions fail-closed.
 - Correct the local-only R1 G05 Backend/API seam with one server-derived Financial Spine decision envelope, separate read-integrity and business-readiness states, canonical obligation/PB-01/allocation action contexts, same-snapshot dual residuals, stale-snapshot invalidation, and batch-time state/authorization preconditions without changing schema or accounting rules.
 - Separate canonical Event recorder, performer, task assignee, business date and recorded time; reject alternate-key duplicate G05 economic sources at the database boundary; bind synthetic PB-01 Bank Facts to server-owned account provenance; and keep Finance read-only for Event creation/correction.
