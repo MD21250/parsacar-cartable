@@ -15,6 +15,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Added
 
+- Add an isolated, fixture-only Persian RTL UI Next review prototype with role-based Management, Operations and Finance workspaces, vehicle-cycle context, responsive review routes and no Production runtime cutover.
 - Add the complete R1 G04 internal bank-transfer slice: one immutable transfer identity, an atomic PB-01 debit/PB-02 credit Bank Fact pair, retry-safe commands, append-only correction/reversal lineage, zero vehicle-cost/revenue/profit-and-loss effect, backend organization/role/capability/account authorization, reconciliation, and a Persian RTL Finance/Management UI.
 - Add the complete R1 G03 third-party payer and non-destructive financial-reversal slice: explicit buyer/payer/recipient identities, immutable original/reversal/valid Bank Fact trace, same-cycle exact allocation and residual reconciliation, canonical account/profit derivation, and a Persian RTL capability-driven Finance/Management UI.
 - Add the complete R1 G02/GV-02 inventory-return slice: Operations-owned receipt/install/return capabilities, immutable receipt-lot provenance, Finance-owned valuation and PB-01 settlement through the canonical Financial Spine, exact parent-install cost restoration, and a Persian RTL capability-driven UI without recreating purchase expense.
