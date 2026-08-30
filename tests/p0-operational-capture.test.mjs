@@ -383,6 +383,93 @@ test("Finance receives scoped P0 context and resolves one provider amount withou
   assert.match(operationsUi, /provider_work_amount_resolved: "مبلغ کار ارائه‌دهنده توسط مالی ثبت شد"/);
 });
 
+test("Operations opens and advances one preserved provider job without financial side effects", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-lifecycle", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-finance-lifecycle", "ROLE-FINANCE");
+  seedSubject(env.raw, "synthetic-operations-outside", "ROLE-OPERATIONS", "vehicle", "outside-vehicle");
+  const intake = await call(env, "synthetic-operations-lifecycle", "/api/p0/vehicles", {
+    method: "POST", key: "lifecycle-intake", body: {
+      name: "خودروی مصنوعی چرخه کار بیرونی", fullVin: "TESTPARSACAR00003", plate: "66 ایران 789 و 01",
+      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
+    },
+  });
+  const vehicle = intake.body.vehicle;
+  const cycle = vehicle.cycles[0];
+  const provider = await call(env, "synthetic-operations-lifecycle", "/api/p0/providers", {
+    method: "POST", key: "lifecycle-provider", body: { displayName: "صافکاری مصنوعی چرخه" },
+  });
+  const created = await call(env, "synthetic-operations-lifecycle", "/api/p0/provider-work", {
+    method: "POST", key: "lifecycle-work", body: {
+      vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, providerKey: provider.body.provider.providerKey,
+      title: "صافکاری مصنوعی قابل پیگیری", description: "ترمیم مصنوعی بدنه", status: "برنامه‌ریزی شده",
+      referredAt: "2026-08-30T10:00:00.000Z", expectedCompletionAt: "2026-09-01T12:00:00.000Z",
+      amountState: "unpriced", amountRial: null,
+    },
+  });
+  const providerWorkKey = created.body.providerWork.providerWorkKey;
+  const resolved = await call(env, "synthetic-finance-lifecycle", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/financial-review`, {
+    method: "POST", key: "lifecycle-amount", body: { declaredAmountRial: 185000000 },
+  });
+  assert.equal(resolved.status, 200);
+  const providerCount = env.raw.prepare("SELECT COUNT(*) count FROM p0_provider_work").get().count;
+  const financeCount = env.raw.prepare("SELECT COUNT(*) count FROM finance_transactions").get().count;
+
+  const detail = await call(env, "synthetic-operations-lifecycle", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.providerWork.status, "برنامه‌ریزی شده");
+  assert.equal(detail.body.providerWork.amountRial, 185000000);
+  assert.equal(detail.headers.get("cache-control"), "private, no-store, max-age=0");
+
+  const deniedDetail = await call(env, "synthetic-operations-outside", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}`);
+  assert.equal(deniedDetail.status, 403);
+  const deniedFinanceTransition = await call(env, "synthetic-finance-lifecycle", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/status`, {
+    method: "POST", key: "lifecycle-finance-denied", body: { transition: "start" },
+  });
+  assert.equal(deniedFinanceTransition.status, 403);
+  const started = await call(env, "synthetic-operations-lifecycle", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/status`, {
+    method: "POST", key: "lifecycle-start", body: { transition: "start" },
+  });
+  assert.equal(started.status, 200);
+  assert.equal(started.body.providerWork.status, "در حال انجام");
+  assert.equal(started.body.providerWork.amountRial, 185000000);
+  assert.equal(started.body.financialEffect, "none");
+  const startReplay = await call(env, "synthetic-operations-lifecycle", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/status`, {
+    method: "POST", key: "lifecycle-start", body: { transition: "start" },
+  });
+  assert.equal(startReplay.body.replayed, true);
+
+  const missingReport = await call(env, "synthetic-operations-lifecycle", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/status`, {
+    method: "POST", key: "lifecycle-complete-missing", body: { transition: "complete", completionReport: "" },
+  });
+  assert.equal(missingReport.status, 400);
+  const completed = await call(env, "synthetic-operations-lifecycle", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/status`, {
+    method: "POST", key: "lifecycle-complete", body: { transition: "complete", completionReport: "صافکاری مصنوعی تکمیل و کنترل شد" },
+  });
+  assert.equal(completed.status, 200);
+  assert.equal(completed.body.providerWork.status, "انجام شده");
+  assert.equal(completed.body.providerWork.completionReport, "صافکاری مصنوعی تکمیل و کنترل شد");
+  assert.equal(completed.body.providerWork.amountRial, 185000000);
+  assert.equal(completed.body.financialEffect, "none");
+  const reload = await call(env, "synthetic-operations-lifecycle", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}`);
+  assert.equal(reload.body.providerWork.completionReport, "صافکاری مصنوعی تکمیل و کنترل شد");
+  assert.equal(reload.body.providerWork.amountRial, 185000000);
+  assert.equal(env.raw.prepare("SELECT operational_status FROM p0_provider_work WHERE id=?").get(providerWorkKey).operational_status, "انجام شده");
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_provider_work").get().count, providerCount);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM finance_transactions").get().count, financeCount);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_audit_events WHERE action='provider_work_started'").get().count, 1);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_audit_events WHERE action='provider_work_completed'").get().count, 1);
+  assert.equal(env.raw.prepare("PRAGMA foreign_key_check").all().length, 0);
+
+  const ui = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
+  assert.match(ui, /aria-label=\{`باز کردن کار بیرونی/);
+  assert.match(ui, /name="completionReport"[^>]+required/);
+  assert.match(ui, /تصویر یا سند تکمیلی \(اختیاری\)/);
+  assert.match(ui, /provider_work_started: "انجام کار ارائه‌دهنده آغاز شد"/);
+  assert.match(ui, /provider_work_completed: "کار ارائه‌دهنده تکمیل شد"/);
+  assert.match(ui, /فقط خواندنی؛ این مسیر هیچ تراکنش مالی ایجاد نمی‌کند/);
+});
+
 test("P0 provider amount rules fail closed, scope is isolated, and unpriced work blocks closeout", async () => {
   const env = database();
   seedSubject(env.raw, "synthetic-operations-a", "ROLE-OPERATIONS");

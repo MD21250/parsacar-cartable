@@ -301,7 +301,17 @@ async function workOrders(db, actor, { vehicleId = null, cycleId = null } = {}) 
     : hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id))).map(publicTask);
 }
 
+function providerCompletionReport(row) {
+  if (!row.completion_detail_json) return null;
+  try {
+    return cleanText(JSON.parse(String(row.completion_detail_json)).completionReport, 3000) || null;
+  } catch {
+    return null;
+  }
+}
+
 function publicProviderWork(row, financial) {
+  const completionReport = providerCompletionReport(row);
   return {
     providerWorkKey: String(row.id),
     provider: String(row.provider_name),
@@ -318,6 +328,7 @@ function publicProviderWork(row, financial) {
     cycleKey: String(row.ownership_cycle_id),
     vehicleLabel: vehicleLabel(row),
     cycleLabel: cycleLabel(row),
+    ...(completionReport ? { completionReport } : {}),
     ...(financial ? {
       amountRial: row.amount_rial == null ? null : Number(row.amount_rial),
       reportedAmountRial: row.reported_amount_rial == null ? null : Number(row.reported_amount_rial),
@@ -330,7 +341,9 @@ async function providerWorkRows(db, actor, { vehicleId = null, cycleId = null } 
   const result = await all(db, [
     "SELECT provider_work.*,provider.display_name AS provider_name,vehicle.name AS vehicle_name,vehicle.plate,",
     "cycle.cycle_number,cycle.status AS cycle_status,detail.work_title,detail.referred_at,",
-    "detail.expected_completion_at,detail.reported_amount_rial",
+    "detail.expected_completion_at,detail.reported_amount_rial,",
+    "(SELECT audit.detail_json FROM p0_audit_events audit WHERE audit.entity_kind='provider_work'",
+    "AND audit.entity_id=provider_work.id AND audit.action='provider_work_completed' ORDER BY audit.recorded_at DESC LIMIT 1) AS completion_detail_json",
     "FROM p0_provider_work provider_work JOIN contact_entities provider ON provider.id=provider_work.provider_party_id",
     "JOIN vehicles vehicle ON vehicle.id=provider_work.vehicle_id",
     "JOIN vehicle_ownership_cycles cycle ON cycle.id=provider_work.ownership_cycle_id",
@@ -811,6 +824,84 @@ async function recordProviderWork(request, env, actor) {
   return noStore(result, 201);
 }
 
+async function providerWorkRecord(db, actor, providerWorkId) {
+  const providerWork = await first(db, [
+    "SELECT provider_work.*,provider.display_name AS provider_name,vehicle.name AS vehicle_name,vehicle.plate,",
+    "cycle.cycle_number,cycle.status AS cycle_status,detail.work_title,detail.referred_at,",
+    "detail.expected_completion_at,detail.reported_amount_rial,",
+    "(SELECT audit.detail_json FROM p0_audit_events audit WHERE audit.entity_kind='provider_work'",
+    "AND audit.entity_id=provider_work.id AND audit.action='provider_work_completed' ORDER BY audit.recorded_at DESC LIMIT 1) AS completion_detail_json",
+    "FROM p0_provider_work provider_work JOIN contact_entities provider ON provider.id=provider_work.provider_party_id",
+    "JOIN vehicles vehicle ON vehicle.id=provider_work.vehicle_id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.id=provider_work.ownership_cycle_id",
+    "LEFT JOIN p0_provider_work_details detail ON detail.provider_work_id=provider_work.id",
+    "WHERE provider_work.id=? AND provider_work.organization_id=?",
+  ].join(" "), providerWorkId, actor.organizationId);
+  if (!providerWork) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "کار ارائه‌دهنده پیدا نشد");
+  await vehicleCycle(db, actor, String(providerWork.vehicle_id), String(providerWork.ownership_cycle_id));
+  return providerWork;
+}
+
+async function providerWorkDetail(env, actor, providerWorkId) {
+  requireCapability(actor, "p0.provider_work.write");
+  const providerWork = await providerWorkRecord(env.DB, actor, providerWorkId);
+  return noStore({ providerWork: publicProviderWork(providerWork, true) });
+}
+
+async function transitionProviderWork(request, env, actor, providerWorkId) {
+  requireCapability(actor, "p0.provider_work.write");
+  const body = await bodyJson(request);
+  const transition = body.transition === "start" || body.transition === "complete" ? body.transition : null;
+  if (!transition) throw new P0Error("P0_VALIDATION_ERROR", 400, "انتقال وضعیت کار معتبر نیست");
+  const completionReport = transition === "complete"
+    ? requireValue(body.completionReport, "گزارش پایان کار", 3000)
+    : null;
+  if (completionReport && completionReport.length < 2) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "گزارش پایان کار باید حداقل دو نویسه باشد");
+  }
+  const providerWork = await providerWorkRecord(env.DB, actor, providerWorkId);
+  const currentStatus = String(providerWork.operational_status);
+  const nextStatus = transition === "start" ? "در حال انجام" : "انجام شده";
+  const expectedStatus = transition === "start" ? "برنامه‌ریزی شده" : "در حال انجام";
+  const normalized = { providerWorkId, transition, completionReport };
+  const key = idempotencyKey(request);
+  const commandType = "p0.provider_work.status";
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  if (currentStatus !== expectedStatus) {
+    throw new P0Error("P0_PROVIDER_WORK_STATUS_CONFLICT", 409,
+      transition === "start" ? "فقط کار برنامه‌ریزی‌شده قابل شروع است" : "فقط کار در حال انجام قابل تکمیل است");
+  }
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const changedAt = new Date().toISOString();
+  const completedAt = transition === "complete" ? changedAt : String(providerWork.performed_at);
+  const resultRow = {
+    ...providerWork,
+    operational_status: nextStatus,
+    performed_at: completedAt,
+    updated_at: changedAt,
+    completion_detail_json: completionReport ? JSON.stringify({ completionReport }) : providerWork.completion_detail_json,
+  };
+  const result = {
+    providerWork: publicProviderWork(resultRow, true),
+    financialEffect: "none",
+  };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`UPDATE p0_provider_work SET operational_status=?,performed_at=?,updated_at=?
+      WHERE id=? AND organization_id=? AND operational_status=?`).bind(nextStatus, completedAt, changedAt,
+      providerWorkId, actor.organizationId, expectedStatus),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:provider-status`), actor,
+      transition === "start" ? "provider_work_started" : "provider_work_completed", "provider_work", providerWorkId,
+      String(providerWork.vehicle_id), String(providerWork.ownership_cycle_id), fingerprint,
+      { fromStatus: currentStatus, toStatus: nextStatus, completionReport, financialEffect: "none" }),
+    receiptComplete(env.DB, receiptId, "provider_work", providerWorkId, result),
+  ]);
+  return noStore(result);
+}
+
 async function resolveProviderWorkAmount(request, env, actor, providerWorkId) {
   requireCapability(actor, "p0.provider_work.amount.write");
   requireCapability(actor, "p0.financial_review.read");
@@ -819,18 +910,7 @@ async function resolveProviderWorkAmount(request, env, actor, providerWorkId) {
   if (!Number.isSafeInteger(declaredAmountRial) || declaredAmountRial <= 0) {
     throw new P0Error("P0_VALIDATION_ERROR", 400, "مبلغ اعلامی باید عدد صحیح مثبت باشد");
   }
-  const providerWork = await first(env.DB, [
-    "SELECT provider_work.*,provider.display_name AS provider_name,vehicle.name AS vehicle_name,vehicle.plate,",
-    "cycle.cycle_number,cycle.status AS cycle_status,detail.work_title,detail.referred_at,",
-    "detail.expected_completion_at,detail.reported_amount_rial",
-    "FROM p0_provider_work provider_work JOIN contact_entities provider ON provider.id=provider_work.provider_party_id",
-    "JOIN vehicles vehicle ON vehicle.id=provider_work.vehicle_id",
-    "JOIN vehicle_ownership_cycles cycle ON cycle.id=provider_work.ownership_cycle_id",
-    "LEFT JOIN p0_provider_work_details detail ON detail.provider_work_id=provider_work.id",
-    "WHERE provider_work.id=? AND provider_work.organization_id=?",
-  ].join(" "), providerWorkId, actor.organizationId);
-  if (!providerWork) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "کار ارائه‌دهنده پیدا نشد");
-  await vehicleCycle(env.DB, actor, String(providerWork.vehicle_id), String(providerWork.ownership_cycle_id));
+  const providerWork = await providerWorkRecord(env.DB, actor, providerWorkId);
   if (String(providerWork.operational_status) === "لغو شده") {
     throw new P0Error("P0_PROVIDER_WORK_CANCELLED", 409, "کار لغوشده قابل تعیین مبلغ نیست");
   }
@@ -1067,6 +1147,14 @@ export async function handleP0Api(request, env, profile) {
     const reviewMatch = url.pathname.match(/^\/api\/p0\/work-orders\/([^/]+)\/reviews$/);
     if (reviewMatch && request.method === "POST") return await reviewWork(request, env, actor, decodeURIComponent(reviewMatch[1]));
     if (url.pathname === `${PREFIX}/provider-work` && request.method === "POST") return await recordProviderWork(request, env, actor);
+    const providerDetailMatch = url.pathname.match(/^\/api\/p0\/provider-work\/([^/]+)$/);
+    if (providerDetailMatch && ["GET", "HEAD"].includes(request.method)) {
+      return await providerWorkDetail(env, actor, decodeURIComponent(providerDetailMatch[1]));
+    }
+    const providerStatusMatch = url.pathname.match(/^\/api\/p0\/provider-work\/([^/]+)\/status$/);
+    if (providerStatusMatch && request.method === "POST") {
+      return await transitionProviderWork(request, env, actor, decodeURIComponent(providerStatusMatch[1]));
+    }
     const providerReviewMatch = url.pathname.match(/^\/api\/p0\/provider-work\/([^/]+)\/financial-review$/);
     if (providerReviewMatch && request.method === "POST") {
       return await resolveProviderWorkAmount(request, env, actor, decodeURIComponent(providerReviewMatch[1]));
