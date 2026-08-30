@@ -28,8 +28,9 @@
 .capture-brand b { font-size: 19px; }
 .capture-brand small { color: var(--capture-muted); font-size: 12px; }
 .capture-sidebar nav { display: grid; gap: 6px; padding: 20px 0; }
-.capture-sidebar nav button, .capture-sidebar-foot a { border: 0; text-decoration: none; color: #546571; background: transparent; border-radius: 13px; min-height: 48px; padding: 10px 12px; display: flex; align-items: center; gap: 11px; cursor: pointer; text-align: right; font-weight: 700; }
-.capture-sidebar nav button:hover, .capture-sidebar-foot a:hover { background: var(--capture-soft); color: var(--capture-navy); }
+.capture-sidebar nav button, .capture-sidebar-foot a, .capture-sidebar-foot button { width: 100%; border: 0; text-decoration: none; color: #546571; background: transparent; border-radius: 13px; min-height: 48px; padding: 10px 12px; display: flex; align-items: center; gap: 11px; cursor: pointer; text-align: right; font: inherit; font-weight: 700; }
+.capture-sidebar nav button:hover, .capture-sidebar-foot a:hover, .capture-sidebar-foot button:hover { background: var(--capture-soft); color: var(--capture-navy); }
+.capture-sidebar-foot button:disabled { cursor: wait; opacity: .65; }
 .capture-sidebar nav button.is-active { background: #e8f3f6; color: var(--capture-navy); box-shadow: inset -3px 0 var(--capture-orange); }
 .capture-sidebar-foot { margin-top: auto; display: grid; gap: 4px; border-top: 1px solid var(--capture-line); padding-top: 14px; }
 

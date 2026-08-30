@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 type VehicleCycle = { cycleKey: string; label: string; number: number; status: string; openedOn: string; closedOn: string | null };
@@ -69,6 +70,7 @@ function Status({ children, tone = "neutral" }: { children: ReactNode; tone?: "n
 }
 
 export function OperationalCaptureWorkspace() {
+  const router = useRouter();
   const [data, setData] = useState<WorkspaceData | null>(null);
   const [dossier, setDossier] = useState<Dossier | null>(null);
   const [tab, setTab] = useState<Tab>("actions");
@@ -133,6 +135,12 @@ export function OperationalCaptureWorkspace() {
     finally { setBusy(false); }
   };
 
+  const logout = () => run(async () => {
+    await api<null>("/api/auth/logout", { method: "POST" });
+    router.replace("/");
+    router.refresh();
+  });
+
   if (!data) return <main className="capture-loading"><Image src="/parsacar-logo.jpg" alt="نشان پارساکار" width={64} height={64} unoptimized /><span className="loading-ring"/><h1>در حال آماده‌سازی میز کار…</h1>{message ? <p>{message.text}</p> : null}</main>;
 
   const tabs: Array<{ key: Tab; label: string; icon: Parameters<typeof Icon>[0]["name"] }> = [
@@ -147,7 +155,7 @@ export function OperationalCaptureWorkspace() {
     <aside className={mobileOpen ? "capture-sidebar is-open" : "capture-sidebar"}>
       <div className="capture-brand"><Image src="/parsacar-logo.jpg" alt="نشان پارساکار" width={46} height={46} unoptimized /><span><b>پارساکار</b><small>مرکز اقدام خودرو</small></span></div>
       <nav>{tabs.map((item) => <button type="button" key={item.key} className={tab === item.key ? "is-active" : ""} onClick={() => { setTab(item.key); setMobileOpen(false); }}><Icon name={item.icon}/><span>{item.label}</span></button>)}</nav>
-      <div className="capture-sidebar-foot"><a href="/workspace-v1"><Icon name="home"/><span>بازگشت به میز اصلی</span></a><a href="/api/logout"><Icon name="logout"/><span>خروج امن</span></a></div>
+      <div className="capture-sidebar-foot"><a href="/workspace-v1"><Icon name="home"/><span>بازگشت به میز اصلی</span></a><button type="button" onClick={logout} disabled={busy}><Icon name="logout"/><span>خروج امن</span></button></div>
     </aside>
     {mobileOpen ? <button type="button" className="capture-backdrop" aria-label="بستن منو" onClick={() => setMobileOpen(false)}/> : null}
 
