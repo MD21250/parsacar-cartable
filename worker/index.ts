@@ -159,10 +159,17 @@ const worker = {
       return env.ASSETS.fetch(request);
     }
 
-    const isScopedOperationsWorkspace = url.pathname === "/operations-v18/";
+    const isScopedOperationsWorkspace = env.RUNTIME_ENVIRONMENT === "isolated-synthetic-staging"
+      && ["/operations-v18", "/operations-v18/"].includes(url.pathname);
     if (isScopedOperationsWorkspace || ["/operational-capture", "/operational-capture/", "/vehicle-action-center", "/vehicle-action-center/", "/vehicle-workspace", "/vehicle-workspace/", "/operations-center-v1", "/operations-center-v1/"].includes(url.pathname)) {
       const profile = await r1Profile(request, env);
       if (!profile) return Response.redirect(new URL("/", request.url), 302);
+      if (isScopedOperationsWorkspace) {
+        const assetUrl = new URL(request.url);
+        assetUrl.pathname = "/operations-center-v1";
+        assetUrl.search = "";
+        return env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+      }
       return env.ASSETS.fetch(request);
     }
 
