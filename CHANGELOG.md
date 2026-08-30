@@ -2,6 +2,7 @@
 
 ## P0 operational vehicle capture
 
+- Prevent the task assignment form from dereferencing React's cleared submit target after the work order has already persisted.
 - Serve the canonical Operations action center through the real P0 app-router page on isolated Staging instead of rewriting it to a missing static asset.
 - Added one authenticated, role-based vehicle flow for canonical intake, cycle selection, work assignment, technical result capture, operational review, provider work and the vehicle workspace.
 - Added scoped, hashed R2 evidence with durable D1 metadata, idempotent commands, audit events and default-deny object authorization.

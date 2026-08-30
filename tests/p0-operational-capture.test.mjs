@@ -285,6 +285,15 @@ test("P0 provider amount rules fail closed, scope is isolated, and unpriced work
     .run(cycle.cycleKey), /P0_UNPRICED_PROVIDER_WORK_BLOCKS_CLOSEOUT/);
 });
 
+test("task submit captures its form before async work and resets only while connected", () => {
+  const ui = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
+  const taskDesk = ui.slice(ui.indexOf("function TaskDesk"), ui.indexOf("function TaskCard"));
+  assert.match(taskDesk, /const formElement = event\.currentTarget/);
+  assert.match(taskDesk, /run\(\(\) => create\(formElement\)\)/);
+  assert.match(taskDesk, /if \(formElement\.isConnected\) formElement\.reset\(\)/);
+  assert.doesNotMatch(taskDesk, /event\.currentTarget\.reset\(\)/);
+});
+
 test("0042 replays safely and the user workflow contains no raw identifier entry", () => {
   const env = database();
   const migration = fs.readFileSync(path.join(drizzleDir, "0042_p0_operational_capture.sql"), "utf8");
