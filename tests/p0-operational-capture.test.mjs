@@ -285,6 +285,65 @@ test("P0 provider amount rules fail closed, scope is isolated, and unpriced work
     .run(cycle.cycleKey), /P0_UNPRICED_PROVIDER_WORK_BLOCKS_CLOSEOUT/);
 });
 
+test("Operations can open pending tasks and review with a required return note", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-review", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-technical-review", "ROLE-TECH-ASSIGNED");
+  const intake = await call(env, "synthetic-operations-review", "/api/p0/vehicles", {
+    method: "POST", key: "review-intake", body: {
+      name: "خودروی مصنوعی بررسی", fullVin: "1HGCM82633A123456", plate: "44 ایران 567 د 89",
+      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
+    },
+  });
+  const vehicle = intake.body.vehicle;
+  const cycle = vehicle.cycles[0];
+  const createPending = async (suffix, title) => {
+    const task = await call(env, "synthetic-operations-review", "/api/p0/work-orders", {
+      method: "POST", key: `review-task-${suffix}`, body: {
+        vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, title,
+        description: "نتیجه مصنوعی برای بررسی", assigneeKey: "synthetic-technical-review",
+        dueAt: "2026-08-31T12:00:00.000Z", priority: "مهم",
+      },
+    });
+    const taskKey = task.body.workOrder.taskKey;
+    const update = await call(env, "synthetic-technical-review", `/api/p0/work-orders/${encodeURIComponent(taskKey)}/updates`, {
+      method: "POST", key: `review-progress-${suffix}`, body: {
+        progressPercent: 100, result: "نتیجه مصنوعی ثبت شد", performedAt: "2026-08-30T09:00:00.000Z",
+      },
+    });
+    assert.equal(update.status, 201);
+    return taskKey;
+  };
+
+  const rejectedTaskKey = await createPending("return", "دستورکار نیازمند اصلاح");
+  const missingNote = await call(env, "synthetic-operations-review", `/api/p0/work-orders/${encodeURIComponent(rejectedTaskKey)}/reviews`, {
+    method: "POST", key: "review-return-missing-note", body: { decision: "rejected", note: "" },
+  });
+  assert.equal(missingNote.status, 400);
+  assert.equal(missingNote.body.error.code, "P0_REVIEW_NOTE_REQUIRED");
+  const returned = await call(env, "synthetic-operations-review", `/api/p0/work-orders/${encodeURIComponent(rejectedTaskKey)}/reviews`, {
+    method: "POST", key: "review-return-with-note", body: { decision: "rejected", note: "لطفاً نتیجه اندازه‌گیری تکمیل شود" },
+  });
+  assert.equal(returned.status, 201);
+  assert.equal(returned.body.review.status, "برگشت برای اصلاح");
+
+  const acceptedTaskKey = await createPending("accept", "دستورکار آماده تأیید");
+  const accepted = await call(env, "synthetic-operations-review", `/api/p0/work-orders/${encodeURIComponent(acceptedTaskKey)}/reviews`, {
+    method: "POST", key: "review-accept-without-note", body: { decision: "accepted" },
+  });
+  assert.equal(accepted.status, 201);
+  assert.equal(accepted.body.review.status, "تأیید شده");
+
+  const ui = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
+  assert.match(ui, /نتایج منتظر بررسی/);
+  assert.match(ui, /onOpenTask=\{openTask\}/);
+  assert.match(ui, /aria-label=\{`باز کردن دستورکار/);
+  assert.match(ui, /بازگشت برای اصلاح/);
+  assert.match(ui, /تأیید نتیجه/);
+  assert.match(ui, /disabled=\{disabled \|\| !reviewNote\.trim\(\)\}/);
+  assert.doesNotMatch(ui, /name=["']taskKey["']/);
+});
+
 test("task submit captures its form before async work and resets only while connected", () => {
   const ui = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
   const taskDesk = ui.slice(ui.indexOf("function TaskDesk"), ui.indexOf("function TaskCard"));

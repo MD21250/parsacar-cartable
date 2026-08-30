@@ -678,7 +678,11 @@ async function reviewWork(request, env, actor, workOrderId) {
   const latest = await first(env.DB, `SELECT id FROM p0_work_order_updates WHERE work_order_id=?
     ORDER BY recorded_at DESC,id DESC LIMIT 1`, workOrderId);
   if (!latest) throw new P0Error("P0_REVIEW_NOT_PENDING", 409, "گزارش قابل بررسی پیدا نشد");
-  const normalized = { workOrderId, updateId: String(latest.id), decision, note: cleanText(body.note, 2000) };
+  const note = cleanText(body.note, 2000);
+  if (decision === "rejected" && !note) {
+    throw new P0Error("P0_REVIEW_NOTE_REQUIRED", 400, "یادداشت بازگشت برای اصلاح الزامی است");
+  }
+  const normalized = { workOrderId, updateId: String(latest.id), decision, note };
   const key = idempotencyKey(request);
   const commandType = "p0.work_order.review";
   const fingerprint = await objectHash(normalized);
