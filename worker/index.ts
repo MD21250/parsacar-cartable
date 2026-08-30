@@ -159,7 +159,7 @@ const worker = {
       return env.ASSETS.fetch(request);
     }
 
-    if (["/operational-capture", "/operational-capture/", "/vehicle-action-center", "/vehicle-action-center/", "/vehicle-workspace", "/vehicle-workspace/"].includes(url.pathname)) {
+    if (["/operational-capture", "/operational-capture/", "/vehicle-action-center", "/vehicle-action-center/", "/vehicle-workspace", "/vehicle-workspace/", "/operations-center-v1", "/operations-center-v1/"].includes(url.pathname)) {
       const profile = await r1Profile(request, env);
       if (!profile) return Response.redirect(new URL("/", request.url), 302);
       return env.ASSETS.fetch(request);

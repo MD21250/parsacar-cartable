@@ -301,7 +301,8 @@ test("0042 replays safely and the user workflow contains no raw identifier entry
   assert.match(worker, /operational-capture/);
   assert.match(worker, /vehicle-action-center/);
   assert.match(worker, /vehicle-workspace/);
+  assert.match(worker, /operations-center-v1/);
   const roleWorkspace = fs.readFileSync(path.join(root, "src", "r1-role-workspace.js"), "utf8");
   assert.match(roleWorkspace, /مرکز اقدام خودرو/);
-  assert.match(roleWorkspace, /href: "\/vehicle-workspace"/);
+  assert.match(roleWorkspace, /href: "\/operations-center-v1"/);
 });
