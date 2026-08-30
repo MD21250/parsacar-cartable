@@ -187,6 +187,7 @@ function renderOperationsForms(data, capabilities) {
       <label>تعداد<input name="quantity" type="number" min="1" step="1" required></label>
       <label>تاریخ کسب‌وکار<input name="occurredOn" type="date" required></label>
       <label>مرجع منبع نصب<input name="sourceReference" required></label><label>یادداشت<input name="note"></label>
+      <div data-form-message aria-live="polite"></div>
       <button class="r1g05-button" type="submit">بازبینی و ثبت نصب</button></form></article>`);
   if (capabilities.return) forms.push(`<article class="r1g05-panel"><h2>برگشت به موجودی قابل استفاده</h2>
     <form class="r1g05-form" data-form="return"><label>نصب اصلی<select name="installMovementId" required>
@@ -232,7 +233,7 @@ function renderFinanceForms(lots) {
 }
 
 function lotOption(lot) {
-  return `<option value="${esc(lot.lotId)}">${esc(lot.itemName)} · ${esc(lot.lotId)}</option>`;
+  return `<option value="${esc(lot.lotId)}" data-received-on="${esc(lot.receivedOn)}">${esc(lot.itemName)} · ${esc(lot.lotId)}</option>`;
 }
 
 function valuationLotOption(lot) {
@@ -264,9 +265,20 @@ async function load() {
   }
 }
 
+function installValidationMessage(form, data) {
+  if (form.dataset.form !== "install") return "";
+  const receivedOn = String(form.elements.lotId?.selectedOptions?.[0]?.dataset.receivedOn || "");
+  const occurredOn = String(data.occurredOn || "");
+  return receivedOn && occurredOn && occurredOn < receivedOn
+    ? `تاریخ نصب نمی‌تواند پیش از تاریخ دریافت قطعه (${receivedOn}) باشد.` : "";
+}
+
 async function submit(form) {
   if (state.busy || !cycleId) return;
   const data = Object.fromEntries(new FormData(form));
+  showFormMessage(form, "", "");
+  const validationMessage = installValidationMessage(form, data);
+  if (validationMessage) return showFormMessage(form, "error", validationMessage);
   if (!confirmReview(form.dataset.form, data)) return;
   state.busy = true;
   const button = form.querySelector("button[type=submit]");
@@ -328,7 +340,7 @@ async function submit(form) {
     }
     if (result) await load();
   } catch (error) {
-    showMessage("error", error.message || "درخواست انجام نشد.");
+    showFormMessage(form, "error", error.message || "درخواست انجام نشد.");
   } finally {
     state.busy = false;
     if (button?.isConnected) button.disabled = false;
@@ -350,6 +362,12 @@ function confirmReview(kind, data) {
 function showMessage(kind, detail) {
   const target = document.querySelector("#r1g02-message");
   if (target) target.innerHTML = statePanel(kind, kind === "success" ? "ثبت شد" : "ثبت انجام نشد", detail);
+}
+
+function showFormMessage(form, kind, detail) {
+  const target = form.querySelector("[data-form-message]") || document.querySelector("#r1g02-message");
+  if (!target) return;
+  target.innerHTML = detail ? statePanel(kind, kind === "success" ? "ثبت شد" : "ثبت انجام نشد", detail) : "";
 }
 
 document.addEventListener("click", (event) => {

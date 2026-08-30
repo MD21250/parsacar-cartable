@@ -602,6 +602,19 @@ test("G02 / GV-02 reconciles 5 - 2 + 1 = 4 and one 10,000,000 IRR cycle-cost eff
   assert.equal(state.raw.prepare(`SELECT amount_rial FROM finance_obligations_v2
     WHERE id=?`).get(purchaseObligationId).amount_rial, 50_000_000);
 
+  const predatedInstall = await call(state.env, state.operations, "POST",
+    "/api/r1/g02/cycles/cycle-g02/installations", {
+      lotId, quantity: 2, occurredOn: "2026-08-09", reasonCode: "INSTALL_ON_VEHICLE",
+      sourceReference: "SYNTHETIC-G02-PREDATED-INSTALL",
+    }, "g02-predated-install-001");
+  assert.equal(predatedInstall.status, 409, predatedInstall.text);
+  assert.equal(predatedInstall.payload.error.code, "R1_G02_INSTALL_PREDATES_RECEIPT");
+  assert.match(predatedInstall.payload.error.message, /پیش از تاریخ دریافت/);
+  assert.equal(state.raw.prepare(`SELECT COUNT(*) AS count FROM r1_g02_inventory_movement_effects
+    WHERE movement_kind='install'`).get().count, 0);
+  assert.equal(state.raw.prepare("SELECT quantity FROM inventory_items WHERE id=?")
+    .get(receipt.payload.lot.itemId).quantity, 5);
+
   const installBody = {
     lotId, quantity: 2, occurredOn: "2026-08-11", reasonCode: "INSTALL_ON_VEHICLE",
     sourceReference: "SYNTHETIC-G02-INSTALL-2", note: "نصب دو واحد روی GV-02",

@@ -268,6 +268,10 @@ async function createInstall(request, db, actor, ownershipCycleId) {
   if (replay) return { movement: publicMovement(await loadMovement(db, actor.organizationId,
     replay.target_id)), idempotentReplay: true };
   const lot = await requireLotForCycle(db, actor, lotId, ownershipCycleId);
+  if (occurredOn < String(lot.received_on)) {
+    throw new ApiError("R1_G02_INSTALL_PREDATES_RECEIPT", 409,
+      "تاریخ نصب نمی‌تواند پیش از تاریخ دریافت قطعه باشد");
+  }
   const cycle = await requireOpenCycle(db, ownershipCycleId, lot.vehicle_id, occurredOn);
   return createOperationalMovement({ db, actor, key, fingerprint, commandType, lot, cycle,
     occurredOn, quantity, reasonCode, sourceReference, note, movementKind: "install",
