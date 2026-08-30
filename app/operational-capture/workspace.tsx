@@ -290,6 +290,6 @@ function ProviderList({ items, financial }: { items: ProviderWork[]; financial: 
 }
 
 function timelineLabel(action: string) {
-  const labels: Record<string, string> = { vehicle_created: "خودرو و چرخه پذیرش شد", duplicate_vin_resolved: "VIN موجود بدون ایجاد خودروی تکراری انتخاب شد", work_order_assigned: "دستورکار واگذار شد", work_order_progress_recorded: "گزارش انجام کار ثبت شد", work_order_accepted: "نتیجه کار تأیید شد", work_order_rejected: "نتیجه برای اصلاح برگشت داده شد", provider_work_recorded: "کار ارائه‌دهنده ثبت شد", evidence_available: "مدرک پایدار شد", provider_created: "ارائه‌دهنده جدید ثبت شد", provider_selected: "ارائه‌دهنده موجود انتخاب شد" };
+  const labels: Record<string, string> = { vehicle_created: "خودرو و چرخه پذیرش شد", duplicate_vin_resolved: "VIN موجود بدون ایجاد خودروی تکراری انتخاب شد", work_order_assigned: "دستورکار واگذار شد", work_order_progress_recorded: "گزارش انجام کار ثبت شد", work_order_accepted: "نتیجه کار تأیید شد", work_order_rejected: "نتیجه برای اصلاح برگشت داده شد", provider_work_recorded: "کار ارائه‌دهنده ثبت شد", provider_work_amount_resolved: "مبلغ کار ارائه‌دهنده توسط مالی ثبت شد", evidence_available: "مدرک پایدار شد", provider_created: "ارائه‌دهنده جدید ثبت شد", provider_selected: "ارائه‌دهنده موجود انتخاب شد" };
   return labels[action] || "رویداد عملیاتی ثبت شد";
 }

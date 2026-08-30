@@ -1,4 +1,4 @@
-const state = { profile:null, transactions:[], vehicles:[], contacts:[], attachments:[], questions:[], recorders:[], inquiries:[], inquiryRecipients:[], inquiryMessages:[], inquiryAttachments:[], inquiryRespondents:[], supplierInvoices:[], vehicleDeals:[], reconciliations:[], masterSuppliers:[], bankDirectory:[], filter:"" };
+const state = { profile:null, transactions:[], vehicles:[], contacts:[], attachments:[], questions:[], recorders:[], inquiries:[], inquiryRecipients:[], inquiryMessages:[], inquiryAttachments:[], inquiryRespondents:[], supplierInvoices:[], vehicleDeals:[], reconciliations:[], masterSuppliers:[], bankDirectory:[], filter:"", p0Workspace:null, p0Dossier:null, p0VehicleKey:"", p0CycleKey:"", focusedProviderWorkKey:"" };
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[character]));
@@ -43,6 +43,65 @@ function when(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return esc(value);
   return new Intl.DateTimeFormat("fa-IR-u-ca-persian", { dateStyle:"short", timeStyle:"short", hour12:false, timeZone:"Asia/Tehran" }).format(date);
+}
+function selectedP0Vehicle() { return state.p0Workspace?.vehicles?.find((vehicle) => vehicle.vehicleKey === state.p0VehicleKey) || null; }
+function selectedP0Cycle() { return selectedP0Vehicle()?.cycles?.find((cycle) => cycle.cycleKey === state.p0CycleKey) || null; }
+function contextUrl() {
+  const url = new URL(location.href);
+  if (state.p0VehicleKey) url.searchParams.set("vehicle", state.p0VehicleKey); else url.searchParams.delete("vehicle");
+  if (state.p0CycleKey) url.searchParams.set("cycle", state.p0CycleKey); else url.searchParams.delete("cycle");
+  return url.pathname + url.search + url.hash;
+}
+function renderFinanceContext() {
+  const vehicles = state.p0Workspace?.vehicles || [];
+  const vehicle = selectedP0Vehicle();
+  const cycle = selectedP0Cycle();
+  $("#p0FinanceVehicleSelect").innerHTML = '<option value="">یک خودرو انتخاب کنید</option>' + vehicles.map((item) => `<option value="${esc(item.vehicleKey)}">${esc(item.label)}</option>`).join("");
+  $("#p0FinanceVehicleSelect").value = state.p0VehicleKey;
+  $("#p0FinanceCycleSelect").innerHTML = '<option value="">یک چرخه مالکیت انتخاب کنید</option>' + (vehicle?.cycles || []).map((item) => `<option value="${esc(item.cycleKey)}">${esc(item.label)}</option>`).join("");
+  $("#p0FinanceCycleSelect").value = state.p0CycleKey;
+  $("#p0FinanceCycleSelect").disabled = !vehicle;
+  $("#financeContextStatus").textContent = vehicle && cycle ? `${vehicle.label} · ${cycle.label}` : "خودرو و چرخه را انتخاب کنید";
+  const items = state.p0Dossier?.providerWork || [];
+  $("#providerReviewList").innerHTML = items.map((item) => `<article class="row provider-review-row"><div><b>${esc(item.title)}</b><small>${esc(item.provider)} · ${esc(item.status)}</small><p>${esc(item.description)}</p><div class="badges">${badge(item.amountState === "unpriced" ? "مبلغ نامعلوم / باز" : "مبلغ ثبت شده", item.amountState === "unpriced" ? "orange" : "green")} ${badge(item.financialReview === "pending" ? "نیازمند بررسی مالی" : "بررسی مالی تکمیل شد", item.financialReview === "pending" ? "orange" : "green")}</div></div><div class="row-actions">${item.amountState === "unpriced" ? `<button type="button" data-provider-review="${esc(item.providerWorkKey)}">ثبت مبلغ اعلامی</button>` : `<b>${toman(item.amountRial)}</b><small>بدون ایجاد پرداخت یا تراکنش بانکی</small>`}</div></article>`).join("") || empty(vehicle && cycle ? "کار بیرونی برای این چرخه ثبت نشده است." : "برای مشاهده کارهای بیرونی، خودرو و چرخه را انتخاب کنید.");
+}
+async function loadP0Dossier() {
+  if (!state.p0VehicleKey || !state.p0CycleKey) { state.p0Dossier = null; renderFinanceContext(); return; }
+  state.p0Dossier = await api(`/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(state.p0VehicleKey)}&cycle=${encodeURIComponent(state.p0CycleKey)}`);
+  renderFinanceContext();
+}
+function initializeP0Context(workspace) {
+  state.p0Workspace = workspace;
+  const params = new URLSearchParams(location.search);
+  const requestedVehicle = params.get("vehicle");
+  const vehicle = workspace.vehicles.find((item) => item.vehicleKey === requestedVehicle) || workspace.vehicles[0] || null;
+  const requestedCycle = params.get("cycle");
+  const cycle = vehicle?.cycles.find((item) => item.cycleKey === requestedCycle)
+    || vehicle?.cycles.find((item) => item.status === "فعال") || vehicle?.cycles[0] || null;
+  state.p0VehicleKey = vehicle?.vehicleKey || "";
+  state.p0CycleKey = cycle?.cycleKey || "";
+}
+function openProviderReview(providerWorkKey) {
+  const item = state.p0Dossier?.providerWork?.find((row) => row.providerWorkKey === providerWorkKey)
+    || state.p0Workspace?.actionCenter?.blockedWork?.find((row) => row.providerWorkKey === providerWorkKey);
+  if (!item || item.amountState !== "unpriced") return;
+  state.focusedProviderWorkKey = providerWorkKey;
+  $("#providerReviewForm").reset();
+  $("#providerReviewContext").textContent = `${item.title} · ${item.provider} · ${item.vehicleLabel} · ${item.cycleLabel}`;
+  $("#providerReviewError").hidden = true;
+  $("#providerReviewBackdrop").hidden = false;
+}
+async function changeP0Vehicle(value) {
+  state.p0VehicleKey = value;
+  const vehicle = selectedP0Vehicle();
+  state.p0CycleKey = vehicle?.cycles.find((item) => item.status === "فعال")?.cycleKey || vehicle?.cycles[0]?.cycleKey || "";
+  history.replaceState(null, "", contextUrl());
+  await loadP0Dossier();
+}
+async function changeP0Cycle(value) {
+  state.p0CycleKey = value;
+  history.replaceState(null, "", contextUrl());
+  await loadP0Dossier();
 }
 function bankTone(status) { return status === "قطعی طبق بانک" ? "green" : status === "لغوشده" ? "red" : "orange"; }
 function readiness(transaction) {
@@ -148,13 +207,15 @@ function renderInquiries() {
 }
 
 function renderControls() {
+  const blockedProviderWork = state.p0Workspace?.actionCenter?.blockedWork || [];
   const unresolved = state.transactions.filter((row) => readiness(row).length || !state.attachments.some((file) => String(file.entity_id) === String(row.id))).slice(0, 10);
   const openQuestions = state.questions.filter((row) => row.status === "باز");
   const items = [
+    ...blockedProviderWork.map((item) => ({ title:`${item.title} · ${item.provider}`, detail:`${item.vehicleLabel} · مبلغ نامعلوم / باز`, tone:"orange", providerWorkKey:item.providerWorkKey })),
     ...openQuestions.map((question) => ({ title:`پرسش تراکنش #${question.transaction_id}`, detail:`در انتظار ${question.assignee_name || question.assigned_to}`, tone:"orange", tab:"questions" })),
     ...unresolved.map((transaction) => ({ title:`تراکنش #${transaction.id} · ${transaction.transaction_type}`, detail:[...readiness(transaction), !state.attachments.some((file) => String(file.entity_id) === String(transaction.id)) ? "سند ندارد" : ""].filter(Boolean).join("، "), tone:"orange", tab:"review" })),
   ].slice(0, 14);
-  $("#controlList").innerHTML = items.map((item) => `<button class="control-item" type="button" data-show-tab="${item.tab}"><span>${badge("!", item.tone)}</span><span><b>${esc(item.title)}</b><small>${esc(item.detail)}</small></span></button>`).join("") || empty("مورد باز مهمی وجود ندارد.");
+  $("#controlList").innerHTML = items.map((item) => `<button class="control-item" type="button" ${item.providerWorkKey ? `data-provider-review="${esc(item.providerWorkKey)}"` : `data-show-tab="${item.tab}"`}><span>${badge("!", item.tone)}</span><span><b>${esc(item.title)}</b><small>${esc(item.detail)}</small></span></button>`).join("") || empty("مورد باز مهمی وجود ندارد.");
 
   const ready = state.transactions.filter((row) => readiness(row).length === 0);
   const blocked = state.transactions.filter((row) => readiness(row).length > 0);
@@ -221,6 +282,7 @@ function render() {
   renderControls();
   renderFinanceVehicles();
   renderReconciliations();
+  renderFinanceContext();
 }
 
 function tehranDateTimeInput() {
@@ -230,8 +292,11 @@ function tehranDateTimeInput() {
 }
 
 async function load() {
-  const data = await api("/api/finance/bootstrap");
+  const [data, p0Workspace] = await Promise.all([api("/api/finance/bootstrap"), api("/api/p0/workspace")]);
   Object.assign(state, data);
+  initializeP0Context(p0Workspace);
+  state.p0Dossier = state.p0VehicleKey && state.p0CycleKey
+    ? await api(`/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(state.p0VehicleKey)}&cycle=${encodeURIComponent(state.p0CycleKey)}`) : null;
   $("#userName").textContent = data.profile.fullName;
   $("#userRole").textContent = data.profile.role;
   $("#vehicleSelect").innerHTML = '<option value="">بدون خودرو / نامشخص</option>' + data.vehicles.map((vehicle) => `<option value="${esc(vehicle.id)}">${esc(vehicle.name)} · ${esc(vehicle.plate || vehicle.id)}</option>`).join("");
@@ -253,7 +318,8 @@ async function load() {
 function showTab(name) {
   $$(".tabs button").forEach((button) => button.classList.toggle("active", button.dataset.tab === name));
   $$(".pane").forEach((pane) => pane.classList.toggle("active", pane.id === `pane-${name}`));
-  history.replaceState(null, "", name === "overview" ? location.pathname : `#${name}`);
+  const hash = name === "overview" ? "" : `#${name}`;
+  history.replaceState(null, "", `${location.pathname}${location.search}${hash}`);
   window.scrollTo({ top:Math.max(0, $(".tabs").offsetTop - 90), behavior:"smooth" });
 }
 
@@ -492,6 +558,8 @@ document.addEventListener("click", (event) => {
   if (status) setInquiryStatus(status.dataset.inquiryId, status.dataset.inquiryStatus);
   const reconciliation = event.target.closest("[data-cancel-reconciliation]");
   if (reconciliation) cancelReconciliation(reconciliation.dataset.cancelReconciliation);
+  const providerReview = event.target.closest("[data-provider-review]");
+  if (providerReview) openProviderReview(providerReview.dataset.providerReview);
 });
 document.addEventListener("submit", (event) => {
   const reply = event.target.closest("[data-inquiry-reply]");
@@ -522,6 +590,35 @@ $("#form [name='amount']").oninput = $("#form [name='amountUnit']").onchange = (
   const rial = Number(raw) * ($("#form [name='amountUnit']").value === "toman" ? 10 : 1);
   $("#amountPreview").textContent = `${toman(rial)} · ${rial.toLocaleString("fa-IR")} ریال`;
 };
+$("#p0FinanceVehicleSelect").addEventListener("change", (event) => changeP0Vehicle(event.target.value).catch((error) => toast(error.message, true)));
+$("#p0FinanceCycleSelect").addEventListener("change", (event) => changeP0Cycle(event.target.value).catch((error) => toast(error.message, true)));
+$("#providerReviewForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const raw = latin(new FormData(form).get("declaredAmountToman"));
+  const amountRial = Math.round(Number(raw) * 10);
+  if (!/^\d+(?:\.\d+)?$/.test(raw) || !Number.isSafeInteger(amountRial) || amountRial <= 0) {
+    $("#providerReviewError").textContent = "مبلغ اعلامی مثبت و معتبر الزامی است";
+    $("#providerReviewError").hidden = false;
+    return;
+  }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  try {
+    await api(`/api/p0/provider-work/${encodeURIComponent(state.focusedProviderWorkKey)}/financial-review`, {
+      method:"POST",
+      headers:{ "content-type":"application/json", "idempotency-key":crypto.randomUUID() },
+      body:JSON.stringify({ declaredAmountRial:amountRial }),
+    });
+    $("#providerReviewBackdrop").hidden = true;
+    state.focusedProviderWorkKey = "";
+    toast("مبلغ اعلامی ثبت شد؛ هیچ پرداخت یا تراکنش بانکی ایجاد نشد.");
+    await load();
+  } catch (error) { $("#providerReviewError").textContent = error.message; $("#providerReviewError").hidden = false; }
+  finally { button.disabled = false; }
+});
+$("#providerReviewClose").onclick = $("#providerReviewCancel").onclick = () => { $("#providerReviewBackdrop").hidden = true; state.focusedProviderWorkKey = ""; };
+$("#providerReviewBackdrop").onclick = (event) => { if (event.target === $("#providerReviewBackdrop")) { $("#providerReviewBackdrop").hidden = true; state.focusedProviderWorkKey = ""; } };
 $("#sepidarExport").onclick = $("#sepidarExportSecondary").onclick = exportSepidar;
 $("#openBankPrint").onclick=()=>{const value=$("#bankPrintIdentifier").value;if(!value){toast("ابتدا حساب، کارت یا شبا را انتخاب کنید.",true);return}window.open(`/bank-print-v20?identifier=${encodeURIComponent(value)}`,"_blank","noopener")};
 $("#logout").onclick = async (event) => { event.preventDefault(); try { await api("/api/auth/logout", { method:"POST", body:"{}" }); } finally { location.replace("/"); } };

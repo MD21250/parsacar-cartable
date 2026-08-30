@@ -14,6 +14,7 @@ const elements = {
 let workspace = null;
 
 const DOSSIER_VIN_REQUIRED = "برای استفاده از پرونده مالکیت، ابتدا VIN معتبر این خودرو را تکمیل کنید.";
+const DOSSIER_BRIDGE_REQUIRED = "VIN معتبر ثبت شده است؛ اتصال پرونده مالکیت این چرخه هنوز تکمیل نشده است.";
 
 function selectedVehicle() {
   return workspace?.vehicles.find((vehicle) => vehicle.id === elements.vehicleSelect.value) || null;
@@ -28,6 +29,16 @@ function updateNavigation() {
   const cycleId = elements.cycleSelect.value;
   const cycle = selectedCycle(vehicle);
   let dossierGated = false;
+  let dossierGateMessage = "";
+  const landingHref = elements.legacyLink.dataset.href;
+  if (landingHref) {
+    const landing = new URL(landingHref, window.location.origin);
+    if (landing.pathname === "/finance-v18") {
+      if (vehicle) landing.searchParams.set("vehicle", vehicle.id);
+      if (cycleId) landing.searchParams.set("cycle", cycleId);
+    }
+    elements.legacyLink.href = landing.pathname + landing.search;
+  }
   for (const link of elements.featureGrid.querySelectorAll(".feature-link")) {
     const context = link.dataset.context;
     const baseHref = link.dataset.href;
@@ -46,6 +57,8 @@ function updateNavigation() {
       if (!dossierEligible) {
         enabled = false;
         dossierGated = Boolean(vehicle);
+        dossierGateMessage = (cycle?.identityReady ?? vehicle?.identityReady)
+          ? DOSSIER_BRIDGE_REQUIRED : DOSSIER_VIN_REQUIRED;
       }
     }
     link.href = enabled ? url.pathname + url.search : "#";
@@ -53,9 +66,9 @@ function updateNavigation() {
     link.tabIndex = enabled ? 0 : -1;
     const detail = link.querySelector("span");
     if (detail) detail.textContent = link.dataset.feature === "g01" && dossierGated
-      ? DOSSIER_VIN_REQUIRED : link.dataset.defaultDetail;
+      ? dossierGateMessage : link.dataset.defaultDetail;
   }
-  elements.contextNotice.textContent = dossierGated ? DOSSIER_VIN_REQUIRED : "";
+  elements.contextNotice.textContent = dossierGated ? dossierGateMessage : "";
   elements.contextNotice.hidden = !dossierGated;
 }
 
@@ -81,7 +94,7 @@ function renderWorkspace(data) {
   elements.roleLine.textContent = "نقش فعال: " + data.role.label + " · دسترسی‌ها از عضویت و محدوده سمت سرور دریافت شده‌اند.";
   const home = data.navigation.find((item) => item.id === "home");
   if (home) {
-    elements.legacyLink.href = home.href;
+    elements.legacyLink.dataset.href = home.href;
     elements.legacyLink.hidden = false;
   }
   elements.contextCard.hidden = data.vehicles.length === 0;

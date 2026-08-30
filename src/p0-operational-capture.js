@@ -811,6 +811,72 @@ async function recordProviderWork(request, env, actor) {
   return noStore(result, 201);
 }
 
+async function resolveProviderWorkAmount(request, env, actor, providerWorkId) {
+  requireCapability(actor, "p0.provider_work.amount.write");
+  requireCapability(actor, "p0.financial_review.read");
+  const body = await bodyJson(request);
+  const declaredAmountRial = Number(body.declaredAmountRial);
+  if (!Number.isSafeInteger(declaredAmountRial) || declaredAmountRial <= 0) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "مبلغ اعلامی باید عدد صحیح مثبت باشد");
+  }
+  const providerWork = await first(env.DB, [
+    "SELECT provider_work.*,provider.display_name AS provider_name,vehicle.name AS vehicle_name,vehicle.plate,",
+    "cycle.cycle_number,cycle.status AS cycle_status,detail.work_title,detail.referred_at,",
+    "detail.expected_completion_at,detail.reported_amount_rial",
+    "FROM p0_provider_work provider_work JOIN contact_entities provider ON provider.id=provider_work.provider_party_id",
+    "JOIN vehicles vehicle ON vehicle.id=provider_work.vehicle_id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.id=provider_work.ownership_cycle_id",
+    "LEFT JOIN p0_provider_work_details detail ON detail.provider_work_id=provider_work.id",
+    "WHERE provider_work.id=? AND provider_work.organization_id=?",
+  ].join(" "), providerWorkId, actor.organizationId);
+  if (!providerWork) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "کار ارائه‌دهنده پیدا نشد");
+  await vehicleCycle(env.DB, actor, String(providerWork.vehicle_id), String(providerWork.ownership_cycle_id));
+  if (String(providerWork.operational_status) === "لغو شده") {
+    throw new P0Error("P0_PROVIDER_WORK_CANCELLED", 409, "کار لغوشده قابل تعیین مبلغ نیست");
+  }
+  const normalized = { providerWorkId, declaredAmountRial };
+  const key = idempotencyKey(request);
+  const commandType = "p0.provider_work.financial_review";
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  if (String(providerWork.amount_state) !== "unpriced" || providerWork.amount_rial != null
+    || String(providerWork.financial_review_state) !== "pending") {
+    throw new P0Error("P0_PROVIDER_WORK_ALREADY_PRICED", 409, "مبلغ این کار قبلاً تعیین تکلیف شده است");
+  }
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const resolvedAt = new Date().toISOString();
+  const resolvedRow = {
+    ...providerWork,
+    amount_state: "known",
+    amount_rial: declaredAmountRial,
+    reported_amount_rial: declaredAmountRial,
+    financial_review_state: "resolved",
+    updated_at: resolvedAt,
+  };
+  const result = {
+    providerWork: publicProviderWork(resolvedRow, true),
+    accountingEffect: "none",
+    paymentEffect: "none",
+  };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`UPDATE p0_provider_work
+      SET amount_state='known',amount_rial=?,financial_review_state='resolved',updated_at=?
+      WHERE id=? AND organization_id=? AND amount_state='unpriced' AND amount_rial IS NULL
+        AND financial_review_state='pending'`).bind(declaredAmountRial, resolvedAt, providerWorkId, actor.organizationId),
+    env.DB.prepare(`UPDATE p0_provider_work_details SET reported_amount_rial=?,updated_at=?
+      WHERE provider_work_id=?`).bind(declaredAmountRial, resolvedAt, providerWorkId),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:financial-review`), actor,
+      "provider_work_amount_resolved", "provider_work", providerWorkId, String(providerWork.vehicle_id),
+      String(providerWork.ownership_cycle_id), fingerprint,
+      { amountRial: declaredAmountRial, financialReviewState: "resolved", accountingEffect: "none", paymentEffect: "none" }),
+    receiptComplete(env.DB, receiptId, "provider_work", providerWorkId, result),
+  ]);
+  return noStore(result);
+}
+
 async function evidenceSource(db, actor, sourceKind, sourceId, { write = false } = {}) {
   if (sourceKind === "work_order_update") {
     const row = await first(db, [
@@ -1001,6 +1067,10 @@ export async function handleP0Api(request, env, profile) {
     const reviewMatch = url.pathname.match(/^\/api\/p0\/work-orders\/([^/]+)\/reviews$/);
     if (reviewMatch && request.method === "POST") return await reviewWork(request, env, actor, decodeURIComponent(reviewMatch[1]));
     if (url.pathname === `${PREFIX}/provider-work` && request.method === "POST") return await recordProviderWork(request, env, actor);
+    const providerReviewMatch = url.pathname.match(/^\/api\/p0\/provider-work\/([^/]+)\/financial-review$/);
+    if (providerReviewMatch && request.method === "POST") {
+      return await resolveProviderWorkAmount(request, env, actor, decodeURIComponent(providerReviewMatch[1]));
+    }
     if (url.pathname === `${PREFIX}/evidence` && request.method === "POST") return await uploadEvidence(request, env, actor);
     const evidenceMatch = url.pathname.match(/^\/api\/p0\/evidence\/([^/]+)\/content$/);
     if (evidenceMatch && ["GET", "HEAD"].includes(request.method)) return await downloadEvidence(request, env, actor, decodeURIComponent(evidenceMatch[1]));

@@ -36,6 +36,16 @@
 
       <div class="financeNote"><b>قاعده قطعی:</b> بانک مرجع وقوع پول است. انتقال داخلی درآمد یا هزینه نیست. مبلغ نامعلوم خالی می‌ماند و هیچ رکورد اشتباه حذف نمی‌شود؛ لغو و اصلاح به‌صورت رکورد جدا ثبت می‌شود.</div>
 
+      <section id="p0FinanceContext" class="panel finance-context">
+        <div class="head"><div><h2>خودرو و چرخه مالی</h2><p>خودرو و چرخه فعال از پرونده عملیاتی مشترک انتخاب می‌شوند.</p></div><span id="financeContextStatus" class="badge">در حال دریافت</span></div>
+        <div class="finance-context-grid">
+          <label><span>خودرو</span><select id="p0FinanceVehicleSelect" aria-label="انتخاب خودروی مالی"><option value="">یک خودرو انتخاب کنید</option></select></label>
+          <label><span>چرخه مالکیت</span><select id="p0FinanceCycleSelect" aria-label="انتخاب چرخه مالکیت مالی"><option value="">ابتدا خودرو را انتخاب کنید</option></select></label>
+        </div>
+        <div class="finance-context-note"><b>کارهای ارائه‌دهندگان این چرخه</b><span>ثبت مبلغ اعلامی فقط بررسی مالی را تکمیل می‌کند و هیچ پرداخت، تراکنش بانکی یا تسویه‌ای نمی‌سازد.</span></div>
+        <div id="providerReviewList" class="list"></div>
+      </section>
+
       <section class="quick" aria-label="عملیات سریع">
         <button id="newTransaction" class="primary" data-open="transaction"><span>＋</span><b>ثبت تراکنش</b></button>
         <button data-show-tab="review"><span>⌕</span><b>صف تطبیق بانک</b></button>
@@ -198,6 +208,16 @@
       </div>
       <div id="detailsError" class="formError" hidden></div>
       <footer><button type="button" id="detailsCancel">انصراف</button><button class="save">ذخیره جزئیات و اسناد</button></footer>
+    </form>
+  </div>
+
+  <div id="providerReviewBackdrop" class="backdrop" hidden>
+    <form id="providerReviewForm" class="modal compact-modal">
+      <header><div><h2>ثبت مبلغ اعلامی کار بیرونی</h2><p id="providerReviewContext">—</p></div><button type="button" class="close" id="providerReviewClose">×</button></header>
+      <label><span>مبلغ اعلامی ارائه‌دهنده به تومان *</span><input name="declaredAmountToman" inputmode="decimal" required placeholder="مثلاً ۱۵۰۰۰۰۰۰"></label>
+      <div class="financeNote"><b>بدون اثر بانکی:</b> این اقدام فقط مبلغ اعلامی را در همان کار بیرونی ثبت می‌کند؛ پرداخت، هزینه تسویه‌شده یا سند سپیدار ایجاد نمی‌شود.</div>
+      <div id="providerReviewError" class="formError" hidden></div>
+      <footer><button type="button" id="providerReviewCancel">انصراف</button><button type="submit" class="save">ثبت مبلغ و بستن بررسی</button></footer>
     </form>
   </div>
 

@@ -304,6 +304,85 @@ test("Operations creates and reloads one scoped external provider job from the d
   assert.doesNotMatch(ui, /name=["'](?:vehicleId|cycleId|providerId)["']/i);
 });
 
+test("Finance receives scoped P0 context and resolves one provider amount without a bank or settlement effect", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-finance-bridge", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-finance-bridge", "ROLE-FINANCE");
+  const intake = await call(env, "synthetic-operations-finance-bridge", "/api/p0/vehicles", {
+    method: "POST", key: "finance-bridge-intake", body: {
+      name: "خودروی مصنوعی پل مالی", fullVin: "TESTPARSACAR00002", plate: "55 ایران 678 ه 90",
+      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
+    },
+  });
+  const vehicle = intake.body.vehicle;
+  const cycle = vehicle.cycles[0];
+  const provider = await call(env, "synthetic-operations-finance-bridge", "/api/p0/providers", {
+    method: "POST", key: "finance-bridge-provider", body: { displayName: "صافکاری مصنوعی پل مالی" },
+  });
+  const created = await call(env, "synthetic-operations-finance-bridge", "/api/p0/provider-work", {
+    method: "POST", key: "finance-bridge-work", body: {
+      vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, providerKey: provider.body.provider.providerKey,
+      title: "صافکاری مصنوعی", description: "ترمیم مصنوعی بدنه", status: "برنامه‌ریزی شده",
+      referredAt: "2026-08-30T10:00:00.000Z", expectedCompletionAt: "2026-09-01T12:00:00.000Z",
+      amountState: "unpriced", amountRial: null,
+    },
+  });
+  const providerWorkKey = created.body.providerWork.providerWorkKey;
+  const financeWorkspace = await call(env, "synthetic-finance-bridge", "/api/p0/workspace");
+  assert.equal(financeWorkspace.status, 200);
+  assert.equal(financeWorkspace.body.vehicles[0].vehicleKey, vehicle.vehicleKey);
+  assert.equal(financeWorkspace.body.vehicles[0].cycles[0].cycleKey, cycle.cycleKey);
+  assert.equal(financeWorkspace.body.actionCenter.blockedWork.length, 1);
+  assert.equal(financeWorkspace.body.actionCenter.blockedWork[0].amountRial, null);
+  const financeTransactionsBefore = env.raw.prepare("SELECT COUNT(*) count FROM finance_transactions").get().count;
+
+  const resolved = await call(env, "synthetic-finance-bridge", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/financial-review`, {
+    method: "POST", key: "finance-bridge-review", body: { declaredAmountRial: 185000000 },
+  });
+  assert.equal(resolved.status, 200);
+  assert.equal(resolved.body.providerWork.amountState, "known");
+  assert.equal(resolved.body.providerWork.amountRial, 185000000);
+  assert.equal(resolved.body.providerWork.financialReview, "resolved");
+  assert.equal(resolved.body.accountingEffect, "none");
+  assert.equal(resolved.body.paymentEffect, "none");
+  const stored = env.raw.prepare(`SELECT amount_state,amount_rial,financial_review_state
+    FROM p0_provider_work WHERE id=?`).get(providerWorkKey);
+  assert.equal(stored.amount_state, "known");
+  assert.equal(stored.amount_rial, 185000000);
+  assert.equal(stored.financial_review_state, "resolved");
+  assert.equal(env.raw.prepare("SELECT reported_amount_rial FROM p0_provider_work_details WHERE provider_work_id=?").get(providerWorkKey).reported_amount_rial, 185000000);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM finance_transactions").get().count, financeTransactionsBefore);
+
+  const financeReload = await call(env, "synthetic-finance-bridge", `/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(vehicle.vehicleKey)}&cycle=${encodeURIComponent(cycle.cycleKey)}`);
+  assert.equal(financeReload.body.providerWork[0].amountRial, 185000000);
+  assert.equal((await call(env, "synthetic-finance-bridge", "/api/p0/workspace")).body.actionCenter.blockedWork.length, 0);
+  const operationsReload = await call(env, "synthetic-operations-finance-bridge", `/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(vehicle.vehicleKey)}&cycle=${encodeURIComponent(cycle.cycleKey)}`);
+  assert.equal(operationsReload.body.providerWork[0].amountState, "known");
+  assert.equal("amountRial" in operationsReload.body.providerWork[0], false);
+  assert.equal(operationsReload.body.timeline.some((item) => item.action === "provider_work_amount_resolved"), true);
+  const replay = await call(env, "synthetic-finance-bridge", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/financial-review`, {
+    method: "POST", key: "finance-bridge-review", body: { declaredAmountRial: 185000000 },
+  });
+  assert.equal(replay.body.replayed, true);
+  const denied = await call(env, "synthetic-operations-finance-bridge", `/api/p0/provider-work/${encodeURIComponent(providerWorkKey)}/financial-review`, {
+    method: "POST", key: "finance-bridge-denied", body: { declaredAmountRial: 185000000 },
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(env.raw.prepare("PRAGMA foreign_key_check").all().length, 0);
+
+  const financeHtml = fs.readFileSync(path.join(root, "public", "finance-v18.html"), "utf8");
+  const financeJs = fs.readFileSync(path.join(root, "public", "finance-v18.js"), "utf8");
+  const operationsUi = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
+  assert.match(financeHtml, /id="p0FinanceVehicleSelect"/);
+  assert.match(financeHtml, /id="p0FinanceCycleSelect"/);
+  assert.match(financeHtml, /id="providerReviewForm"/);
+  assert.match(financeJs, /\/api\/p0\/workspace/);
+  assert.match(financeJs, /\/api\/p0\/vehicle-workspace/);
+  assert.match(financeJs, /\/financial-review/);
+  assert.match(financeJs, /مبلغ نامعلوم \/ باز/);
+  assert.match(operationsUi, /provider_work_amount_resolved: "مبلغ کار ارائه‌دهنده توسط مالی ثبت شد"/);
+});
+
 test("P0 provider amount rules fail closed, scope is isolated, and unpriced work blocks closeout", async () => {
   const env = database();
   seedSubject(env.raw, "synthetic-operations-a", "ROLE-OPERATIONS");

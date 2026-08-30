@@ -2,6 +2,7 @@
 
 ## P0 operational vehicle capture
 
+- Connected the scoped P0 vehicle/cycle and open provider-work commitment to Finance, added a capability-gated declared-amount review that creates no bank/payment/settlement fact, preserves context across navigation, and projects the resolved state back to Operations and the timeline.
 - Added a dossier-level Operations action for persisted external provider work with referral scheduling, optional reported amount, open-amount handling, scoped authorization, immediate dossier refresh and timeline projection.
 - Allow a returned task with persisted evidence to be resubmitted without another upload, preserve the existing evidence, and show the Operations correction note to the assigned technician.
 - Make pending-review task cards open the existing Operations review surface, with optional acceptance notes and mandatory return notes enforced by the Worker.
