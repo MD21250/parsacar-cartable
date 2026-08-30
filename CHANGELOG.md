@@ -1,5 +1,11 @@
 # Changelog
 
+## P0 operational vehicle capture
+
+- Added one authenticated, role-based vehicle flow for canonical intake, cycle selection, work assignment, technical result capture, operational review, provider work and the vehicle workspace.
+- Added scoped, hashed R2 evidence with durable D1 metadata, idempotent commands, audit events and default-deny object authorization.
+- Added an additive provider-work model where unknown amounts remain null, stay visible for financial review, do not enter profit calculations and block closeout until separately resolved.
+
 ## R1 Production cutover remediation candidate
 
 - Route the canonical G01-G05 Worker modules through worker/index.ts while preserving the complete legacy fetch and scheduled-handler fallback.

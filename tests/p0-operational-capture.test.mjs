@@ -1,0 +1,304 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
+
+import { handleP0Api } from "../src/p0-operational-capture.js";
+
+const root = path.resolve(import.meta.dirname, "..");
+const drizzleDir = path.join(root, "drizzle");
+
+class D1Statement {
+  constructor(raw, sql, args = []) { this.raw = raw; this.sql = sql; this.args = args; }
+  bind(...args) { return new D1Statement(this.raw, this.sql, args); }
+  async first(column) { const row = this.raw.prepare(this.sql).get(...this.args) ?? null; return column == null ? row : row?.[column] ?? null; }
+  async all() { return { results: this.raw.prepare(this.sql).all(...this.args) }; }
+  async run() { const result = this.raw.prepare(this.sql).run(...this.args); return { success: true, meta: { changes: Number(result.changes || 0) } }; }
+}
+
+class D1Database {
+  constructor(raw) { this.raw = raw; }
+  prepare(sql) { return new D1Statement(this.raw, sql); }
+  async batch(statements) {
+    this.raw.exec("BEGIN");
+    try {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      this.raw.exec("COMMIT");
+      return results;
+    } catch (error) {
+      this.raw.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
+
+class MemoryR2 {
+  constructor() { this.objects = new Map(); }
+  async put(key, value, options = {}) {
+    const bytes = Buffer.from(value);
+    const object = {
+      key,
+      body: bytes,
+      size: bytes.length,
+      version: `version-${this.objects.size + 1}`,
+      etag: `etag-${this.objects.size + 1}`,
+      customMetadata: options.customMetadata || {},
+      httpMetadata: options.httpMetadata || {},
+    };
+    this.objects.set(key, object);
+    return object;
+  }
+  async head(key) { return this.objects.get(key) || null; }
+  async get(key) { return this.objects.get(key) || null; }
+}
+
+function applyMigrations(raw) {
+  for (const file of fs.readdirSync(drizzleDir).filter((name) => /^\d+.*\.sql$/.test(name)).sort()) {
+    raw.exec(fs.readFileSync(path.join(drizzleDir, file), "utf8").replaceAll("--> statement-breakpoint", ";"));
+  }
+}
+
+function database() {
+  const raw = new DatabaseSync(":memory:");
+  raw.exec("PRAGMA foreign_keys=ON");
+  applyMigrations(raw);
+  return { raw, DB: new D1Database(raw), FILES: new MemoryR2() };
+}
+
+function seedSubject(raw, subjectId, roleId, scopeKind = "organization", objectId = "synthetic-org") {
+  raw.prepare("INSERT INTO people (id,full_name,role,access_level,active) VALUES (?,?,?,?,1)")
+    .run(subjectId, `کاربر مصنوعی ${roleId}`, "نقش مصنوعی", "synthetic");
+  const membershipId = `membership-${subjectId}`;
+  raw.prepare(`INSERT INTO r1_g05_organization_memberships
+    (id,organization_id,subject_id,valid_from,assigned_by_subject_id,reason)
+    VALUES (?,?,?,'2026-01-01T00:00:00.000Z','synthetic-owner','synthetic-test')`)
+    .run(membershipId, "synthetic-org", subjectId);
+  raw.prepare(`INSERT INTO r1_g05_membership_role_assignments
+    (id,membership_id,role_id,valid_from,assigned_by_subject_id,reason)
+    VALUES (?,?,?,'2026-01-01T00:00:00.000Z','synthetic-owner','synthetic-test')`)
+    .run(`assignment-${subjectId}`, membershipId, roleId);
+  raw.prepare(`INSERT INTO r1_g05_membership_object_scopes
+    (id,membership_id,scope_kind,object_id,valid_from,granted_by_subject_id,reason)
+    VALUES (?,?,?,?,?,'synthetic-owner','synthetic-test')`)
+    .run(`scope-${subjectId}`, membershipId, scopeKind, objectId, "2026-01-01T00:00:00.000Z");
+}
+
+async function call(env, subjectId, pathname, { method = "GET", body, key, form } = {}) {
+  const headers = new Headers();
+  let requestBody;
+  if (form) requestBody = form;
+  else if (body != null) { headers.set("content-type", "application/json"); requestBody = JSON.stringify(body); }
+  if (key) headers.set("idempotency-key", key);
+  const response = await handleP0Api(new Request(`https://staging.example.test${pathname}`, { method, headers, body: requestBody }), env, { id: subjectId, fullName: `کاربر مصنوعی ${subjectId}` });
+  const type = response.headers.get("content-type") || "";
+  const payload = type.includes("application/json") ? await response.json() : await response.text();
+  return { status: response.status, headers: response.headers, body: payload };
+}
+
+function uploadForm(sourceKind, sourceKey, name = "synthetic-proof.pdf") {
+  const form = new FormData();
+  form.set("sourceKind", sourceKind);
+  form.set("sourceKey", sourceKey);
+  form.set("file", new Blob(["%PDF-1.4 synthetic evidence"], { type: "application/pdf" }), name);
+  return form;
+}
+
+test("P0 role handoff persists one scoped canonical workflow and denies unrelated roles", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-management", "ROLE-MANAGEMENT");
+  seedSubject(env.raw, "synthetic-operations", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-technical", "ROLE-TECH-ASSIGNED");
+  seedSubject(env.raw, "synthetic-finance", "ROLE-FINANCE");
+  seedSubject(env.raw, "synthetic-self", "ROLE-SELF-SERVICE");
+
+  const intakeBody = {
+    name: "خودروی کاملاً مصنوعی",
+    fullVin: "1N6AD0EV9FN712345",
+    plate: "12 ایران 345 ب 67",
+    openedAt: "2026-08-30T08:00:00.000Z",
+    cycleType: "مالکیتی",
+    modelYear: 1403,
+    color: "سفید",
+  };
+  const intake = await call(env, "synthetic-operations", "/api/p0/vehicles", { method: "POST", body: intakeBody, key: "intake-one" });
+  assert.equal(intake.status, 201);
+  assert.equal(intake.body.created, true);
+  const vehicle = intake.body.vehicle;
+  const cycle = vehicle.cycles[0];
+  const duplicate = await call(env, "synthetic-operations", "/api/p0/vehicles", { method: "POST", body: intakeBody, key: "intake-duplicate" });
+  assert.equal(duplicate.status, 200);
+  assert.equal(duplicate.body.duplicateVinPrevented, true);
+  assert.equal(duplicate.body.vehicle.vehicleKey, vehicle.vehicleKey);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM vehicles").get().count, 1);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM vehicle_asset_identities WHERE full_vin=?").get(intakeBody.fullVin).count, 1);
+
+  const provider = await call(env, "synthetic-operations", "/api/p0/providers", {
+    method: "POST", key: "provider-one", body: { displayName: "ارائه‌دهنده کاملاً مصنوعی", mobile: "09000000000" },
+  });
+  assert.equal(provider.status, 201);
+
+  const task = await call(env, "synthetic-management", "/api/p0/work-orders", {
+    method: "POST", key: "work-one", body: {
+      vehicleKey: vehicle.vehicleKey,
+      cycleKey: cycle.cycleKey,
+      title: "بازبینی کاملاً مصنوعی",
+      description: "بازبینی و ثبت نتیجه بدون داده واقعی",
+      assigneeKey: "synthetic-technical",
+      dueAt: "2026-08-31T12:00:00.000Z",
+      priority: "مهم",
+    },
+  });
+  assert.equal(task.status, 201);
+  const taskKey = task.body.workOrder.taskKey;
+
+  const technicalWorkspace = await call(env, "synthetic-technical", "/api/p0/workspace");
+  assert.equal(technicalWorkspace.status, 200);
+  assert.equal(technicalWorkspace.body.vehicles.length, 0);
+  assert.deepEqual(technicalWorkspace.body.actionCenter.tasks.map((item) => item.taskKey), [taskKey]);
+  assert.equal("blockedWork" in technicalWorkspace.body.actionCenter, true);
+  assert.deepEqual(technicalWorkspace.body.actionCenter.blockedWork, []);
+
+  const update = await call(env, "synthetic-technical", `/api/p0/work-orders/${encodeURIComponent(taskKey)}/updates`, {
+    method: "POST", key: "progress-one", body: {
+      progressPercent: 100,
+      result: "بازبینی مصنوعی انجام شد و نتیجه مناسب بود",
+      performedAt: "2026-08-30T09:00:00.000Z",
+    },
+  });
+  assert.equal(update.status, 201);
+  const updateKey = update.body.update.updateKey;
+  const evidence = await call(env, "synthetic-technical", "/api/p0/evidence", {
+    method: "POST", key: "evidence-work-one", form: uploadForm("work_order_update", updateKey),
+  });
+  assert.equal(evidence.status, 201);
+  assert.match(evidence.body.attachment.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(env.FILES.objects.size, 1);
+
+  const pending = await call(env, "synthetic-operations", "/api/p0/workspace");
+  assert.equal(pending.body.actionCenter.pendingReviews.length, 1);
+  const review = await call(env, "synthetic-operations", `/api/p0/work-orders/${encodeURIComponent(taskKey)}/reviews`, {
+    method: "POST", key: "review-one", body: { decision: "accepted", note: "نتیجه مصنوعی تأیید شد" },
+  });
+  assert.equal(review.status, 201);
+  assert.equal(review.body.review.status, "تأیید شده");
+
+  const providerWork = await call(env, "synthetic-operations", "/api/p0/provider-work", {
+    method: "POST", key: "provider-work-one", body: {
+      vehicleKey: vehicle.vehicleKey,
+      cycleKey: cycle.cycleKey,
+      providerKey: provider.body.provider.providerKey,
+      description: "خدمت بیرونی کاملاً مصنوعی",
+      status: "انجام شده",
+      performedAt: "2026-08-30T10:00:00.000Z",
+      amountState: "unpriced",
+      amountRial: null,
+    },
+  });
+  assert.equal(providerWork.status, 201);
+  assert.equal(providerWork.body.providerWork.amountState, "unpriced");
+  assert.equal("amountRial" in providerWork.body.providerWork, false);
+  assert.equal(env.raw.prepare("SELECT amount_rial FROM p0_provider_work").get().amount_rial, null);
+  const providerEvidence = await call(env, "synthetic-operations", "/api/p0/evidence", {
+    method: "POST", key: "evidence-provider-one", form: uploadForm("provider_work", providerWork.body.providerWork.providerWorkKey, "synthetic-provider-proof.pdf"),
+  });
+  assert.equal(providerEvidence.status, 201);
+
+  const finance = await call(env, "synthetic-finance", "/api/p0/workspace");
+  assert.equal(finance.status, 200);
+  assert.equal(finance.body.actionCenter.blockedWork.length, 1);
+  assert.equal(finance.body.actionCenter.blockedWork[0].amountRial, null);
+  assert.equal(finance.body.actionCenter.tasks.length, 0);
+  const operations = await call(env, "synthetic-operations", "/api/p0/workspace");
+  assert.equal("amountRial" in operations.body.actionCenter.blockedWork[0], false);
+  const self = await call(env, "synthetic-self", "/api/p0/workspace");
+  assert.equal(self.status, 403);
+  assert.doesNotMatch(JSON.stringify(technicalWorkspace.body), /amountRial|providerWorkKey|financialReviewState/);
+
+  const dossier = await call(env, "synthetic-management", `/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(vehicle.vehicleKey)}&cycle=${encodeURIComponent(cycle.cycleKey)}`);
+  assert.equal(dossier.status, 200);
+  assert.equal(dossier.body.tasks[0].status, "تأیید شده");
+  assert.equal(dossier.body.providerWork.length, 1);
+  assert.equal(dossier.body.attachments.length, 2);
+  assert.equal(dossier.body.timeline.some((item) => item.action === "work_order_accepted"), true);
+  assert.equal(dossier.body.timeline.some((item) => item.action === "provider_work_recorded"), true);
+
+  const reloadedTech = await call(env, "synthetic-technical", "/api/p0/workspace");
+  assert.equal(reloadedTech.body.actionCenter.tasks[0].status, "تأیید شده");
+  const download = await call(env, "synthetic-technical", evidence.body.attachment.downloadHref);
+  assert.equal(download.status, 200);
+  assert.match(String(download.body), /synthetic evidence/);
+  assert.equal(download.headers.get("cache-control"), "private, no-store, max-age=0");
+});
+
+test("P0 provider amount rules fail closed, scope is isolated, and unpriced work blocks closeout", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-a", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-operations-b", "ROLE-OPERATIONS", "vehicle", "outside-vehicle");
+  const intake = await call(env, "synthetic-operations-a", "/api/p0/vehicles", {
+    method: "POST", key: "scope-intake", body: {
+      name: "خودروی محدوده مصنوعی", fullVin: "JH4KA9650MC012345", plate: "22 ایران 456 ج 78",
+      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
+    },
+  });
+  const vehicle = intake.body.vehicle;
+  const cycle = vehicle.cycles[0];
+  const outsider = await call(env, "synthetic-operations-b", `/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(vehicle.vehicleKey)}&cycle=${encodeURIComponent(cycle.cycleKey)}`);
+  assert.equal(outsider.status, 403);
+
+  const provider = await call(env, "synthetic-operations-a", "/api/p0/providers", {
+    method: "POST", key: "scope-provider", body: { displayName: "پیمانکار مصنوعی محدوده" },
+  });
+  const fakeZero = await call(env, "synthetic-operations-a", "/api/p0/provider-work", {
+    method: "POST", key: "scope-provider-work-zero", body: {
+      vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, providerKey: provider.body.provider.providerKey,
+      description: "کار با مبلغ نامعلوم", status: "انجام شده", performedAt: "2026-08-30T09:00:00.000Z",
+      amountState: "unpriced", amountRial: 0,
+    },
+  });
+  assert.equal(fakeZero.status, 400);
+  const forbiddenKnown = await call(env, "synthetic-operations-a", "/api/p0/provider-work", {
+    method: "POST", key: "scope-provider-work-known", body: {
+      vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, providerKey: provider.body.provider.providerKey,
+      description: "کار با مبلغ معلوم", status: "انجام شده", performedAt: "2026-08-30T09:00:00.000Z",
+      amountState: "known", amountRial: 120000,
+    },
+  });
+  assert.equal(forbiddenKnown.status, 403);
+  const unpriced = await call(env, "synthetic-operations-a", "/api/p0/provider-work", {
+    method: "POST", key: "scope-provider-work-unpriced", body: {
+      vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, providerKey: provider.body.provider.providerKey,
+      description: "کار بدون قیمت واقعی", status: "انجام شده", performedAt: "2026-08-30T09:00:00.000Z",
+      amountState: "unpriced", amountRial: null,
+    },
+  });
+  assert.equal(unpriced.status, 201);
+
+  const triggerNames = env.raw.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='r1_g05_closeout_receipts'").all();
+  for (const { name } of triggerNames) if (name !== "p0_unpriced_provider_work_closeout_guard") env.raw.exec(`DROP TRIGGER "${name}"`);
+  assert.throws(() => env.raw.prepare(`INSERT INTO r1_g05_closeout_receipts
+    (id,ownership_cycle_id,idempotency_key,request_fingerprint,financial_snapshot_hash,
+     effective_sale_revenue_rial,acquisition_cost_rial,direct_cost_rial,vehicle_profit_rial,
+     party_balance_residual_rial,inventory_effect_count,closed_on,created_by_subject_id)
+    VALUES ('synthetic-closeout',?,'closeout-key','fingerprint','snapshot',0,0,0,0,0,0,'2026-08-31','synthetic-operations-a')`)
+    .run(cycle.cycleKey), /P0_UNPRICED_PROVIDER_WORK_BLOCKS_CLOSEOUT/);
+});
+
+test("0042 replays safely and the user workflow contains no raw identifier entry", () => {
+  const env = database();
+  const migration = fs.readFileSync(path.join(drizzleDir, "0042_p0_operational_capture.sql"), "utf8");
+  assert.doesNotThrow(() => env.raw.exec(migration));
+  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM authorization_capabilities WHERE id LIKE 'p0.%'").get().count, 16);
+  assert.equal(env.raw.prepare("PRAGMA foreign_key_check").all().length, 0);
+
+  const ui = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
+  assert.doesNotMatch(ui, /name=["'](?:vehicleId|cycleId|taskId|providerId)["']/i);
+  assert.doesNotMatch(ui, />\s*(?:R1|G0[1-5]|P0|Release|شناسه داخلی)\s*</i);
+  assert.doesNotMatch(ui, /علیرضا|پژمان|مبین|زهرا|مسلم/);
+  const worker = fs.readFileSync(path.join(root, "worker", "index.ts"), "utf8");
+  assert.match(worker, /handleP0Api/);
+  assert.match(worker, /operational-capture/);
+  const roleWorkspace = fs.readFileSync(path.join(root, "src", "r1-role-workspace.js"), "utf8");
+  assert.match(roleWorkspace, /مرکز اقدام خودرو/);
+});

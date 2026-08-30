@@ -1,3 +1,5 @@
+import { pendingUnpricedProviderWork } from "./p0-operational-capture.js";
+
 const PREFIX = "/api/r1/g05";
 const FINANCIAL_SPINE_SCHEMA_VERSION = "r1-g05-financial-spine-v2";
 const FINANCIAL_SPINE_READ_CONTRACT_VERSION = "r1-g05-financial-spine-read-v4";
@@ -1210,7 +1212,10 @@ async function closeCycle(request, env, actor, ownershipCycleId) {
     "closeout", R1_G05_CAPABILITIES.CLOSEOUT_CREATE, true);
   const spine = decision.result;
   const totals = spine.totals;
-  const blockers = spine.decisionContext.closeoutReadiness.blockers;
+  const blockers = [...spine.decisionContext.closeoutReadiness.blockers];
+  if (await pendingUnpricedProviderWork(db, ownershipCycleId)) {
+    blockers.push("کار بیرونی قیمت‌گذاری‌نشده");
+  }
   if (blockers.length) {
     throw new ApiError("R1_CLOSEOUT_BLOCKED", 409, `بستن چرخه مسدود است: ${blockers.join(", ")}`);
   }

@@ -1,0 +1,225 @@
+"use client";
+
+import Image from "next/image";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+
+type VehicleCycle = { cycleKey: string; label: string; number: number; status: string; openedOn: string; closedOn: string | null };
+type VehicleOption = { vehicleKey: string; label: string; plate: string | null; vin?: string | null; currentStatus: string; cycles: VehicleCycle[] };
+type Task = { taskKey: string; title: string; description: string; status: string; priority: string; dueAt: string; vehicleKey: string; cycleKey: string; vehicleLabel: string; cycleLabel: string; assignee: string; latestUpdateKey: string | null; progress: number | null; result: string | null; performedAt: string | null; reviewDecision: string | null };
+type ProviderWork = { providerWorkKey: string; provider: string; description: string; status: string; performedAt: string; recordedAt: string; amountState: "known" | "unpriced"; financialReview: string; amountRial?: number | null; vehicleKey: string; cycleKey: string; vehicleLabel: string; cycleLabel: string };
+type Attachment = { attachmentKey: string; fileName: string; contentType: string; sizeBytes: number; sha256: string; sourceKind: string; createdAt: string; downloadHref: string };
+type WorkspaceData = {
+  role: { id: string; label: string };
+  permissions: { intake: boolean; createWorkOrder: boolean; progressAssignedWork: boolean; reviewWork: boolean; recordProviderWork: boolean; recordKnownAmount: boolean; financialReview: boolean; createProvider: boolean };
+  vehicles: VehicleOption[];
+  assignees: Array<{ subjectKey: string; label: string; role: string }>;
+  providers: Array<{ providerKey: string; label: string; group: string }>;
+  actionCenter: { myTasks: Task[]; tasks: Task[]; overdue: Task[]; pendingReviews: Task[]; blockedWork: ProviderWork[]; vehiclesRequiringAction: Array<{ vehicleKey: string; label: string; cycleKey: string; cycleLabel: string }> };
+};
+type Dossier = { vehicle: { vehicleKey: string; label: string; plate: string | null; vin?: string | null; status: string }; cycle: VehicleCycle; tasks: Task[]; providerWork: ProviderWork[]; attachments: Attachment[]; timeline: Array<{ action: string; entityKind: string; recordedAt: string }>; currentStatus: string };
+type Tab = "actions" | "vehicles" | "tasks" | "providers" | "dossier";
+
+const fa = new Intl.NumberFormat("fa-IR");
+const faDate = new Intl.DateTimeFormat("fa-IR", { dateStyle: "medium", timeStyle: "short" });
+const nowLocal = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+const futureLocal = (hours: number) => new Date(Date.now() + hours * 3_600_000 - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+
+function Icon({ name }: { name: "home" | "car" | "task" | "provider" | "file" | "refresh" | "alert" | "check" | "menu" | "logout" }) {
+  const paths: Record<string, ReactNode> = {
+    home: <><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M9 20v-6h6v6"/></>,
+    car: <><path d="m5 16-1 3m15-3 1 3M3 13l2-6h14l2 6v5H3z"/><circle cx="7" cy="16" r="1"/><circle cx="17" cy="16" r="1"/></>,
+    task: <><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/></>,
+    provider: <><circle cx="12" cy="8" r="3"/><path d="M5 20c.5-4 3-6 7-6s6.5 2 7 6M4 9h3M17 9h3"/></>,
+    file: <><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></>,
+    refresh: <><path d="M20 7v5h-5M4 17v-5h5"/><path d="M18.5 11A7 7 0 0 0 6 7.5L4 10M5.5 13A7 7 0 0 0 18 16.5l2-2.5"/></>,
+    alert: <><path d="M12 3 2.8 20h18.4z"/><path d="M12 9v5M12 17h.01"/></>,
+    check: <path d="m5 12 4 4L19 6"/>,
+    menu: <path d="M4 7h16M4 12h16M4 17h16"/>,
+    logout: <><path d="M10 5H5v14h5M14 8l4 4-4 4M18 12H9"/></>,
+  };
+  return <svg viewBox="0 0 24 24" aria-hidden="true">{paths[name]}</svg>;
+}
+
+async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(path, { credentials: "same-origin", cache: "no-store", ...init });
+  const contentType = response.headers.get("content-type") || "";
+  const payload = contentType.includes("application/json") ? await response.json() : null;
+  if (!response.ok) throw new Error(payload?.error?.message || "انجام درخواست کامل نشد");
+  return payload as T;
+}
+
+function command(body: unknown): RequestInit {
+  return {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+    body: JSON.stringify(body),
+  };
+}
+
+function Panel({ title, subtitle, children, action }: { title: string; subtitle?: string; children: ReactNode; action?: ReactNode }) {
+  return <section className="capture-panel"><header><div><h2>{title}</h2>{subtitle ? <p>{subtitle}</p> : null}</div>{action}</header>{children}</section>;
+}
+
+function Empty({ children }: { children: ReactNode }) {
+  return <div className="empty-state"><span><Icon name="check" /></span><p>{children}</p></div>;
+}
+
+function Status({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "good" | "warning" | "danger" }) {
+  return <span className={`capture-status ${tone}`}>{children}</span>;
+}
+
+export function OperationalCaptureWorkspace() {
+  const [data, setData] = useState<WorkspaceData | null>(null);
+  const [dossier, setDossier] = useState<Dossier | null>(null);
+  const [tab, setTab] = useState<Tab>("actions");
+  const [vehicleKey, setVehicleKey] = useState("");
+  const [cycleKey, setCycleKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const selectedVehicle = useMemo(() => data?.vehicles.find((vehicle) => vehicle.vehicleKey === vehicleKey) || null, [data, vehicleKey]);
+  const selectedCycle = useMemo(() => selectedVehicle?.cycles.find((cycle) => cycle.cycleKey === cycleKey) || selectedVehicle?.cycles[0] || null, [selectedVehicle, cycleKey]);
+
+  const load = useCallback(async () => {
+    const next = await api<WorkspaceData>("/api/p0/workspace");
+    setData(next);
+    if (!vehicleKey && next.vehicles[0]) {
+      setVehicleKey(next.vehicles[0].vehicleKey);
+      setCycleKey(next.vehicles[0].cycles[0]?.cycleKey || "");
+    }
+    return next;
+  }, [vehicleKey]);
+
+  const loadDossier = useCallback(async (vehicle = vehicleKey, cycle = cycleKey) => {
+    if (!vehicle || !cycle) { setDossier(null); return; }
+    const next = await api<Dossier>(`/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(vehicle)}&cycle=${encodeURIComponent(cycle)}`);
+    setDossier(next);
+  }, [vehicleKey, cycleKey]);
+
+  useEffect(() => {
+    let active = true;
+    api<WorkspaceData>("/api/p0/workspace").then((next) => {
+      if (!active) return;
+      setData(next);
+      if (next.vehicles[0]) {
+        setVehicleKey(next.vehicles[0].vehicleKey);
+        setCycleKey(next.vehicles[0].cycles[0]?.cycleKey || "");
+      }
+    }).catch((error) => {
+      if (active) setMessage({ text: error.message, error: true });
+    });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    let active = true;
+    if (vehicleKey && cycleKey && data?.role.id !== "ROLE-FINANCE") {
+      api<Dossier>(`/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(vehicleKey)}&cycle=${encodeURIComponent(cycleKey)}`)
+        .then((next) => { if (active) setDossier(next); })
+        .catch(() => { if (active) setDossier(null); });
+    }
+    return () => { active = false; };
+  }, [vehicleKey, cycleKey, data?.role.id]);
+
+  const refresh = async (success?: string) => {
+    await load();
+    await loadDossier().catch(() => undefined);
+    if (success) setMessage({ text: success });
+  };
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true); setMessage(null);
+    try { await work(); } catch (error) { setMessage({ text: error instanceof Error ? error.message : "انجام درخواست کامل نشد", error: true }); }
+    finally { setBusy(false); }
+  };
+
+  if (!data) return <main className="capture-loading"><Image src="/parsacar-logo.jpg" alt="نشان پارساکار" width={64} height={64} unoptimized /><span className="loading-ring"/><h1>در حال آماده‌سازی میز کار…</h1>{message ? <p>{message.text}</p> : null}</main>;
+
+  const tabs: Array<{ key: Tab; label: string; icon: Parameters<typeof Icon>[0]["name"] }> = [
+    { key: "actions", label: "مرکز اقدام", icon: "home" },
+    ...(data.permissions.intake ? [{ key: "vehicles" as const, label: "پذیرش خودرو", icon: "car" as const }] : []),
+    ...(data.permissions.createWorkOrder || data.permissions.progressAssignedWork || data.permissions.reviewWork ? [{ key: "tasks" as const, label: "دستورکارها", icon: "task" as const }] : []),
+    ...(data.permissions.recordProviderWork || data.permissions.financialReview ? [{ key: "providers" as const, label: data.permissions.financialReview ? "بررسی کار بیرونی" : "کار بیرونی", icon: "provider" as const }] : []),
+    ...(data.role.id !== "ROLE-FINANCE" ? [{ key: "dossier" as const, label: "پرونده خودرو", icon: "file" as const }] : []),
+  ];
+
+  return <div className="capture-shell">
+    <aside className={mobileOpen ? "capture-sidebar is-open" : "capture-sidebar"}>
+      <div className="capture-brand"><Image src="/parsacar-logo.jpg" alt="نشان پارساکار" width={46} height={46} unoptimized /><span><b>پارساکار</b><small>مرکز اقدام خودرو</small></span></div>
+      <nav>{tabs.map((item) => <button type="button" key={item.key} className={tab === item.key ? "is-active" : ""} onClick={() => { setTab(item.key); setMobileOpen(false); }}><Icon name={item.icon}/><span>{item.label}</span></button>)}</nav>
+      <div className="capture-sidebar-foot"><a href="/workspace-v1"><Icon name="home"/><span>بازگشت به میز اصلی</span></a><a href="/api/logout"><Icon name="logout"/><span>خروج امن</span></a></div>
+    </aside>
+    {mobileOpen ? <button type="button" className="capture-backdrop" aria-label="بستن منو" onClick={() => setMobileOpen(false)}/> : null}
+
+    <div className="capture-content">
+      <header className="capture-topbar"><button type="button" className="mobile-menu" onClick={() => setMobileOpen(true)} aria-label="باز کردن منو"><Icon name="menu"/></button><div><small>فضای کاری</small><b>{data.role.label}</b></div><button type="button" className="refresh-button" onClick={() => run(() => refresh("اطلاعات به‌روز شد"))} disabled={busy}><Icon name="refresh"/> به‌روزرسانی</button></header>
+
+      {data.role.id !== "ROLE-FINANCE" && data.vehicles.length ? <section className="vehicle-context"><span className="context-car"><Icon name="car"/></span><label><small>خودروی انتخاب‌شده</small><select aria-label="انتخاب خودرو" value={vehicleKey} onChange={(event) => { const next = data.vehicles.find((vehicle) => vehicle.vehicleKey === event.target.value); setVehicleKey(event.target.value); setCycleKey(next?.cycles[0]?.cycleKey || ""); }}><option value="">یک خودرو انتخاب کنید</option>{data.vehicles.map((vehicle) => <option value={vehicle.vehicleKey} key={vehicle.vehicleKey}>{vehicle.label}</option>)}</select></label><label><small>چرخه مالکیت</small><select aria-label="انتخاب چرخه مالکیت" value={selectedCycle?.cycleKey || ""} onChange={(event) => setCycleKey(event.target.value)}>{selectedVehicle?.cycles.map((cycle) => <option value={cycle.cycleKey} key={cycle.cycleKey}>{cycle.label}</option>)}</select></label><span className="context-state"><small>وضعیت جاری</small><b>{dossier?.currentStatus || selectedVehicle?.currentStatus || "در حال بررسی"}</b></span><button type="button" onClick={() => setTab("dossier")}>باز کردن پرونده</button></section> : null}
+
+      {message ? <div className={message.error ? "capture-message is-error" : "capture-message"} role={message.error ? "alert" : "status"}><Icon name={message.error ? "alert" : "check"}/><span>{message.text}</span><button type="button" onClick={() => setMessage(null)}>×</button></div> : null}
+
+      <main className="capture-main">
+        {tab === "actions" ? <ActionCenter data={data} onOpen={(vehicle, cycle) => { setVehicleKey(vehicle); setCycleKey(cycle); setTab("dossier"); }} /> : null}
+        {tab === "vehicles" ? <VehicleIntake disabled={busy} onCreated={(vehicle) => run(async () => { await refresh("خودرو و چرخه آماده استفاده است"); setVehicleKey(vehicle.vehicleKey); setCycleKey(vehicle.cycles[0].cycleKey); setTab("dossier"); })} /> : null}
+        {tab === "tasks" ? <TaskDesk data={data} disabled={busy} vehicle={selectedVehicle} cycle={selectedCycle} run={run} refresh={refresh} /> : null}
+        {tab === "providers" ? <ProviderDesk data={data} disabled={busy} vehicle={selectedVehicle} cycle={selectedCycle} run={run} refresh={refresh} /> : null}
+        {tab === "dossier" ? <VehicleDossier dossier={dossier} loading={!dossier} /> : null}
+      </main>
+    </div>
+  </div>;
+}
+
+function ActionCenter({ data, onOpen }: { data: WorkspaceData; onOpen: (vehicle: string, cycle: string) => void }) {
+  const center = data.actionCenter;
+  const cards = [
+    { label: "کارهای من", value: center.myTasks.length, tone: "blue" },
+    { label: "عقب‌افتاده", value: center.overdue.length, tone: center.overdue.length ? "red" : "green" },
+    { label: "منتظر بررسی", value: center.pendingReviews.length, tone: center.pendingReviews.length ? "orange" : "green" },
+    { label: "کار مسدود", value: center.blockedWork.length, tone: center.blockedWork.length ? "red" : "green" },
+  ];
+  return <div className="screen-stack"><div className="page-title"><span>امروز در یک نگاه</span><h1>مرکز اقدام {data.role.label}</h1><p>کارهایی که به تصمیم یا پیگیری شما نیاز دارند، بدون نمایش اطلاعات خارج از دسترسی.</p></div><section className="metric-grid">{cards.map((card) => <article key={card.label} className={card.tone}><small>{card.label}</small><b>{fa.format(card.value)}</b><span>{card.value ? "نیازمند اقدام" : "مورد بازی نیست"}</span></article>)}</section><div className="dashboard-grid"><Panel title={data.role.id === "ROLE-TECH-ASSIGNED" ? "دستورکارهای واگذارشده" : "خودروهای نیازمند اقدام"} subtitle="از این فهرست مستقیماً وارد پرونده شوید">{data.role.id === "ROLE-TECH-ASSIGNED" ? <TaskList tasks={center.tasks} /> : center.vehiclesRequiringAction.length ? <div className="action-list">{center.vehiclesRequiringAction.map((item) => <button type="button" key={`${item.vehicleKey}:${item.cycleKey}`} onClick={() => onOpen(item.vehicleKey, item.cycleKey)}><span className="list-icon"><Icon name="car"/></span><span><b>{item.label}</b><small>{item.cycleLabel}</small></span><Status tone="warning">نیازمند پیگیری</Status></button>)}</div> : <Empty>خودرویی در انتظار اقدام نیست.</Empty>}</Panel><Panel title="موعدهای نزدیک و عقب‌افتاده" subtitle="اولویت با موعدهای گذشته است">{center.overdue.length ? <TaskList tasks={center.overdue}/> : <Empty>موعد عقب‌افتاده‌ای در محدوده شما نیست.</Empty>}</Panel></div>{center.blockedWork.length ? <Panel title="نیازمند بررسی مالی" subtitle="کار انجام شده است اما مبلغ آن هنوز معلوم نیست"><ProviderList items={center.blockedWork} financial={data.permissions.financialReview}/></Panel> : null}</div>;
+}
+
+function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: (vehicle: VehicleOption) => void }) {
+  const [result, setResult] = useState<VehicleOption[]>([]);
+  const [searching, setSearching] = useState(false);
+  const submitSearch = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const form = new FormData(event.currentTarget); setSearching(true); try { const payload = await api<{ vehicles: VehicleOption[] }>(`/api/p0/vehicles/search?q=${encodeURIComponent(String(form.get("query") || ""))}`); setResult(payload.vehicles); } finally { setSearching(false); } };
+  const create = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const form = new FormData(event.currentTarget); const payload = await api<{ vehicle: VehicleOption }>("/api/p0/vehicles", command({ fullVin: form.get("vin"), plate: form.get("plate"), name: form.get("name"), color: form.get("color"), modelYear: form.get("year"), openedAt: form.get("openedAt"), cycleType: form.get("cycleType") })); onCreated(payload.vehicle); };
+  return <div className="screen-stack"><div className="page-title"><span>پذیرش کنترل‌شده</span><h1>یافتن یا ورود خودرو</h1><p>ابتدا VIN یا پلاک را جست‌وجو کنید؛ VIN تکراری هرگز خودرو جدیدی نمی‌سازد.</p></div><div className="two-column"><Panel title="جست‌وجوی خودرو" subtitle="با VIN کامل، پلاک یا نام خودرو"><form className="capture-form" onSubmit={submitSearch}><label className="wide"><span>VIN، پلاک یا نام</span><input name="query" placeholder="مثلاً پلاک ۱۲ ایران…" required/></label><button className="secondary" disabled={searching}>{searching ? "در حال جست‌وجو…" : "جست‌وجو"}</button></form>{result.length ? <div className="search-cards">{result.map((vehicle) => <article key={vehicle.vehicleKey}><span className="list-icon"><Icon name="car"/></span><span><b>{vehicle.label}</b><small>{vehicle.cycles.map((cycle) => cycle.label).join("، ")}</small></span><Status tone="good">موجود</Status></article>)}</div> : null}</Panel><Panel title="ورود خودروی جدید" subtitle="شناسه‌های پایدار از اطلاعات واقعی پذیرش ساخته می‌شوند"><form className="capture-form grid-form" onSubmit={create}><label className="wide"><span>نام و مدل خودرو</span><input name="name" required placeholder="مثلاً تویوتا راو۴ سفید"/></label><label><span>VIN کامل</span><input name="vin" required minLength={17} maxLength={24} dir="ltr" placeholder="۱۷ کاراکتر"/></label><label><span>پلاک کامل</span><input name="plate" required placeholder="۱۲ ایران ۳۴۵ ب ۶۷"/></label><label><span>سال مدل</span><input name="year" inputMode="numeric" placeholder="۱۴۰۳"/></label><label><span>رنگ</span><input name="color" placeholder="سفید"/></label><label><span>نوع چرخه</span><select name="cycleType" defaultValue="مالکیتی"><option>مالکیتی</option><option>امانی</option><option>مشارکتی</option></select></label><label><span>زمان ورود</span><input name="openedAt" type="datetime-local" defaultValue={nowLocal()} required/></label><button className="primary wide" disabled={disabled}><Icon name="check"/> ثبت و انتخاب خودرو</button></form></Panel></div></div>;
+}
+
+function TaskDesk({ data, disabled, vehicle, cycle, run, refresh }: { data: WorkspaceData; disabled: boolean; vehicle: VehicleOption | null; cycle: VehicleCycle | null; run: (work: () => Promise<void>) => Promise<void>; refresh: (message?: string) => Promise<void> }) {
+  const tasks = data.actionCenter.tasks;
+  const create = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); if (!vehicle || !cycle) throw new Error("خودرو و چرخه را انتخاب کنید"); const form = new FormData(event.currentTarget); await api("/api/p0/work-orders", command({ vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, title: form.get("title"), description: form.get("description"), assigneeKey: form.get("assignee"), dueAt: form.get("dueAt"), priority: form.get("priority") })); event.currentTarget.reset(); await refresh("دستورکار با موفقیت واگذار شد"); };
+  return <div className="screen-stack"><div className="page-title"><span>مسئولیت و موعد روشن</span><h1>دستورکارها</h1><p>{data.permissions.progressAssignedWork ? "فقط کارهای واگذارشده به شما در این فهرست دیده می‌شود." : "ایجاد، واگذاری، گزارش نتیجه و بررسی نهایی در یک مسیر متصل."}</p></div>{data.permissions.createWorkOrder ? <Panel title="دستورکار جدید" subtitle={vehicle && cycle ? `${vehicle.label} · ${cycle.label}` : "ابتدا خودرو و چرخه را انتخاب کنید"}><form className="capture-form grid-form" onSubmit={(event) => run(() => create(event))}><label><span>عنوان</span><input name="title" required placeholder="مثلاً بازبینی سیستم ترمز"/></label><label><span>مسئول انجام</span><select name="assignee" required defaultValue=""><option value="" disabled>یک همکار فنی انتخاب کنید</option>{data.assignees.map((person) => <option value={person.subjectKey} key={person.subjectKey}>{person.label} · {person.role}</option>)}</select></label><label className="wide"><span>شرح کار</span><textarea name="description" rows={3} placeholder="نتیجه مورد انتظار و نکات لازم"/></label><label><span>موعد</span><input name="dueAt" type="datetime-local" defaultValue={futureLocal(24)} required/></label><label><span>اولویت</span><select name="priority" defaultValue="عادی"><option>عادی</option><option>مهم</option><option>فوری</option></select></label><button className="primary wide" disabled={disabled || !vehicle || !cycle}><Icon name="task"/> ایجاد و واگذاری</button></form></Panel> : null}<Panel title={data.permissions.progressAssignedWork ? "کارهای من" : "کارهای جاری"} subtitle={`${fa.format(tasks.length)} دستورکار در محدوده دسترسی`}>{tasks.length ? <div className="task-desk-list">{tasks.map((task) => <TaskCard key={task.taskKey} task={task} data={data} disabled={disabled} run={run} refresh={refresh}/>)}</div> : <Empty>دستورکاری برای نمایش وجود ندارد.</Empty>}</Panel></div>;
+}
+
+function TaskCard({ task, data, disabled, run, refresh }: { task: Task; data: WorkspaceData; disabled: boolean; run: (work: () => Promise<void>) => Promise<void>; refresh: (message?: string) => Promise<void> }) {
+  const progress = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const form = new FormData(event.currentTarget); const payload = await api<{ update: { updateKey: string } }>(`/api/p0/work-orders/${encodeURIComponent(task.taskKey)}/updates`, command({ progressPercent: form.get("progress"), result: form.get("result"), performedAt: form.get("performedAt") })); const file = form.get("evidence"); if (file instanceof File && file.size) { const upload = new FormData(); upload.set("sourceKind", "work_order_update"); upload.set("sourceKey", payload.update.updateKey); upload.set("file", file); await api("/api/p0/evidence", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, body: upload }); } await refresh("گزارش و مدرک کار ثبت شد"); };
+  const review = async (decision: "accepted" | "rejected") => { const note = decision === "accepted" ? "نتیجه بررسی و تأیید شد" : "برای تکمیل نتیجه برگشت داده شد"; await api(`/api/p0/work-orders/${encodeURIComponent(task.taskKey)}/reviews`, command({ decision, note })); await refresh(decision === "accepted" ? "نتیجه کار تأیید شد" : "نتیجه برای اصلاح برگشت داده شد"); };
+  return <article className="task-card"><header><span><Status tone={task.status === "تأیید شده" ? "good" : task.status === "برگشت برای اصلاح" ? "danger" : task.status === "منتظر بررسی" ? "warning" : "neutral"}>{task.status}</Status><Status>{task.priority}</Status></span><time>{faDate.format(new Date(task.dueAt))}</time></header><h3>{task.title}</h3><p>{task.description || "شرح تکمیلی ثبت نشده است."}</p><div className="task-meta"><span><small>خودرو</small><b>{task.vehicleLabel}</b></span><span><small>چرخه</small><b>{task.cycleLabel}</b></span><span><small>مسئول</small><b>{task.assignee}</b></span></div>{task.result ? <div className="recorded-result"><b>آخرین نتیجه</b><p>{task.result}</p><span>پیشرفت {fa.format(task.progress || 0)} درصد</span></div> : null}{data.permissions.progressAssignedWork && !["تأیید شده", "لغو شده"].includes(task.status) ? <form className="inline-progress" onSubmit={(event) => run(() => progress(event))}><label><span>پیشرفت</span><input name="progress" type="number" min="0" max="100" defaultValue="100" required/></label><label className="wide"><span>نتیجه کار</span><textarea name="result" rows={2} required placeholder="کاری که انجام شد و نتیجه مشاهده‌شده"/></label><label><span>زمان انجام</span><input name="performedAt" type="datetime-local" defaultValue={nowLocal()} required/></label><label><span>تصویر یا سند</span><input name="evidence" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required/></label><button className="primary wide" disabled={disabled}>ثبت نتیجه و مدرک</button></form> : null}{data.permissions.reviewWork && task.status === "منتظر بررسی" ? <div className="review-actions"><button type="button" className="danger" disabled={disabled} onClick={() => run(() => review("rejected"))}>برگشت برای اصلاح</button><button type="button" className="primary" disabled={disabled} onClick={() => run(() => review("accepted"))}><Icon name="check"/> تأیید نتیجه</button></div> : null}</article>;
+}
+
+function ProviderDesk({ data, disabled, vehicle, cycle, run, refresh }: { data: WorkspaceData; disabled: boolean; vehicle: VehicleOption | null; cycle: VehicleCycle | null; run: (work: () => Promise<void>) => Promise<void>; refresh: (message?: string) => Promise<void> }) {
+  const items = data.actionCenter.blockedWork;
+  const create = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); if (!vehicle || !cycle) throw new Error("خودرو و چرخه را انتخاب کنید"); const form = new FormData(event.currentTarget); let providerKey = String(form.get("provider") || ""); if (!providerKey) { const providerName = String(form.get("providerName") || "").trim(); if (!providerName) throw new Error("ارائه‌دهنده را انتخاب یا ایجاد کنید"); const providerPayload = await api<{ provider: { providerKey: string } }>("/api/p0/providers", command({ displayName: providerName, mobile: form.get("mobile") })); providerKey = providerPayload.provider.providerKey; } const amountState = String(form.get("amountState")); const payload = await api<{ providerWork: { providerWorkKey: string } }>("/api/p0/provider-work", command({ vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, providerKey, description: form.get("description"), status: form.get("status"), performedAt: form.get("performedAt"), amountState, amountRial: amountState === "known" ? form.get("amount") : null })); const file = form.get("evidence"); if (file instanceof File && file.size) { const upload = new FormData(); upload.set("sourceKind", "provider_work"); upload.set("sourceKey", payload.providerWork.providerWorkKey); upload.set("file", file); await api("/api/p0/evidence", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, body: upload }); } await refresh("کار بیرونی و مدرک آن ثبت شد"); };
+  return <div className="screen-stack"><div className="page-title"><span>واقعیت عملیاتی، بدون مبلغ ساختگی</span><h1>{data.permissions.financialReview ? "بررسی کارهای بیرونی" : "ثبت کار ارائه‌دهنده"}</h1><p>{data.permissions.financialReview ? "کارهای قیمت‌گذاری‌نشده تا تعیین تکلیف مالی باز می‌مانند و بستن پرونده را مسدود می‌کنند." : "اگر مبلغ هنوز معلوم نیست، آن را قیمت‌گذاری‌نشده ثبت کنید؛ صفر جایگزین مبلغ نامعلوم نمی‌شود."}</p></div>{data.permissions.recordProviderWork ? <Panel title="ثبت کار بیرونی" subtitle={vehicle && cycle ? `${vehicle.label} · ${cycle.label}` : "ابتدا خودرو و چرخه را انتخاب کنید"}><form className="capture-form grid-form" onSubmit={(event) => run(() => create(event))}><label><span>ارائه‌دهنده موجود</span><select name="provider" defaultValue=""><option value="">ایجاد ارائه‌دهنده جدید</option>{data.providers.map((provider) => <option key={provider.providerKey} value={provider.providerKey}>{provider.label}</option>)}</select></label><label><span>نام ارائه‌دهنده جدید</span><input name="providerName" placeholder="در صورت نبودن در فهرست"/></label><label><span>شماره تماس اختیاری</span><input name="mobile" inputMode="tel" dir="ltr"/></label><label><span>وضعیت عملیاتی</span><select name="status" defaultValue="انجام شده"><option>برنامه‌ریزی شده</option><option>در حال انجام</option><option>انجام شده</option><option>لغو شده</option></select></label><label className="wide"><span>شرح کار</span><textarea name="description" rows={3} required placeholder="شرح دقیق خدمت انجام‌شده"/></label><label><span>زمان انجام</span><input name="performedAt" type="datetime-local" defaultValue={nowLocal()} required/></label><label><span>وضعیت مبلغ</span><select name="amountState" defaultValue="unpriced"><option value="unpriced">هنوز قیمت‌گذاری نشده</option>{data.permissions.recordKnownAmount ? <option value="known">مبلغ مشخص است</option> : null}</select></label>{data.permissions.recordKnownAmount ? <label><span>مبلغ ریالی در حالت مشخص</span><input name="amount" type="number" min="0" inputMode="numeric" placeholder="تنها در صورت مشخص بودن"/></label> : null}<label><span>تصویر یا سند کار</span><input name="evidence" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required/></label><button className="primary wide" disabled={disabled || !vehicle || !cycle}><Icon name="provider"/> ثبت کار و مدرک</button></form></Panel> : null}<Panel title="صف بررسی مالی" subtitle="مبلغ نامعلوم در سود خودرو محاسبه نمی‌شود">{items.length ? <ProviderList items={items} financial={data.permissions.financialReview}/> : <Empty>کار قیمت‌گذاری‌نشده‌ای در محدوده شما نیست.</Empty>}</Panel></div>;
+}
+
+function VehicleDossier({ dossier, loading }: { dossier: Dossier | null; loading: boolean }) {
+  if (loading || !dossier) return <Panel title="پرونده خودرو"><Empty>برای مشاهده پرونده، خودرو و چرخه را انتخاب کنید.</Empty></Panel>;
+  return <div className="screen-stack"><header className="dossier-hero"><span className="hero-car"><Icon name="car"/></span><div><small>پرونده یکپارچه خودرو</small><h1>{dossier.vehicle.label}</h1><p>{dossier.cycle.label} · {dossier.currentStatus}</p></div><Status tone={dossier.cycle.closedOn ? "neutral" : "good"}>{dossier.cycle.status}</Status></header><section className="dossier-facts"><span><small>پلاک</small><b>{dossier.vehicle.plate || "ثبت نشده"}</b></span>{"vin" in dossier.vehicle ? <span><small>VIN</small><b dir="ltr">{dossier.vehicle.vin || "نیازمند تکمیل"}</b></span> : null}<span><small>شروع چرخه</small><b>{dossier.cycle.openedOn}</b></span><span><small>وضعیت جاری</small><b>{dossier.currentStatus}</b></span></section><div className="dashboard-grid"><Panel title="دستورکارها" subtitle="همان رکوردهای مرکز اقدام">{dossier.tasks.length ? <TaskList tasks={dossier.tasks}/> : <Empty>دستورکاری ثبت نشده است.</Empty>}</Panel><Panel title="کارهای ارائه‌دهندگان" subtitle="مبلغ نامعلوم به‌صورت باز می‌ماند">{dossier.providerWork.length ? <ProviderList items={dossier.providerWork} financial={dossier.providerWork.some((item) => "amountRial" in item)}/> : <Empty>کار بیرونی ثبت نشده است.</Empty>}</Panel></div><Panel title="تصاویر و مدارک" subtitle="فایل، اندازه و اثر انگشت پایدار پس از بارگذاری"><div className="attachment-grid">{dossier.attachments.length ? dossier.attachments.map((file) => <a href={file.downloadHref} target="_blank" rel="noreferrer" key={file.attachmentKey}><span className="list-icon"><Icon name="file"/></span><span><b>{file.fileName}</b><small>{fa.format(Math.ceil(file.sizeBytes / 1024))} کیلوبایت · اثر انگشت {file.sha256.slice(0, 10)}…</small></span></a>) : <Empty>مدرکی برای این چرخه ثبت نشده است.</Empty>}</div></Panel><Panel title="خط زمانی" subtitle="رویدادهای ثبت‌شده در همین پرونده"><div className="timeline">{dossier.timeline.length ? dossier.timeline.map((item, index) => <article key={`${item.recordedAt}:${index}`}><span/><div><b>{timelineLabel(item.action)}</b><small>{faDate.format(new Date(item.recordedAt))}</small></div></article>) : <Empty>رویداد عملیاتی ثبت نشده است.</Empty>}</div></Panel></div>;
+}
+
+function TaskList({ tasks }: { tasks: Task[] }) {
+  return tasks.length ? <div className="compact-list">{tasks.map((task) => <article key={task.taskKey}><span className="list-icon"><Icon name="task"/></span><span><b>{task.title}</b><small>{task.vehicleLabel} · موعد {faDate.format(new Date(task.dueAt))}</small></span><Status tone={task.status === "تأیید شده" ? "good" : task.status === "منتظر بررسی" ? "warning" : "neutral"}>{task.status}</Status></article>)}</div> : <Empty>موردی برای نمایش وجود ندارد.</Empty>;
+}
+
+function ProviderList({ items, financial }: { items: ProviderWork[]; financial: boolean }) {
+  return <div className="compact-list">{items.map((item) => <article key={item.providerWorkKey}><span className="list-icon"><Icon name="provider"/></span><span><b>{item.provider}</b><small>{item.description} · {item.vehicleLabel}</small></span><span className="provider-amount">{item.amountState === "unpriced" ? <Status tone="danger">قیمت‌گذاری نشده</Status> : financial ? <b>{fa.format(item.amountRial || 0)} ریال</b> : <Status tone="good">مبلغ ثبت شده</Status>}</span></article>)}</div>;
+}
+
+function timelineLabel(action: string) {
+  const labels: Record<string, string> = { vehicle_created: "خودرو و چرخه پذیرش شد", duplicate_vin_resolved: "VIN موجود بدون ایجاد خودروی تکراری انتخاب شد", work_order_assigned: "دستورکار واگذار شد", work_order_progress_recorded: "گزارش انجام کار ثبت شد", work_order_accepted: "نتیجه کار تأیید شد", work_order_rejected: "نتیجه برای اصلاح برگشت داده شد", provider_work_recorded: "کار ارائه‌دهنده ثبت شد", evidence_available: "مدرک پایدار شد", provider_created: "ارائه‌دهنده جدید ثبت شد", provider_selected: "ارائه‌دهنده موجود انتخاب شد" };
+  return labels[action] || "رویداد عملیاتی ثبت شد";
+}
