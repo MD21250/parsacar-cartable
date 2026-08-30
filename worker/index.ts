@@ -16,6 +16,7 @@ import { handleR1G04Api, isR1G04Path } from "../src/r1-g04-internal-transfer.js"
 import { handleR1WorkspaceApi, isR1WorkspacePath } from "../src/r1-role-workspace.js";
 import { redirectLegacyCompatibilityRoute } from "../src/legacy-route-compatibility.js";
 import { handleP0Api, isP0Path } from "../src/p0-operational-capture.js";
+import vinextApp from "vinext/server/app-router-entry";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -165,10 +166,7 @@ const worker = {
       const profile = await r1Profile(request, env);
       if (!profile) return Response.redirect(new URL("/", request.url), 302);
       if (isScopedOperationsWorkspace) {
-        const assetUrl = new URL(request.url);
-        assetUrl.pathname = "/operations-center-v1";
-        assetUrl.search = "";
-        return env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+        return vinextApp.fetch(request, env, ctx);
       }
       return env.ASSETS.fetch(request);
     }

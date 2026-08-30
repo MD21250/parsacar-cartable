@@ -302,6 +302,9 @@ test("0042 replays safely and the user workflow contains no raw identifier entry
   assert.match(worker, /vehicle-action-center/);
   assert.match(worker, /vehicle-workspace/);
   assert.match(worker, /operations-center-v1/);
+  assert.match(worker, /vinext\/server\/app-router-entry/);
+  assert.match(worker, /vinextApp\.fetch\(request, env, ctx\)/);
+  assert.doesNotMatch(worker, /assetUrl\.pathname\s*=\s*["']\/operations-center-v1["']/);
   const roleWorkspace = fs.readFileSync(path.join(root, "src", "r1-role-workspace.js"), "utf8");
   assert.match(roleWorkspace, /مرکز اقدام خودرو/);
   assert.match(roleWorkspace, /href: "\/operations-v18"/);

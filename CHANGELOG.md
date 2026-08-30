@@ -2,6 +2,7 @@
 
 ## P0 operational vehicle capture
 
+- Serve the canonical Operations action center through the real P0 app-router page on isolated Staging instead of rewriting it to a missing static asset.
 - Added one authenticated, role-based vehicle flow for canonical intake, cycle selection, work assignment, technical result capture, operational review, provider work and the vehicle workspace.
 - Added scoped, hashed R2 evidence with durable D1 metadata, idempotent commands, audit events and default-deny object authorization.
 - Added an additive provider-work model where unknown amounts remain null, stay visible for financial review, do not enter profit calculations and block closeout until separately resolved.
