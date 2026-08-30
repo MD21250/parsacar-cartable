@@ -272,6 +272,8 @@ function publicTask(row) {
     result: row.result_text == null ? null : String(row.result_text),
     performedAt: row.performed_at == null ? null : String(row.performed_at),
     reviewDecision: row.review_decision == null ? null : String(row.review_decision),
+    reviewNote: row.review_note == null ? null : String(row.review_note),
+    evidenceCount: Number(row.evidence_count || 0),
   };
 }
 
@@ -280,7 +282,11 @@ async function workOrders(db, actor, { vehicleId = null, cycleId = null } = {}) 
   const result = await all(db, [
     "SELECT work_order.*,person.full_name AS assignee_name,vehicle.name AS vehicle_name,vehicle.plate,",
     "cycle.cycle_number,cycle.status AS cycle_status,update_row.id AS latest_update_id,",
-    "update_row.progress_percent,update_row.result_text,update_row.performed_at,review.decision AS review_decision",
+    "update_row.progress_percent,update_row.result_text,update_row.performed_at,review.decision AS review_decision,",
+    "review.note AS review_note,(SELECT COUNT(*) FROM p0_attachment_intents intent",
+    "JOIN p0_work_order_updates evidence_update ON evidence_update.id=intent.source_id",
+    "WHERE intent.source_kind='work_order_update' AND intent.state='available'",
+    "AND evidence_update.work_order_id=work_order.id) AS evidence_count",
     "FROM p0_work_orders work_order JOIN people person ON person.id=work_order.assignee_subject_id",
     "JOIN vehicles vehicle ON vehicle.id=work_order.vehicle_id",
     "JOIN vehicle_ownership_cycles cycle ON cycle.id=work_order.ownership_cycle_id",

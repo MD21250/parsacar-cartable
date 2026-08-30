@@ -353,6 +353,66 @@ test("task submit captures its form before async work and resets only while conn
   assert.doesNotMatch(taskDesk, /event\.currentTarget\.reset\(\)/);
 });
 
+test("returned work can be resubmitted without replacing persisted evidence", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-correction", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-technical-correction", "ROLE-TECH-ASSIGNED");
+  const intake = await call(env, "synthetic-operations-correction", "/api/p0/vehicles", {
+    method: "POST", key: "correction-intake", body: {
+      name: "خودروی مصنوعی اصلاح", fullVin: "1HGCM82633A654321", plate: "22 ایران 345 ب 67",
+      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
+    },
+  });
+  const vehicle = intake.body.vehicle;
+  const cycle = vehicle.cycles[0];
+  const created = await call(env, "synthetic-operations-correction", "/api/p0/work-orders", {
+    method: "POST", key: "correction-task", body: {
+      vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, title: "بازبینی مصنوعی",
+      description: "مسیر اصلاح و ارسال مجدد", assigneeKey: "synthetic-technical-correction",
+      dueAt: "2026-08-31T12:00:00.000Z", priority: "مهم",
+    },
+  });
+  const taskKey = created.body.workOrder.taskKey;
+  const initial = await call(env, "synthetic-technical-correction", `/api/p0/work-orders/${encodeURIComponent(taskKey)}/updates`, {
+    method: "POST", key: "correction-initial-update", body: {
+      progressPercent: 100, result: "نتیجه نخست", performedAt: "2026-08-30T09:00:00.000Z",
+    },
+  });
+  const evidence = await call(env, "synthetic-technical-correction", "/api/p0/evidence", {
+    method: "POST", key: "correction-evidence", form: uploadForm("work_order_update", initial.body.update.updateKey, "synthetic-correction-proof.pdf"),
+  });
+  assert.equal(evidence.status, 201);
+  const returned = await call(env, "synthetic-operations-correction", `/api/p0/work-orders/${encodeURIComponent(taskKey)}/reviews`, {
+    method: "POST", key: "correction-return", body: { decision: "rejected", note: "نتیجه اندازه‌گیری تکمیل شود" },
+  });
+  assert.equal(returned.status, 201);
+
+  const beforeResubmit = await call(env, "synthetic-technical-correction", "/api/p0/workspace");
+  const returnedTask = beforeResubmit.body.actionCenter.tasks.find((task) => task.taskKey === taskKey);
+  assert.equal(returnedTask.status, "برگشت برای اصلاح");
+  assert.equal(returnedTask.reviewNote, "نتیجه اندازه‌گیری تکمیل شود");
+  assert.equal(returnedTask.evidenceCount, 1);
+
+  const corrected = await call(env, "synthetic-technical-correction", `/api/p0/work-orders/${encodeURIComponent(taskKey)}/updates`, {
+    method: "POST", key: "correction-resubmit-without-file", body: {
+      progressPercent: 100, result: "نتیجه اصلاح‌شده", performedAt: "2026-08-30T10:00:00.000Z",
+    },
+  });
+  assert.equal(corrected.status, 201);
+  const afterResubmit = await call(env, "synthetic-technical-correction", "/api/p0/workspace");
+  const pendingTask = afterResubmit.body.actionCenter.tasks.find((task) => task.taskKey === taskKey);
+  assert.equal(pendingTask.status, "منتظر بررسی");
+  assert.equal(pendingTask.result, "نتیجه اصلاح‌شده");
+  assert.equal(pendingTask.evidenceCount, 1);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM p0_attachment_intents WHERE state='available'").get().count, 1);
+
+  const ui = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
+  assert.match(ui, /task\.status === "برگشت برای اصلاح" && task\.evidenceCount > 0/);
+  assert.match(ui, /required=\{!existingEvidenceCanBeReused\}/);
+  assert.match(ui, /یادداشت اصلاح عملیات/);
+  assert.match(ui, /مدرک ثبت‌شده قبلی حفظ می‌شود/);
+});
+
 test("0042 replays safely and the user workflow contains no raw identifier entry", () => {
   const env = database();
   const migration = fs.readFileSync(path.join(drizzleDir, "0042_p0_operational_capture.sql"), "utf8");
