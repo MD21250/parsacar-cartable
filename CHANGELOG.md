@@ -2,6 +2,7 @@
 
 ## P0 operational vehicle capture
 
+- Added a dossier-level Operations action for persisted external provider work with referral scheduling, optional reported amount, open-amount handling, scoped authorization, immediate dossier refresh and timeline projection.
 - Allow a returned task with persisted evidence to be resubmitted without another upload, preserve the existing evidence, and show the Operations correction note to the assigned technician.
 - Make pending-review task cards open the existing Operations review surface, with optional acceptance notes and mandatory return notes enforced by the Worker.
 - Prevent the task assignment form from dereferencing React's cleared submit target after the work order has already persisted.

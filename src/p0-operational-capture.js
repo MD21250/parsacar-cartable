@@ -305,9 +305,12 @@ function publicProviderWork(row, financial) {
   return {
     providerWorkKey: String(row.id),
     provider: String(row.provider_name),
+    title: cleanText(row.work_title, 180) || "کار بیرونی",
     description: String(row.work_description),
     status: String(row.operational_status),
     performedAt: String(row.performed_at),
+    referredAt: cleanText(row.referred_at, 50) || String(row.performed_at),
+    expectedCompletionAt: cleanText(row.expected_completion_at, 50) || null,
     recordedAt: String(row.recorded_at),
     amountState: String(row.amount_state),
     financialReview: String(row.financial_review_state),
@@ -315,7 +318,10 @@ function publicProviderWork(row, financial) {
     cycleKey: String(row.ownership_cycle_id),
     vehicleLabel: vehicleLabel(row),
     cycleLabel: cycleLabel(row),
-    ...(financial ? { amountRial: row.amount_rial == null ? null : Number(row.amount_rial) } : {}),
+    ...(financial ? {
+      amountRial: row.amount_rial == null ? null : Number(row.amount_rial),
+      reportedAmountRial: row.reported_amount_rial == null ? null : Number(row.reported_amount_rial),
+    } : {}),
   };
 }
 
@@ -323,10 +329,12 @@ async function providerWorkRows(db, actor, { vehicleId = null, cycleId = null } 
   if (!actor.capabilities.has("p0.provider_work.read")) return [];
   const result = await all(db, [
     "SELECT provider_work.*,provider.display_name AS provider_name,vehicle.name AS vehicle_name,vehicle.plate,",
-    "cycle.cycle_number,cycle.status AS cycle_status",
+    "cycle.cycle_number,cycle.status AS cycle_status,detail.work_title,detail.referred_at,",
+    "detail.expected_completion_at,detail.reported_amount_rial",
     "FROM p0_provider_work provider_work JOIN contact_entities provider ON provider.id=provider_work.provider_party_id",
     "JOIN vehicles vehicle ON vehicle.id=provider_work.vehicle_id",
     "JOIN vehicle_ownership_cycles cycle ON cycle.id=provider_work.ownership_cycle_id",
+    "LEFT JOIN p0_provider_work_details detail ON detail.provider_work_id=provider_work.id",
     "WHERE provider_work.organization_id=? AND (? IS NULL OR provider_work.vehicle_id=?)",
     "AND (? IS NULL OR provider_work.ownership_cycle_id=?) ORDER BY provider_work.recorded_at DESC LIMIT 100",
   ].join(" "), actor.organizationId, vehicleId, vehicleId, cycleId, cycleId);
@@ -728,16 +736,33 @@ async function recordProviderWork(request, env, actor) {
   if (amountState === "unpriced" && body.amountRial != null && cleanText(body.amountRial) !== "") {
     throw new P0Error("P0_UNPRICED_AMOUNT_MUST_BE_NULL", 400, "کار قیمت‌گذاری‌نشده نباید مبلغ ساختگی داشته باشد");
   }
+  const reportedAmountInput = cleanText(body.reportedAmountRial, 30);
+  const reportedAmountRial = reportedAmountInput ? Math.trunc(Number(reportedAmountInput)) : null;
+  if (reportedAmountRial != null && (!Number.isSafeInteger(reportedAmountRial) || reportedAmountRial <= 0)) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "مبلغ اعلامی باید عدد صحیح مثبت باشد");
+  }
+  if (amountState === "known" && reportedAmountRial != null) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "مبلغ قطعی و مبلغ اعلامی هم‌زمان ثبت نمی‌شوند");
+  }
+  const referredAt = instant(body.referredAt || body.performedAt, "زمان ارجاع یا شروع");
+  const expectedCompletionAt = instant(body.expectedCompletionAt || body.performedAt, "زمان مورد انتظار تکمیل");
+  if (Date.parse(expectedCompletionAt) < Date.parse(referredAt)) {
+    throw new P0Error("P0_EXPECTED_COMPLETION_BEFORE_REFERRAL", 400, "زمان مورد انتظار تکمیل نباید پیش از زمان ارجاع باشد");
+  }
   const normalized = {
     vehicleId: requireValue(body.vehicleKey, "خودرو", 100),
     cycleId: requireValue(body.cycleKey, "چرخه", 100),
     providerId: requireValue(body.providerKey, "ارائه‌دهنده", 100),
+    title: requireValue(body.title || body.description, "عنوان کار", 180),
     description: requireValue(body.description, "شرح کار", 3000),
     operationalStatus: ["برنامه‌ریزی شده", "در حال انجام", "انجام شده", "لغو شده"].includes(body.status)
       ? body.status : "انجام شده",
-    performedAt: instant(body.performedAt, "زمان انجام"),
+    referredAt,
+    expectedCompletionAt,
+    performedAt: referredAt,
     amountState,
     amountRial,
+    reportedAmountRial,
   };
   await vehicleCycle(env.DB, actor, normalized.vehicleId, normalized.cycleId);
   const provider = await first(env.DB, "SELECT id,display_name FROM contact_entities WHERE id=? AND active=1", normalized.providerId);
@@ -754,6 +779,8 @@ async function recordProviderWork(request, env, actor) {
   const financialReviewState = amountState === "unpriced" ? "pending" : "not_required";
   const row = {
     id: providerWorkId, provider_name: provider.display_name, work_description: normalized.description,
+    work_title: normalized.title, referred_at: normalized.referredAt,
+    expected_completion_at: normalized.expectedCompletionAt, reported_amount_rial: normalized.reportedAmountRial,
     operational_status: normalized.operationalStatus, performed_at: normalized.performedAt, recorded_at: recordedAt,
     amount_state: amountState, amount_rial: amountRial, financial_review_state: financialReviewState,
     vehicle_id: normalized.vehicleId, ownership_cycle_id: normalized.cycleId,
@@ -770,9 +797,15 @@ async function recordProviderWork(request, env, actor) {
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(providerWorkId, actor.organizationId, normalized.vehicleId,
       normalized.cycleId, normalized.providerId, normalized.description, normalized.operationalStatus,
       normalized.performedAt, recordedAt, amountState, amountRial, financialReviewState, actor.subjectId),
+    env.DB.prepare(`INSERT INTO p0_provider_work_details
+      (provider_work_id,work_title,referred_at,expected_completion_at,reported_amount_rial)
+      VALUES (?,?,?,?,?)`).bind(providerWorkId, normalized.title, normalized.referredAt,
+      normalized.expectedCompletionAt, normalized.reportedAmountRial),
     auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:provider-work`), actor,
       "provider_work_recorded", "provider_work", providerWorkId, normalized.vehicleId, normalized.cycleId,
-      fingerprint, { amountState, financialReviewState, operationalStatus: normalized.operationalStatus }),
+      fingerprint, { title: normalized.title, amountState, financialReviewState,
+        operationalStatus: normalized.operationalStatus, referredAt: normalized.referredAt,
+        expectedCompletionAt: normalized.expectedCompletionAt }),
     receiptComplete(env.DB, receiptId, "provider_work", providerWorkId, result),
   ]);
   return noStore(result, 201);

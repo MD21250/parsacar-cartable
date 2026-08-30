@@ -232,6 +232,78 @@ test("P0 role handoff persists one scoped canonical workflow and denies unrelate
   assert.equal(download.headers.get("cache-control"), "private, no-store, max-age=0");
 });
 
+test("Operations creates and reloads one scoped external provider job from the dossier", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-provider", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-technical-provider", "ROLE-TECH-ASSIGNED");
+  const intake = await call(env, "synthetic-operations-provider", "/api/p0/vehicles", {
+    method: "POST", key: "provider-dossier-intake", body: {
+      name: "خودروی مصنوعی کار بیرونی", fullVin: "1HGCM82633A765432", plate: "33 ایران 456 ج 78",
+      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
+    },
+  });
+  const vehicle = intake.body.vehicle;
+  const cycle = vehicle.cycles[0];
+  const provider = await call(env, "synthetic-operations-provider", "/api/p0/providers", {
+    method: "POST", key: "provider-dossier-party", body: { displayName: "تعمیرگاه مصنوعی بیرونی" },
+  });
+  const body = {
+    vehicleKey: vehicle.vehicleKey,
+    cycleKey: cycle.cycleKey,
+    providerKey: provider.body.provider.providerKey,
+    title: "تعمیر جلوبندی مصنوعی",
+    description: "رفع ایراد مصنوعی ثبت‌شده در بازبینی",
+    referredAt: "2026-08-30T10:00:00.000Z",
+    expectedCompletionAt: "2026-09-01T12:00:00.000Z",
+    status: "برنامه‌ریزی شده",
+    amountState: "unpriced",
+    amountRial: null,
+    reportedAmountRial: null,
+  };
+  const created = await call(env, "synthetic-operations-provider", "/api/p0/provider-work", {
+    method: "POST", key: "provider-dossier-work", body,
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.providerWork.title, body.title);
+  assert.equal(created.body.providerWork.amountState, "unpriced");
+  assert.equal("amountRial" in created.body.providerWork, false);
+
+  const providerWorkKey = created.body.providerWork.providerWorkKey;
+  const stored = env.raw.prepare(`SELECT provider_work.amount_rial,provider_work.amount_state,
+    detail.work_title,detail.referred_at,detail.expected_completion_at,detail.reported_amount_rial
+    FROM p0_provider_work provider_work JOIN p0_provider_work_details detail
+    ON detail.provider_work_id=provider_work.id WHERE provider_work.id=?`).get(providerWorkKey);
+  assert.equal(stored.amount_rial, null);
+  assert.equal(stored.amount_state, "unpriced");
+  assert.equal(stored.work_title, body.title);
+  assert.equal(stored.reported_amount_rial, null);
+
+  const reloaded = await call(env, "synthetic-operations-provider", `/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(vehicle.vehicleKey)}&cycle=${encodeURIComponent(cycle.cycleKey)}`);
+  assert.equal(reloaded.status, 200);
+  assert.equal(reloaded.body.providerWork.length, 1);
+  assert.equal(reloaded.body.providerWork[0].providerWorkKey, providerWorkKey);
+  assert.equal(reloaded.body.providerWork[0].title, body.title);
+  assert.equal(reloaded.body.providerWork[0].expectedCompletionAt, body.expectedCompletionAt);
+  assert.equal(reloaded.body.providerWork[0].amountState, "unpriced");
+  assert.equal(reloaded.body.timeline.some((event) => event.action === "provider_work_recorded"), true);
+
+  const denied = await call(env, "synthetic-technical-provider", "/api/p0/provider-work", {
+    method: "POST", key: "provider-dossier-denied", body,
+  });
+  assert.equal(denied.status, 403);
+
+  const migration = fs.readFileSync(path.join(drizzleDir, "0043_p0_provider_work_details.sql"), "utf8");
+  assert.doesNotThrow(() => env.raw.exec(migration));
+  assert.equal(env.raw.prepare("PRAGMA foreign_key_check").all().length, 0);
+  const ui = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
+  assert.match(ui, /action=\{canRecordProviderWork \? <button[^>]+>ثبت کار بیرونی<\/button>/);
+  assert.match(ui, /name="title" required/);
+  assert.match(ui, /name="referredAt"/);
+  assert.match(ui, /name="expectedCompletionAt"/);
+  assert.match(ui, /مبلغ نامعلوم \/ باز/);
+  assert.doesNotMatch(ui, /name=["'](?:vehicleId|cycleId|providerId)["']/i);
+});
+
 test("P0 provider amount rules fail closed, scope is isolated, and unpriced work blocks closeout", async () => {
   const env = database();
   seedSubject(env.raw, "synthetic-operations-a", "ROLE-OPERATIONS");

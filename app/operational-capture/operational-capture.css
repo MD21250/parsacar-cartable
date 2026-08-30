@@ -96,6 +96,7 @@
 .capture-form.grid-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .capture-form label, .inline-progress label { min-width: 0; display: grid; gap: 6px; }
 .capture-form label > span, .inline-progress label > span { color: #536570; font-size: 12px; font-weight: 700; }
+.capture-form label > small { color: var(--capture-muted); font-size: 10px; line-height: 1.7; }
 .capture-form input, .capture-form select, .capture-form textarea, .inline-progress input, .inline-progress textarea { min-width: 0; width: 100%; border: 1px solid #cedae0; border-radius: 11px; background: #fbfcfc; color: var(--capture-ink); padding: 10px 12px; outline: none; transition: .18s; }
 .capture-form input, .capture-form select, .inline-progress input { height: 44px; }
 .capture-form input:focus, .capture-form select:focus, .capture-form textarea:focus, .inline-progress input:focus, .inline-progress textarea:focus { border-color: var(--capture-orange); box-shadow: 0 0 0 3px #f56a2a18; background: white; }
@@ -129,7 +130,7 @@
 .review-surface textarea:focus { border-color: var(--capture-orange); box-shadow: 0 0 0 3px #f56a2a18; }
 .review-surface small { color: var(--capture-muted); }
 .review-actions { display: flex; justify-content: flex-end; gap: 9px; }
-.provider-amount { justify-self: end; }
+.provider-amount { justify-self: end; display: grid; justify-items: end; gap: 6px; }
 
 .dossier-hero { min-height: 136px; padding: 24px; border-radius: 20px; color: white; background: radial-gradient(circle at 12% 10%, #2d7183, transparent 36%), linear-gradient(120deg, #064b61, #073545); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 16px; align-items: center; box-shadow: 0 16px 38px #063f532b; }
 .hero-car { width: 58px; height: 58px; display: grid; place-items: center; border-radius: 16px; color: #fff; background: #ffffff19; }
