@@ -2,6 +2,7 @@
 
 ## P0 operational vehicle capture
 
+- Preserve and expose the submitted physical inventory source reference in the Operations G02 read model, and render signed stock effects without raw undefined values.
 - Preserve the server-authorized vehicle and active-cycle context between the main workspace and Operations, unlock cycle-scoped parts navigation, and make provider details close safely on compact mobile viewports by close action, Escape, backdrop or browser Back.
 - Added a scoped provider-work detail and lifecycle surface so Operations can start and complete the preserved job, record a mandatory completion report and optional evidence, while keeping the Finance-set amount read-only and creating no financial transaction.
 - Connected the scoped P0 vehicle/cycle and open provider-work commitment to Finance, added a capability-gated declared-amount review that creates no bank/payment/settlement fact, preserves context across navigation, and projects the resolved state back to Operations and the timeline.

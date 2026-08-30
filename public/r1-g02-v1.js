@@ -13,6 +13,14 @@ const number = (value) => value == null ? "نامشخص"
 const money = (value) => value == null ? "نامشخص"
   : `${new Intl.NumberFormat("fa-IR").format(Number(value))} ریال`;
 
+function inventoryEffect(value) {
+  const effect = Number(value);
+  if (!Number.isFinite(effect)) return "نامشخص";
+  if (effect > 0) return `+${number(effect)} · افزایش موجودی`;
+  if (effect < 0) return `−${number(Math.abs(effect))} · کاهش موجودی`;
+  return `${number(0)} · بدون تغییر موجودی`;
+}
+
 async function apiJson(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
@@ -104,16 +112,16 @@ function physicalTable(data) {
     <td data-label="تطبیق">${esc(lot.balanceState)}</td></tr>`).join("");
   const movementRows = movements.map((row) => `<tr>
     <td data-label="حرکت">${id(row.movementId)}</td><td data-label="نوع">${esc(labelKind(row.movementKind))}</td>
-    <td data-label="تعداد">${number(row.quantity)}</td><td data-label="اثر موجودی">${number(row.stockEffect)}</td>
+    <td data-label="تعداد">${number(row.quantity)}</td><td data-label="اثر موجودی">${inventoryEffect(row.stockEffect)}</td>
     <td data-label="حرکت مادر">${row.parentMovementId == null ? "—" : id(row.parentMovementId)}</td>
-    <td data-label="منبع canonical">${id(row.sourceIdentity)}</td><td data-label="تاریخ">${esc(row.businessOccurredOn)}</td></tr>`).join("");
+    <td data-label="مرجع منبع فیزیکی">${id(row.sourceReference ?? "ثبت نشده")}</td><td data-label="تاریخ">${esc(row.businessOccurredOn)}</td></tr>`).join("");
   return `<section class="r1g05-panel" id="FTR-T-INV-001">
     <div class="r1g05-panel__heading"><div><p class="r1g05-eyebrow">FTR-T-INV-001</p>
       <h2>دفتر فیزیکی receipt / install / return</h2></div>
       <button class="r1g05-button r1g05-button--secondary" data-action="refresh" type="button">تازه‌سازی</button></div>
     ${lots.length ? `<div class="r1g05-table-wrap"><table><thead><tr><th>lot</th><th>قلم</th><th>معادله</th><th>نصب خالص</th><th>تطبیق</th></tr></thead><tbody>${lotRows}</tbody></table></div>`
       : statePanel("empty", "گردشی ثبت نشده", "برای این چرخه هنوز رسید فیزیکی canonical وجود ندارد.")}
-    ${movements.length ? `<div class="r1g05-table-wrap"><table><thead><tr><th>حرکت</th><th>نوع</th><th>تعداد</th><th>اثر موجودی</th><th>حرکت مادر</th><th>منبع canonical</th><th>تاریخ</th></tr></thead><tbody>${movementRows}</tbody></table></div>` : ""}
+    ${movements.length ? `<div class="r1g05-table-wrap"><table><thead><tr><th>حرکت</th><th>نوع</th><th>تعداد</th><th>اثر موجودی</th><th>حرکت مادر</th><th>مرجع منبع فیزیکی</th><th>تاریخ</th></tr></thead><tbody>${movementRows}</tbody></table></div>` : ""}
   </section>`;
 }
 

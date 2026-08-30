@@ -58,6 +58,12 @@ test("G02 client renders the frozen capability flow and fail-closed states witho
   assert.match(client, /data-event-id=/);
   assert.match(client, /await load\(\);\s*return showMessage\("success", `رویداد مالی ساخته شد و برای ادامه آماده است:/s);
   assert.match(client, /sumKnown\(/, "unknown finance values are not coerced into a reassuring zero");
+  assert.match(client, /function inventoryEffect\(value\)/);
+  assert.match(client, /\+\$\{number\(effect\)\} · افزایش موجودی/);
+  assert.match(client, /−\$\{number\(Math\.abs\(effect\)\)\} · کاهش موجودی/);
+  assert.match(client, /row\.sourceReference \?\? "ثبت نشده"/);
+  assert.match(client, /lots\.filter\(\(lot\) => lot\.onHandQuantity > 0\)\.map\(lotOption\)/,
+    "a reconciled positive-balance lot remains selectable for installation");
   assert.doesNotMatch(client, /localStorage|sessionStorage|javascript:/i);
   assert.doesNotMatch(client, /actorId|performerSubjectId|assigneeSubjectId|authorityRole|roleName/,
     "the client cannot nominate its own actor, assignee, or authority");

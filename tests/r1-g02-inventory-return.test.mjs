@@ -359,12 +359,19 @@ test("G02 reconciles a registered item against its immutable pre-G02 stock basel
   assert.equal(receipt.payload.lot.onHandQuantity, 5);
   assert.equal(receipt.payload.lot.legacyItemQuantity, 12);
   assert.equal(receipt.payload.lot.balanceState, "RECONCILED");
+  assert.equal(receipt.payload.lot.sourceReference, receiptBody.sourceReference);
   assert.equal(state.raw.prepare("SELECT baseline_quantity FROM r1_g02_inventory_item_baselines WHERE item_id=?")
     .get(itemId).baseline_quantity, 7);
 
   const reconciliation = await call(state.env, state.operations, "GET", "/api/r1/g02/cycles/cycle-g02/reconciliation");
   assert.equal(reconciliation.status, 200, reconciliation.text);
   assert.equal(reconciliation.payload.lots[0].balanceState, "RECONCILED");
+  assert.equal(reconciliation.payload.lots[0].sourceReference, receiptBody.sourceReference);
+  assert.deepEqual({
+    movementKind: reconciliation.payload.movements[0].movementKind,
+    stockEffect: reconciliation.payload.movements[0].stockEffect,
+    sourceReference: reconciliation.payload.movements[0].sourceReference,
+  }, { movementKind: "receipt", stockEffect: 5, sourceReference: receiptBody.sourceReference });
   assert.equal(Object.hasOwn(reconciliation.payload, "financialSpine"), false);
   assert.throws(() => state.raw.prepare("UPDATE r1_g02_inventory_item_baselines SET baseline_quantity=0 WHERE item_id=?")
     .run(itemId), /immutable/);
