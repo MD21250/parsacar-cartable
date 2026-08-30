@@ -24,6 +24,15 @@ const fa = new Intl.NumberFormat("fa-IR");
 const faDate = new Intl.DateTimeFormat("fa-IR", { dateStyle: "medium", timeStyle: "short" });
 const nowLocal = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 const futureLocal = (hours: number) => new Date(Date.now() + hours * 3_600_000 - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+const PROVIDER_DIALOG_HISTORY_KEY = "p0ProviderDialog";
+
+function contextHref(pathname: string, vehicleKey: string, cycleKey: string) {
+  const params = new URLSearchParams();
+  if (vehicleKey) params.set("vehicle", vehicleKey);
+  if (cycleKey) params.set("cycle", cycleKey);
+  const query = params.toString();
+  return query ? `${pathname}?${query}` : pathname;
+}
 
 function Icon({ name }: { name: "home" | "car" | "task" | "provider" | "file" | "refresh" | "alert" | "check" | "menu" | "logout" }) {
   const paths: Record<string, ReactNode> = {
@@ -83,6 +92,7 @@ export function OperationalCaptureWorkspace() {
 
   const selectedVehicle = useMemo(() => data?.vehicles.find((vehicle) => vehicle.vehicleKey === vehicleKey) || null, [data, vehicleKey]);
   const selectedCycle = useMemo(() => selectedVehicle?.cycles.find((cycle) => cycle.cycleKey === cycleKey) || selectedVehicle?.cycles[0] || null, [selectedVehicle, cycleKey]);
+  const workspaceHref = useMemo(() => contextHref("/workspace-v1", vehicleKey, selectedCycle?.cycleKey || cycleKey), [vehicleKey, cycleKey, selectedCycle]);
 
   const load = useCallback(async () => {
     const next = await api<WorkspaceData>("/api/p0/workspace");
@@ -105,9 +115,16 @@ export function OperationalCaptureWorkspace() {
     api<WorkspaceData>("/api/p0/workspace").then((next) => {
       if (!active) return;
       setData(next);
-      if (next.vehicles[0]) {
-        setVehicleKey(next.vehicles[0].vehicleKey);
-        setCycleKey(next.vehicles[0].cycles[0]?.cycleKey || "");
+      const context = new URLSearchParams(window.location.search);
+      if (context.get("view") === "dossier" && next.role.id !== "ROLE-FINANCE") {
+        setTab("dossier");
+      }
+      const vehicle = next.vehicles.find((item) => item.vehicleKey === context.get("vehicle")) || next.vehicles[0];
+      if (vehicle) {
+        const requestedCycle = vehicle.cycles.find((cycle) => cycle.cycleKey === context.get("cycle"));
+        const activeCycle = vehicle.cycles.find((cycle) => cycle.status === "فعال");
+        setVehicleKey(vehicle.vehicleKey);
+        setCycleKey((requestedCycle || activeCycle || vehicle.cycles[0])?.cycleKey || "");
       }
     }).catch((error) => {
       if (active) setMessage({ text: error.message, error: true });
@@ -123,6 +140,17 @@ export function OperationalCaptureWorkspace() {
     }
     return () => { active = false; };
   }, [vehicleKey, cycleKey, data?.role.id]);
+  useEffect(() => {
+    if (!data || !selectedVehicle || !selectedCycle) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("vehicle", selectedVehicle.vehicleKey);
+    url.searchParams.set("cycle", selectedCycle.cycleKey);
+    url.searchParams.set("view", tab);
+    const nextHref = url.pathname + url.search + url.hash;
+    if (nextHref !== window.location.pathname + window.location.search + window.location.hash) {
+      window.history.replaceState(window.history.state, "", nextHref);
+    }
+  }, [data, selectedVehicle, selectedCycle, tab]);
 
   const refresh = async (success?: string) => {
     await load();
@@ -164,7 +192,7 @@ export function OperationalCaptureWorkspace() {
     <aside className={mobileOpen ? "capture-sidebar is-open" : "capture-sidebar"}>
       <div className="capture-brand"><Image src="/parsacar-logo.jpg" alt="نشان پارساکار" width={46} height={46} unoptimized /><span><b>پارساکار</b><small>مرکز اقدام خودرو</small></span></div>
       <nav>{tabs.map((item) => <button type="button" key={item.key} className={tab === item.key ? "is-active" : ""} onClick={() => { setTab(item.key); setMobileOpen(false); }}><Icon name={item.icon}/><span>{item.label}</span></button>)}</nav>
-      <div className="capture-sidebar-foot"><a href="/workspace-v1"><Icon name="home"/><span>بازگشت به میز اصلی</span></a><button type="button" onClick={logout} disabled={busy}><Icon name="logout"/><span>خروج امن</span></button></div>
+      <div className="capture-sidebar-foot"><a href={workspaceHref}><Icon name="home"/><span>بازگشت به میز اصلی</span></a><button type="button" onClick={logout} disabled={busy}><Icon name="logout"/><span>خروج امن</span></button></div>
     </aside>
     {mobileOpen ? <button type="button" className="capture-backdrop" aria-label="بستن منو" onClick={() => setMobileOpen(false)}/> : null}
 
@@ -278,13 +306,38 @@ function ProviderDesk({ data, disabled, vehicle, cycle, run, refresh, onCreated 
 
 function VehicleDossier({ dossier, loading, onOpenTask, canRecordProviderWork, onRecordProviderWork, disabled, run, refresh }: { dossier: Dossier | null; loading: boolean; onOpenTask: (task: Task) => void; canRecordProviderWork: boolean; onRecordProviderWork: () => void; disabled: boolean; run: (work: () => Promise<void>) => Promise<void>; refresh: (message?: string) => Promise<void> }) {
   const [focusedProvider, setFocusedProvider] = useState<ProviderWork | null>(null);
+  const closeProvider = useCallback(() => {
+    if (window.history.state?.[PROVIDER_DIALOG_HISTORY_KEY]) {
+      window.history.back();
+      return;
+    }
+    setFocusedProvider(null);
+  }, []);
   const openProvider = (item: ProviderWork) => {
+    const state = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+    window.history.pushState({ ...state, [PROVIDER_DIALOG_HISTORY_KEY]: item.providerWorkKey }, "", window.location.href);
     setFocusedProvider(item);
     void run(async () => {
       const payload = await api<{ providerWork: ProviderWork }>(`/api/p0/provider-work/${encodeURIComponent(item.providerWorkKey)}`);
       setFocusedProvider(payload.providerWork);
     });
   };
+  useEffect(() => {
+    if (!focusedProvider) return;
+    const onPopState = () => setFocusedProvider(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeProvider();
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [focusedProvider, closeProvider]);
   const transition = async (kind: "start" | "complete", formElement?: HTMLFormElement) => {
     if (!focusedProvider) return;
     const form = formElement ? new FormData(formElement) : null;
@@ -313,9 +366,9 @@ function VehicleDossier({ dossier, loading, onOpenTask, canRecordProviderWork, o
     </div>
     <Panel title="تصاویر و مدارک" subtitle="فایل، اندازه و اثر انگشت پایدار پس از بارگذاری"><div className="attachment-grid">{dossier.attachments.length ? dossier.attachments.map((file) => <a href={file.downloadHref} target="_blank" rel="noreferrer" key={file.attachmentKey}><span className="list-icon"><Icon name="file"/></span><span><b>{file.fileName}</b><small>{fa.format(Math.ceil(file.sizeBytes / 1024))} کیلوبایت · اثر انگشت {file.sha256.slice(0, 10)}…</small></span></a>) : <Empty>مدرکی برای این چرخه ثبت نشده است.</Empty>}</div></Panel>
     <Panel title="خط زمانی" subtitle="رویدادهای ثبت‌شده در همین پرونده"><div className="timeline">{dossier.timeline.length ? dossier.timeline.map((item, index) => <article key={`${item.recordedAt}:${index}`}><span/><div><b>{timelineLabel(item.action)}</b><small>{faDate.format(new Date(item.recordedAt))}</small></div></article>) : <Empty>رویداد عملیاتی ثبت نشده است.</Empty>}</div></Panel>
-    {focusedProvider ? <div className="provider-dialog-backdrop" role="presentation">
+    {focusedProvider ? <div className="provider-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeProvider(); }}>
       <section className="provider-dialog" role="dialog" aria-modal="true" aria-labelledby="provider-dialog-title">
-        <header><div><small>جزئیات کار بیرونی</small><h2 id="provider-dialog-title">{focusedProvider.title}</h2></div><button type="button" className="dialog-close" aria-label="بستن جزئیات" onClick={() => setFocusedProvider(null)}>×</button></header>
+        <header><div><small>جزئیات کار بیرونی</small><h2 id="provider-dialog-title">{focusedProvider.title}</h2></div><button type="button" className="dialog-close" aria-label="بستن جزئیات" onClick={closeProvider}>×</button></header>
         <div className="provider-detail-grid">
           <span><small>ارائه‌دهنده</small><b>{focusedProvider.provider}</b></span>
           <span><small>وضعیت</small><Status tone={focusedProvider.status === "انجام شده" ? "good" : focusedProvider.status === "در حال انجام" ? "warning" : "neutral"}>{providerStatusLabel(focusedProvider.status)}</Status></span>

@@ -199,8 +199,14 @@ test("unbridged selection remains fail-closed for G01 and exposes a short Persia
   }
   assert.match(workspaceScript, /VIN معتبر ثبت شده است؛ اتصال پرونده مالکیت این چرخه هنوز تکمیل نشده است/);
   assert.match(workspaceScript, /identityReady/);
-  assert.match(workspaceScript, /landing\.pathname === "\/finance-v18"/);
+  assert.match(workspaceScript, /\["\/finance-v18", "\/operations-v18"\]\.includes\(landing\.pathname\)/);
   assert.match(workspaceScript, /landing\.searchParams\.set\("vehicle", vehicle\.id\)/);
-  assert.match(workspaceScript, /landing\.searchParams\.set\("cycle", cycleId\)/);
+  assert.match(workspaceScript, /landing\.searchParams\.set\("cycle", cycle\.id\)/);
+  assert.match(workspaceScript, /syncSelectedContext\(vehicle, cycle\)/);
+  assert.match(workspaceScript, /window\.history\.replaceState/);
+  assert.match(workspaceScript, /url\.searchParams\.set\("vehicle", vehicle\.id\)/);
+  assert.match(workspaceScript, /url\.searchParams\.set\("cycle", cycle\.id\)/);
+  assert.match(workspaceScript, /cycle\.status === "فعال"/);
   assert.match(workspaceScript, /link\.dataset\.feature === "g01"/);
+  assert.doesNotMatch(workspaceScript, /localStorage|sessionStorage/);
 });

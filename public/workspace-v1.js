@@ -24,18 +24,34 @@ function selectedCycle(vehicle) {
   return vehicle?.cycles.find((cycle) => cycle.id === elements.cycleSelect.value) || null;
 }
 
+function requestedContext() {
+  const params = new URLSearchParams(window.location.search);
+  return { vehicleId: params.get("vehicle") || "", cycleId: params.get("cycle") || "" };
+}
+
+function syncSelectedContext(vehicle, cycle) {
+  const url = new URL(window.location.href);
+  if (vehicle) url.searchParams.set("vehicle", vehicle.id);
+  else url.searchParams.delete("vehicle");
+  if (cycle) url.searchParams.set("cycle", cycle.id);
+  else url.searchParams.delete("cycle");
+  const nextHref = url.pathname + url.search + url.hash;
+  if (nextHref !== window.location.pathname + window.location.search + window.location.hash) {
+    window.history.replaceState(window.history.state, "", nextHref);
+  }
+}
+
 function updateNavigation() {
   const vehicle = selectedVehicle();
-  const cycleId = elements.cycleSelect.value;
   const cycle = selectedCycle(vehicle);
   let dossierGated = false;
   let dossierGateMessage = "";
   const landingHref = elements.legacyLink.dataset.href;
   if (landingHref) {
     const landing = new URL(landingHref, window.location.origin);
-    if (landing.pathname === "/finance-v18") {
+    if (["/finance-v18", "/operations-v18"].includes(landing.pathname)) {
       if (vehicle) landing.searchParams.set("vehicle", vehicle.id);
-      if (cycleId) landing.searchParams.set("cycle", cycleId);
+      if (cycle) landing.searchParams.set("cycle", cycle.id);
     }
     elements.legacyLink.href = landing.pathname + landing.search;
   }
@@ -49,8 +65,11 @@ function updateNavigation() {
       if (enabled) url.searchParams.set("vehicle", vehicle.id);
     }
     if (context === "ownership_cycle") {
-      enabled = Boolean(cycleId);
-      if (enabled) url.searchParams.set("cycle", cycleId);
+      enabled = Boolean(vehicle && cycle);
+      if (enabled) {
+        url.searchParams.set("vehicle", vehicle.id);
+        url.searchParams.set("cycle", cycle.id);
+      }
     }
     if (link.dataset.feature === "g01" && enabled) {
       const dossierEligible = cycle ? cycle.dossierEligible : vehicle?.dossierEligible;
@@ -70,9 +89,10 @@ function updateNavigation() {
   }
   elements.contextNotice.textContent = dossierGated ? dossierGateMessage : "";
   elements.contextNotice.hidden = !dossierGated;
+  syncSelectedContext(vehicle, cycle);
 }
 
-function renderCycles() {
+function renderCycles(preferredCycleId = "") {
   const vehicle = selectedVehicle();
   elements.cycleSelect.replaceChildren();
   const placeholder = document.createElement("option");
@@ -86,6 +106,10 @@ function renderCycles() {
     option.textContent = cycle.label;
     elements.cycleSelect.append(option);
   }
+  const requestedCycle = vehicle?.cycles.find((cycle) => cycle.id === preferredCycleId) || null;
+  const activeCycle = vehicle?.cycles.find((cycle) => cycle.status === "فعال") || null;
+  elements.cycleSelect.value = requestedCycle?.id || activeCycle?.id || "";
+  elements.cycleSelect.disabled = !vehicle || vehicle.cycles.length === 0;
   updateNavigation();
 }
 
@@ -127,7 +151,10 @@ function renderWorkspace(data) {
   }
   elements.emptyState.hidden = data.navigation.length > 1;
   elements.status.textContent = "آماده";
-  renderCycles();
+  const context = requestedContext();
+  const requestedVehicle = data.vehicles.find((vehicle) => vehicle.id === context.vehicleId) || null;
+  elements.vehicleSelect.value = requestedVehicle?.id || "";
+  renderCycles(context.cycleId);
 }
 
 async function start() {

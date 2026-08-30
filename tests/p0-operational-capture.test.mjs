@@ -468,6 +468,21 @@ test("Operations opens and advances one preserved provider job without financial
   assert.match(ui, /provider_work_started: "انجام کار ارائه‌دهنده آغاز شد"/);
   assert.match(ui, /provider_work_completed: "کار ارائه‌دهنده تکمیل شد"/);
   assert.match(ui, /فقط خواندنی؛ این مسیر هیچ تراکنش مالی ایجاد نمی‌کند/);
+  assert.match(ui, /window\.history\.pushState/);
+  assert.match(ui, /window\.history\.back\(\)/);
+  assert.match(ui, /event\.key === "Escape"/);
+  assert.match(ui, /event\.target === event\.currentTarget/);
+  assert.match(ui, /href=\{workspaceHref\}/);
+  assert.match(ui, /url\.searchParams\.set\("vehicle", selectedVehicle\.vehicleKey\)/);
+  assert.match(ui, /url\.searchParams\.set\("cycle", selectedCycle\.cycleKey\)/);
+  assert.match(ui, /url\.searchParams\.set\("view", tab\)/);
+  const css = fs.readFileSync(path.join(root, "app", "operational-capture", "operational-capture.css"), "utf8");
+  assert.match(css, /\.dialog-close \{[^}]*min-width: 48px;[^}]*min-height: 48px;/s);
+  assert.match(css, /\.provider-dialog-backdrop \{[^}]*overflow: hidden;/s);
+  assert.match(css, /\.provider-dialog \{[^}]*overflow: visible;/s);
+  assert.match(css, /\.provider-detail-grid \{ padding: 8px 10px; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.doesNotMatch(css, /\.provider-dialog \{[^}]*overflow: auto;/s);
+  assert.match(css, /\.capture-shell \{[^}]*overflow-x: clip;/s);
 });
 
 test("P0 provider amount rules fail closed, scope is isolated, and unpriced work blocks closeout", async () => {
