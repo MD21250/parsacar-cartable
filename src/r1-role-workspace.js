@@ -11,7 +11,7 @@ const ROLE_LANDINGS = Object.freeze({
 });
 
 const FEATURE_NAVIGATION = Object.freeze([
-  Object.freeze({ id: "operations-center", label: "مرکز اقدام خودرو", href: "/operations-v18?workspace=vehicle", capability: "p0.workspace.access", context: "none" }),
+  Object.freeze({ id: "operations-center", label: "مرکز اقدام خودرو", href: "/operations-v18/", capability: "p0.workspace.access", context: "none" }),
   Object.freeze({ id: "g01", label: "پرونده و چرخه‌های مالکیت", href: "/r1-g01-v1", capability: "r1.g01.dossier.read", context: "vehicle" }),
   Object.freeze({ id: "g02", label: "دریافت، نصب و برگشت قطعه", href: "/r1-g02-v1", capability: "r1.g02.inventory.read", context: "ownership_cycle" }),
   Object.freeze({ id: "g03", label: "پرداخت‌کننده ثالث و برگشت مالی", href: "/r1-g03-v1", capability: "r1.g03.finance.read", context: "ownership_cycle" }),
