@@ -20,6 +20,11 @@ const derivedLinkConfigs = new Map([
 
 const exactRecorderTables = ["r1_g05_event_envelopes", "r1_g05_event_revisions"];
 const helperTriggerPrefix = "__pilot_restore_guard_";
+const inventoryItemsTable = "inventory_items";
+const inventoryLotsTable = "r1_g02_inventory_lots";
+const inventoryEffectsTable = "r1_g02_inventory_movement_effects";
+const sqliteIntegerMinimum = -(1n << 63n);
+const sqliteIntegerMaximum = (1n << 63n) - 1n;
 
 class PlannerStalledError extends Error {
   constructor(remaining, completedSteps, rounds) {
@@ -90,6 +95,105 @@ function parseInsert(line) {
   return { table, columns, values, line };
 }
 
+function buildInsertStatement(table, columns, values) {
+  return `INSERT INTO ${quoteIdentifier(table)} (${columns.map(quoteIdentifier).join(",")}) VALUES(${values.join(",")});`;
+}
+
+function parseRequiredIntegerToken(token, label) {
+  if (!/^[+-]?\d+$/.test(String(token))) {
+    throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:${label}:NOT_INTEGER`);
+  }
+  const value = BigInt(token);
+  if (value < sqliteIntegerMinimum || value > sqliteIntegerMaximum) {
+    throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:${label}:OUT_OF_SQLITE_RANGE`);
+  }
+  return value;
+}
+
+function prepareInventoryProjection(parsed) {
+  const itemBatch = parsed.batches.get(inventoryItemsTable);
+  const lotBatch = parsed.batches.get(inventoryLotsTable);
+  const effectBatch = parsed.batches.get(inventoryEffectsTable);
+  if (!itemBatch && !lotBatch && !effectBatch) return { items: [] };
+  if (!itemBatch) throw new Error("RESTORE_INVENTORY_BASELINE_INVALID:INVENTORY_ITEMS_MISSING");
+  if ((effectBatch?.rows.length ?? 0) > 0 && !lotBatch) {
+    throw new Error("RESTORE_INVENTORY_BASELINE_INVALID:INVENTORY_LOTS_MISSING");
+  }
+
+  const itemsById = new Map();
+  for (let rowIndex = 0; rowIndex < itemBatch.rows.length; rowIndex += 1) {
+    const row = itemBatch.rows[rowIndex];
+    const id = row.get("id");
+    const quantityToken = row.get("quantity");
+    const updatedAt = row.get("updated_at");
+    if (id === undefined || quantityToken === undefined || updatedAt === undefined || updatedAt === "NULL") {
+      throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:ITEM_METADATA_MISSING:${rowIndex + 1}`);
+    }
+    if (itemsById.has(id)) throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:DUPLICATE_ITEM:${id}`);
+    const backupQuantity = parseRequiredIntegerToken(quantityToken, `ITEM_QUANTITY:${id}`);
+    if (backupQuantity < 0n) throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:NEGATIVE_BACKUP_QUANTITY:${id}`);
+    itemsById.set(id, {
+      id,
+      rowIndex,
+      backupQuantity,
+      backupUpdatedAt: updatedAt,
+      netStockEffect: 0n,
+    });
+  }
+
+  const lotToItem = new Map();
+  for (let rowIndex = 0; rowIndex < (lotBatch?.rows.length ?? 0); rowIndex += 1) {
+    const row = lotBatch.rows[rowIndex];
+    const lotId = row.get("id");
+    const itemId = row.get("item_id");
+    if (lotId === undefined || itemId === undefined) {
+      throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:LOT_METADATA_MISSING:${rowIndex + 1}`);
+    }
+    if (lotToItem.has(lotId)) throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:DUPLICATE_LOT:${lotId}`);
+    if (!itemsById.has(itemId)) throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:LOT_ITEM_MISSING:${lotId}`);
+    lotToItem.set(lotId, itemId);
+  }
+
+  for (let rowIndex = 0; rowIndex < (effectBatch?.rows.length ?? 0); rowIndex += 1) {
+    const row = effectBatch.rows[rowIndex];
+    const lotId = row.get("lot_id");
+    const effectToken = row.get("stock_effect");
+    if (lotId === undefined || effectToken === undefined) {
+      throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:EFFECT_METADATA_MISSING:${rowIndex + 1}`);
+    }
+    const itemId = lotToItem.get(lotId);
+    if (itemId === undefined) throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:EFFECT_LOT_MISSING:${lotId}`);
+    const effect = parseRequiredIntegerToken(effectToken, `STOCK_EFFECT:${lotId}:${rowIndex + 1}`);
+    const item = itemsById.get(itemId);
+    item.netStockEffect += effect;
+    if (item.netStockEffect < sqliteIntegerMinimum || item.netStockEffect > sqliteIntegerMaximum) {
+      throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:NET_EFFECT_OUT_OF_RANGE:${itemId}`);
+    }
+  }
+
+  const items = [];
+  for (const item of itemsById.values()) {
+    const baselineQuantity = item.backupQuantity - item.netStockEffect;
+    if (baselineQuantity < 0n || baselineQuantity > sqliteIntegerMaximum) {
+      throw new Error(`RESTORE_INVENTORY_BASELINE_INVALID:BASELINE_OUT_OF_RANGE:${item.id}`);
+    }
+    const row = itemBatch.rows[item.rowIndex];
+    const columns = [...row.keys()];
+    const restoreValues = columns.map((column) => (
+      column === "quantity" ? baselineQuantity.toString() : row.get(column)
+    ));
+    itemBatch.statements[item.rowIndex] = buildInsertStatement(inventoryItemsTable, columns, restoreValues);
+    items.push({
+      id: item.id,
+      backupQuantity: item.backupQuantity.toString(),
+      baselineQuantity: baselineQuantity.toString(),
+      netStockEffect: item.netStockEffect.toString(),
+      backupUpdatedAt: item.backupUpdatedAt,
+    });
+  }
+  return { items };
+}
+
 function makeConflictAwareLinkInsert(line, parentColumn) {
   if (!line.endsWith(";")) throw new Error(`Restore INSERT is missing a terminator: ${line.slice(0, 120)}`);
   return `${line.slice(0, -1)} ON CONFLICT(${quoteIdentifier(parentColumn)}) DO NOTHING;`;
@@ -127,7 +231,9 @@ function parseDataExport(sourceSql) {
     batch.rows.push(new Map(parsed.columns.map((column, index) => [column, parsed.values[index]])));
   }
 
-  return { batches, sourceStatements, omittedSqliteSequenceStatements };
+  const parsed = { batches, sourceStatements, omittedSqliteSequenceStatements };
+  parsed.inventoryProjection = prepareInventoryProjection(parsed);
+  return parsed;
 }
 
 function restoreGuardName(table) {
@@ -145,6 +251,36 @@ WHEN EXISTS (
 BEGIN
   SELECT RAISE(ABORT, 'RESTORE_DERIVED_LINK_MISMATCH:${table}');
 END;`;
+}
+
+function inventoryProjectionGuardName() {
+  return `${helperTriggerPrefix}inventory_projection`;
+}
+
+function createInventoryProjectionGuard(projection) {
+  if (projection.items.length === 0) return undefined;
+  const mismatches = projection.items.map((item) => (
+    `(OLD.${quoteIdentifier("id")} IS ${item.id} AND OLD.${quoteIdentifier("quantity")} IS NOT ${item.backupQuantity})`
+  ));
+  return `CREATE TRIGGER ${quoteIdentifier(inventoryProjectionGuardName())}
+BEFORE UPDATE OF ${quoteIdentifier("updated_at")} ON ${quoteIdentifier(inventoryItemsTable)}
+WHEN ${mismatches.join("\n  OR ")}
+BEGIN
+  SELECT RAISE(ABORT, 'RESTORE_INVENTORY_PROJECTION_MISMATCH');
+END;`;
+}
+
+function buildInventoryProjectionFinalizationSql(projection) {
+  if (projection.items.length === 0) return [];
+  const guard = createInventoryProjectionGuard(projection);
+  return [
+    "-- Verify the replayed stock projection before restoring backup timestamps; quantity is never overwritten.",
+    guard,
+    ...projection.items.map((item) => (
+      `UPDATE ${quoteIdentifier(inventoryItemsTable)} SET ${quoteIdentifier("updated_at")}=${item.backupUpdatedAt} WHERE ${quoteIdentifier("id")} IS ${item.id};`
+    )),
+    `DROP TRIGGER ${quoteIdentifier(inventoryProjectionGuardName())};`,
+  ];
 }
 
 function activeDerivedLinkTables(parsed) {
@@ -348,6 +484,7 @@ function buildOrderedRestoreSql(parsed, plan) {
     if (step.kind === "table") lines.push(...step.rowIndexes.map((index) => batch.statements[index]));
     else lines.push(batch.statements[step.rowIndex]);
   }
+  lines.push(...buildInventoryProjectionFinalizationSql(parsed.inventoryProjection));
   for (const table of linkTables) {
     lines.push(`DROP TRIGGER ${quoteIdentifier(restoreGuardName(table))};`);
   }
@@ -704,30 +841,53 @@ async function runSelfTest() {
       WHERE envelope.event_id=NEW.event_id
         AND envelope.recorder_subject_id=NEW.created_by_subject_id
     ) BEGIN SELECT RAISE(ABORT,'requires envelope'); END;
+    CREATE TABLE inventory_items (
+      id INTEGER PRIMARY KEY NOT NULL,
+      name TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE r1_g02_inventory_lots (
+      id TEXT PRIMARY KEY NOT NULL,
+      item_id INTEGER NOT NULL,
+      FOREIGN KEY (item_id) REFERENCES inventory_items(id)
+    );
     CREATE TABLE r1_g02_inventory_movement_effects (
       movement_id INTEGER PRIMARY KEY NOT NULL,
+      lot_id TEXT NOT NULL,
       movement_kind TEXT NOT NULL,
       parent_movement_id INTEGER,
       quantity INTEGER NOT NULL,
-      business_occurred_on TEXT NOT NULL
+      stock_effect INTEGER NOT NULL,
+      business_occurred_on TEXT NOT NULL,
+      FOREIGN KEY (lot_id) REFERENCES r1_g02_inventory_lots(id)
     );
     CREATE TRIGGER install_requires_receipt BEFORE INSERT ON r1_g02_inventory_movement_effects
     WHEN NEW.movement_kind='install' AND NOT EXISTS (
-      SELECT 1 FROM r1_g02_inventory_movement_effects effect WHERE effect.movement_kind='receipt'
+      SELECT 1 FROM r1_g02_inventory_movement_effects effect
+      WHERE effect.lot_id=NEW.lot_id AND effect.movement_kind='receipt'
     ) BEGIN SELECT RAISE(ABORT,'install requires receipt'); END;
     CREATE TRIGGER return_requires_install BEFORE INSERT ON r1_g02_inventory_movement_effects
     WHEN NEW.movement_kind='return' AND NOT EXISTS (
       SELECT 1 FROM r1_g02_inventory_movement_effects effect
       WHERE effect.movement_id=NEW.parent_movement_id
+        AND effect.lot_id=NEW.lot_id
         AND effect.movement_kind='install'
         AND date(effect.business_occurred_on)<=date(NEW.business_occurred_on)
         AND effect.quantity>=NEW.quantity
     ) BEGIN SELECT RAISE(ABORT,'return exceeds or predates install'); END;
+    CREATE TRIGGER effect_apply_stock AFTER INSERT ON r1_g02_inventory_movement_effects BEGIN
+      UPDATE inventory_items
+      SET quantity=quantity+NEW.stock_effect,updated_at=CURRENT_TIMESTAMP
+      WHERE id=(SELECT item_id FROM r1_g02_inventory_lots WHERE id=NEW.lot_id);
+    END;
   `;
   const dataSql = [
-    `INSERT INTO "r1_g02_inventory_movement_effects" ("movement_id","movement_kind","parent_movement_id","quantity","business_occurred_on") VALUES(3,'return',2,1,'2026-08-31');`,
-    `INSERT INTO "r1_g02_inventory_movement_effects" ("movement_id","movement_kind","parent_movement_id","quantity","business_occurred_on") VALUES(2,'install',NULL,2,'2026-08-31');`,
-    `INSERT INTO "r1_g02_inventory_movement_effects" ("movement_id","movement_kind","parent_movement_id","quantity","business_occurred_on") VALUES(1,'receipt',NULL,2,'2026-08-31');`,
+    `INSERT INTO "r1_g02_inventory_movement_effects" ("movement_id","lot_id","movement_kind","parent_movement_id","quantity","stock_effect","business_occurred_on") VALUES(3,'LOT-1','return',2,1,1,'2026-08-31');`,
+    `INSERT INTO "r1_g02_inventory_movement_effects" ("movement_id","lot_id","movement_kind","parent_movement_id","quantity","stock_effect","business_occurred_on") VALUES(2,'LOT-1','install',NULL,2,-2,'2026-08-31');`,
+    `INSERT INTO "r1_g02_inventory_movement_effects" ("movement_id","lot_id","movement_kind","parent_movement_id","quantity","stock_effect","business_occurred_on") VALUES(1,'LOT-1','receipt',NULL,2,2,'2026-08-31');`,
+    `INSERT INTO "r1_g02_inventory_lots" ("id","item_id") VALUES('LOT-1',101);`,
+    `INSERT INTO "inventory_items" ("id","name","quantity","updated_at") VALUES(101,'Projection item',1,'2000-01-01 00:00:00');`,
     `INSERT INTO "r1_g05_event_revisions" ("event_id","revision","created_by_subject_id") VALUES('EVENT-1',1,'SUBJECT-1');`,
     `INSERT INTO "domain_record_cycles" ("domain_record_id","ownership_cycle_id","created_at") VALUES('RECORD-1','CYCLE-1','2000-01-01 00:00:00');`,
     `INSERT INTO "domain_records" ("id","derived_cycle_id") VALUES('RECORD-1','CYCLE-1');`,
@@ -736,10 +896,19 @@ async function runSelfTest() {
   ].join("\n");
   const { DatabaseSync } = await import("node:sqlite");
   const parsed = parseDataExport(dataSql);
-  const resource = createTemporaryDatabase(DatabaseSync, schemaSql);
+  const projection = parsed.inventoryProjection.items[0];
+  if (!projection
+    || projection.backupQuantity !== "1"
+    || projection.netStockEffect !== "1"
+    || projection.baselineQuantity !== "0") {
+    throw new Error(`SELF_TEST_FAILED: unexpected inventory projection ${JSON.stringify(projection)}`);
+  }
+  let plannerResource;
+  let validationResource;
   try {
-    installMismatchGuards(resource.database, activeDerivedLinkTables(parsed));
-    const plan = discoverRestoreOrder(resource.database, parsed);
+    plannerResource = createTemporaryDatabase(DatabaseSync, schemaSql);
+    installMismatchGuards(plannerResource.database, activeDerivedLinkTables(parsed));
+    const plan = discoverRestoreOrder(plannerResource.database, parsed);
     const envelopeIndex = plan.steps.findIndex((step) => step.table === "r1_g05_event_envelopes");
     const revisionIndex = plan.steps.findIndex((step) => step.table === "r1_g05_event_revisions");
     if (!(envelopeIndex >= 0 && revisionIndex > envelopeIndex)) {
@@ -752,16 +921,45 @@ async function runSelfTest() {
     if (inventoryOrder.join(",") !== "'receipt','install','return'") {
       throw new Error(`SELF_TEST_FAILED: unexpected inventory row order ${inventoryOrder.join(",")}`);
     }
+    const orderedSql = buildOrderedRestoreSql(parsed, plan);
+    plannerResource.cleanup();
+    plannerResource = undefined;
+
+    validationResource = createTemporaryDatabase(DatabaseSync, schemaSql);
+    const baselineTriggers = listTriggerNames(validationResource.database);
+    validationResource.database.exec(orderedSql);
+    const restoredItem = validationResource.database.prepare(
+      "SELECT quantity,updated_at FROM inventory_items WHERE id=101",
+    ).get();
+    if (Number(restoredItem?.quantity) !== 1 || restoredItem?.updated_at !== "2000-01-01 00:00:00") {
+      throw new Error(`SELF_TEST_FAILED: projection replay mismatch ${JSON.stringify(restoredItem)}`);
+    }
+    const itemColumns = schemaColumns(validationResource.database, inventoryItemsTable).sort();
+    assertSameRows(
+      "SELF_TEST_INVENTORY_EXACT_CONTENT",
+      canonicalExpectedRows(parsed.batches.get(inventoryItemsTable), itemColumns),
+      canonicalActualRows(validationResource.database, inventoryItemsTable, itemColumns),
+    );
+    assertSameRows("SELF_TEST_TRIGGER_SET", baselineTriggers, listTriggerNames(validationResource.database));
     process.stdout.write(JSON.stringify({
       planner: "PASS",
       rounds: plan.rounds,
       tableCompletionOrder: plan.tableCompletionOrder,
       envelopeBeforeRevision: true,
       inventoryRowOrder: inventoryOrder,
+      inventoryProjection: {
+        backupQuantity: projection.backupQuantity,
+        netStockEffect: projection.netStockEffect,
+        baselineQuantity: projection.baselineQuantity,
+        replayQuantity: String(restoredItem.quantity),
+        restoredUpdatedAt: restoredItem.updated_at,
+        exactContent: true,
+      },
       conflictAwareLink: true,
     }));
   } finally {
-    resource.cleanup();
+    if (plannerResource) plannerResource.cleanup();
+    if (validationResource) validationResource.cleanup();
   }
 }
 
