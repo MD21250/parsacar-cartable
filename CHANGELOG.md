@@ -1,5 +1,11 @@
 # Changelog
 
+## Operations real-pilot candidate
+
+- Add an isolated, role-named Operations runtime profile for permanent `pilot-real` and disposable `pilot-uat` resources, with a default-deny API/page boundary that excludes Finance, banking, Sepidar, user administration and settings.
+- Add a Persian mobile-first Operations experience with Jalali input/display adapters, Tehran time presentation, durable vehicle/cycle context, audited evidence replacement/soft deletion and idempotent operational writes.
+- Add versioned, additive pilot schema and authorization migrations, forced first-login password change, bounded account activation/cleanup, isolated browser UAT, D1 integrity checks and a fixed-resource data-protection/rollback contract.
+
 ## P0 operational vehicle capture
 
 - Reject part installation dates before the preserved receipt in both the Worker and form, keep failed form values visible, and persist valid lot/cycle installation movements with clear source lineage.

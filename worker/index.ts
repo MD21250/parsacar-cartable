@@ -16,7 +16,15 @@ import { handleR1G04Api, isR1G04Path } from "../src/r1-g04-internal-transfer.js"
 import { handleR1WorkspaceApi, isR1WorkspacePath } from "../src/r1-role-workspace.js";
 import { redirectLegacyCompatibilityRoute } from "../src/legacy-route-compatibility.js";
 import { handleP0Api, isP0Path } from "../src/p0-operational-capture.js";
-import vinextApp from "vinext/server/app-router-entry";
+import {
+  handlePilotAuth,
+  isPilotOperationsEnvironment,
+  pilotApiAllowed,
+  pilotForbiddenApi,
+  pilotForbiddenPage,
+  pilotPasswordChangeRequired,
+} from "../src/pilot-operations-runtime.js";
+import vinextApp from "../src/vinext-app-entry.js";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -107,6 +115,30 @@ const worker = {
     const url = new URL(request.url);
     const compatibilityRedirect = redirectLegacyCompatibilityRoute(request);
     if (compatibilityRedirect) return compatibilityRedirect;
+    const pilotEnvironment = isPilotOperationsEnvironment(env);
+    if (pilotEnvironment) {
+      const authResponse = await handlePilotAuth(request, env,
+        (authRequest: Request) => parsacarWorker.fetch(authRequest, legacyEnvironment(env), ctx));
+      if (authResponse) return authResponse;
+      if (pilotForbiddenApi(url.pathname)) {
+        return Response.json({ error: { code: "PILOT_ROLE_FORBIDDEN", message: "این بخش در دسترسی عملیات مجاز نیست" } }, {
+          status: 403, headers: { "cache-control": "private, no-store" },
+        });
+      }
+      if (pilotForbiddenPage(url.pathname)) {
+        return new Response("این بخش در دسترسی عملیات مجاز نیست", {
+          status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "private, no-store" },
+        });
+      }
+      if (pilotApiAllowed(url.pathname) && !["/api/auth/login", "/api/auth/logout", "/api/session", "/api/auth/password"].includes(url.pathname)) {
+        const pilotProfile = await r1Profile(request, env);
+        if (pilotProfile && await pilotPasswordChangeRequired(request, env)) {
+          return Response.json({ error: { code: "PILOT_PASSWORD_CHANGE_REQUIRED", message: "پیش از ادامه رمز موقت را تغییر دهید" } }, {
+            status: 428, headers: { "cache-control": "private, no-store" },
+          });
+        }
+      }
+    }
     const requiredContext = new Map([
       ["/r1-g01-v1", "vehicle"],
       ["/r1-g02-v1", "cycle"],
@@ -145,6 +177,10 @@ const worker = {
     if ((url.pathname === "/" || url.pathname === "/index.html") && request.method === "GET") {
       const profile = await r1Profile(request, env);
       if (profile) {
+        if (pilotEnvironment) {
+          return Response.redirect(new URL(await pilotPasswordChangeRequired(request, env)
+            ? "/change-password" : "/operations-v18", request.url), 302);
+        }
         const workspaceRequest = new Request(new URL("/api/r1/workspace", request.url), {
           method: "GET",
           headers: request.headers,
@@ -157,14 +193,29 @@ const worker = {
     if (url.pathname === "/workspace-v1" || url.pathname === "/workspace-v1/") {
       const profile = await r1Profile(request, env);
       if (!profile) return Response.redirect(new URL("/", request.url), 302);
+      if (pilotEnvironment) {
+        const destination = new URL(await pilotPasswordChangeRequired(request, env)
+          ? "/change-password" : "/operations-v18", request.url);
+        if (destination.pathname === "/operations-v18") destination.search = url.search;
+        return Response.redirect(destination, 302);
+      }
       return env.ASSETS.fetch(request);
     }
 
-    const isScopedOperationsWorkspace = env.RUNTIME_ENVIRONMENT === "isolated-synthetic-staging"
+    const runtimeEnvironment = String((env as Env & { RUNTIME_ENVIRONMENT?: string }).RUNTIME_ENVIRONMENT || "");
+    const isScopedOperationsWorkspace = (runtimeEnvironment === "isolated-synthetic-staging" || pilotEnvironment)
       && ["/operations-v18", "/operations-v18/"].includes(url.pathname);
+    if (pilotEnvironment && ["/change-password", "/change-password/"].includes(url.pathname)) {
+      const profile = await r1Profile(request, env);
+      if (!profile) return Response.redirect(new URL("/", request.url), 302);
+      return vinextApp.fetch(request, env, ctx);
+    }
     if (isScopedOperationsWorkspace || ["/operational-capture", "/operational-capture/", "/vehicle-action-center", "/vehicle-action-center/", "/vehicle-workspace", "/vehicle-workspace/", "/operations-center-v1", "/operations-center-v1/"].includes(url.pathname)) {
       const profile = await r1Profile(request, env);
       if (!profile) return Response.redirect(new URL("/", request.url), 302);
+      if (pilotEnvironment && await pilotPasswordChangeRequired(request, env)) {
+        return Response.redirect(new URL("/change-password", request.url), 302);
+      }
       if (isScopedOperationsWorkspace) {
         return vinextApp.fetch(request, env, ctx);
       }

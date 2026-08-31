@@ -181,7 +181,7 @@ function vehicleLabel(row) {
 
 function cycleLabel(row) {
   const formatter = new Intl.NumberFormat("fa-IR");
-  return `چرخه ${formatter.format(Number(row.cycle_number || 1))} · ${cleanText(row.cycle_status || row.status, 80) || "نامشخص"}`;
+  return `دوره مالکیت ${formatter.format(Number(row.cycle_number || 1))} · ${cleanText(row.cycle_status || row.status, 80) || "نامشخص"}`;
 }
 
 function vehicleOption(row, includeVin = false) {
@@ -359,12 +359,15 @@ async function providerWorkRows(db, actor, { vehicleId = null, cycleId = null } 
 async function attachmentRows(db, actor, vehicleId, cycleId) {
   const result = await all(db, [
     "SELECT intent.attachment_id,intent.file_name,intent.content_type,intent.expected_size_bytes,",
-    "intent.expected_content_sha256,intent.source_kind,intent.source_id,intent.created_at,intent.created_by_subject_id",
-    "FROM p0_attachment_intents intent WHERE intent.organization_id=? AND intent.vehicle_id=?",
+    "intent.expected_content_sha256,intent.source_kind,intent.source_id,intent.created_at,intent.created_by_subject_id,",
+    "COALESCE(lifecycle.lifecycle_state,'active') AS lifecycle_state",
+    "FROM p0_attachment_intents intent LEFT JOIN p0_attachment_lifecycle lifecycle",
+    "ON lifecycle.attachment_id=intent.attachment_id WHERE intent.organization_id=? AND intent.vehicle_id=?",
     "AND intent.ownership_cycle_id=? AND intent.state='available' ORDER BY intent.created_at DESC",
   ].join(" "), actor.organizationId, vehicleId, cycleId);
+  const active = result.filter((row) => String(row.lifecycle_state) === "active");
   if (actor.roleId !== "ROLE-TECH-ASSIGNED") {
-    return result.map(publicAttachment);
+    return active.map(publicAttachment);
   }
   const ownUpdates = new Set((await all(db, [
     "SELECT update_row.id FROM p0_work_order_updates update_row",
@@ -372,7 +375,7 @@ async function attachmentRows(db, actor, vehicleId, cycleId) {
     "WHERE work_order.vehicle_id=? AND work_order.ownership_cycle_id=?",
     "AND work_order.organization_id=? AND work_order.assignee_subject_id=?",
   ].join(" "), vehicleId, cycleId, actor.organizationId, actor.subjectId)).map((row) => String(row.id)));
-  return result.filter((row) => row.source_kind === "work_order_update" && ownUpdates.has(String(row.source_id))).map(publicAttachment);
+  return active.filter((row) => row.source_kind === "work_order_update" && ownUpdates.has(String(row.source_id))).map(publicAttachment);
 }
 
 function publicAttachment(row) {
@@ -383,6 +386,7 @@ function publicAttachment(row) {
     sizeBytes: Number(row.expected_size_bytes),
     sha256: String(row.expected_content_sha256),
     sourceKind: String(row.source_kind),
+    lifecycleState: String(row.lifecycle_state || "active"),
     createdAt: String(row.created_at),
     downloadHref: `${PREFIX}/evidence/${encodeURIComponent(String(row.attachment_id))}/content`,
   };
@@ -423,6 +427,7 @@ async function workspacePayload(db, actor) {
       recordKnownAmount: actor.capabilities.has("p0.provider_work.amount.write"),
       financialReview: actor.capabilities.has("p0.financial_review.read"),
       createProvider: actor.capabilities.has("p0.provider.write"),
+      manageEvidence: actor.capabilities.has("p0.evidence.write"),
     },
     vehicles,
     assignees: await assigneeChoices(db, actor),
@@ -455,6 +460,14 @@ function receiptComplete(db, id, targetKind, targetId, result) {
 
 function auditInsert(db, id, actor, action, entityKind, entityId, vehicleId, cycleId, fingerprint, detail = {}) {
   return db.prepare(`INSERT INTO p0_audit_events
+    (id,organization_id,actor_subject_id,action,entity_kind,entity_id,vehicle_id,ownership_cycle_id,
+     request_fingerprint,detail_json,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(id, actor.organizationId, actor.subjectId, action, entityKind, entityId,
+      vehicleId || null, cycleId || null, fingerprint, JSON.stringify(detail), new Date().toISOString());
+}
+
+function auditInsertIgnore(db, id, actor, action, entityKind, entityId, vehicleId, cycleId, fingerprint, detail = {}) {
+  return db.prepare(`INSERT OR IGNORE INTO p0_audit_events
     (id,organization_id,actor_subject_id,action,entity_kind,entity_id,vehicle_id,ownership_cycle_id,
      request_fingerprint,detail_json,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
     .bind(id, actor.organizationId, actor.subjectId, action, entityKind, entityId,
@@ -1059,6 +1072,9 @@ async function uploadEvidence(request, env, actor) {
         VALUES (?,?,?,?,?,?,?)`).bind(attachmentId, contentSha256, objectKey, stored.version, stored.etag, file.size, availableAt),
       env.DB.prepare(`UPDATE p0_attachment_intents SET state='available',r2_version=?,r2_etag=?,available_at=?
         WHERE attachment_id=? AND state='pending_r2'`).bind(stored.version, stored.etag, availableAt, attachmentId),
+      env.DB.prepare(`INSERT OR IGNORE INTO p0_attachment_lifecycle
+        (attachment_id,lifecycle_state,created_by_subject_id,updated_by_subject_id,created_at,updated_at)
+        VALUES (?,'active',?,?,?,?)`).bind(attachmentId, actor.subjectId, actor.subjectId, availableAt, availableAt),
       auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:attachment`), actor,
         "evidence_available", "attachment", attachmentId, String(source.vehicle_id),
         String(source.ownership_cycle_id), fingerprint, { sourceKind, contentSha256, sizeBytes: file.size }),
@@ -1068,9 +1084,101 @@ async function uploadEvidence(request, env, actor) {
   return noStore(result, 201);
 }
 
+async function replaceEvidence(request, env, actor, attachmentId) {
+  requireCapability(actor, "p0.evidence.write");
+  const current = await first(env.DB, [
+    "SELECT intent.*,COALESCE(lifecycle.lifecycle_state,'active') AS lifecycle_state",
+    "FROM p0_attachment_intents intent LEFT JOIN p0_attachment_lifecycle lifecycle",
+    "ON lifecycle.attachment_id=intent.attachment_id",
+    "WHERE intent.attachment_id=? AND intent.state='available'",
+  ].join(" "), attachmentId);
+  if (!current || String(current.lifecycle_state) !== "active") {
+    throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "مدرک فعال برای جایگزینی پیدا نشد");
+  }
+  await evidenceSource(env.DB, actor, String(current.source_kind), String(current.source_id), { write: true });
+  let incoming;
+  try { incoming = await request.formData(); } catch { throw new P0Error("P0_MULTIPART_REQUIRED", 400, "فایل جایگزین ارسال نشده است"); }
+  const file = incoming.get("file");
+  if (!file || typeof file.arrayBuffer !== "function") throw new P0Error("P0_EVIDENCE_REQUIRED", 400, "فایل جایگزین را انتخاب کنید");
+  const forwarded = new FormData();
+  forwarded.set("sourceKind", String(current.source_kind));
+  forwarded.set("sourceKey", String(current.source_id));
+  forwarded.set("file", file);
+  const uploadRequest = new Request(request.url, {
+    method: "POST",
+    headers: { "idempotency-key": idempotencyKey(request) },
+    body: forwarded,
+  });
+  const uploadResponse = await uploadEvidence(uploadRequest, env, actor);
+  const uploadPayload = await uploadResponse.clone().json();
+  if (!uploadResponse.ok || !uploadPayload?.attachment?.attachmentKey) return uploadResponse;
+  const nextAttachmentId = String(uploadPayload.attachment.attachmentKey);
+  const changedAt = new Date().toISOString();
+  const fingerprint = await objectHash({ attachmentId, nextAttachmentId, action: "replace" });
+  await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO p0_attachment_lifecycle
+      (attachment_id,lifecycle_state,created_by_subject_id,updated_by_subject_id,created_at,updated_at)
+      VALUES (?,'active',?,?,?,?)`).bind(attachmentId, current.created_by_subject_id, actor.subjectId,
+        String(current.created_at), changedAt),
+    env.DB.prepare(`UPDATE p0_attachment_lifecycle SET lifecycle_state='replaced',updated_by_subject_id=?,
+      updated_at=?,replaced_by_attachment_id=? WHERE attachment_id=? AND lifecycle_state='active'`)
+      .bind(actor.subjectId, changedAt, nextAttachmentId, attachmentId),
+    env.DB.prepare(`UPDATE p0_attachment_lifecycle SET supersedes_attachment_id=?,updated_by_subject_id=?,updated_at=?
+      WHERE attachment_id=? AND lifecycle_state='active'`).bind(attachmentId, actor.subjectId, changedAt, nextAttachmentId),
+    auditInsertIgnore(env.DB, await stableId("P0-AUDIT", `evidence-replaced:${attachmentId}:${nextAttachmentId}`), actor,
+      "evidence_replaced", "attachment", nextAttachmentId, String(current.vehicle_id),
+      String(current.ownership_cycle_id), fingerprint, { replacedAttachmentId: attachmentId }),
+  ]);
+  return noStore({ attachment: uploadPayload.attachment, replaced: true });
+}
+
+async function softDeleteEvidence(request, env, actor, attachmentId) {
+  requireCapability(actor, "p0.evidence.write");
+  const current = await first(env.DB, [
+    "SELECT intent.*,COALESCE(lifecycle.lifecycle_state,'active') AS lifecycle_state",
+    "FROM p0_attachment_intents intent LEFT JOIN p0_attachment_lifecycle lifecycle",
+    "ON lifecycle.attachment_id=intent.attachment_id WHERE intent.attachment_id=? AND intent.state='available'",
+  ].join(" "), attachmentId);
+  if (!current) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "مدرک پیدا نشد");
+  await evidenceSource(env.DB, actor, String(current.source_kind), String(current.source_id), { write: true });
+  const body = await bodyJson(request);
+  const reason = requireValue(body.reason, "دلیل حذف نرم", 500);
+  const key = idempotencyKey(request);
+  const commandType = "p0.evidence.soft_delete";
+  const fingerprint = await objectHash({ attachmentId, reason });
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  if (String(current.lifecycle_state) !== "active") {
+    throw new P0Error("P0_EVIDENCE_NOT_ACTIVE", 409, "این مدرک دیگر در نسخه فعال پرونده نیست");
+  }
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const changedAt = new Date().toISOString();
+  const result = { attachmentKey: attachmentId, lifecycleState: "deleted", objectPreserved: true };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`INSERT OR IGNORE INTO p0_attachment_lifecycle
+      (attachment_id,lifecycle_state,created_by_subject_id,updated_by_subject_id,created_at,updated_at)
+      VALUES (?,'active',?,?,?,?)`).bind(attachmentId, current.created_by_subject_id, actor.subjectId,
+        String(current.created_at), changedAt),
+    env.DB.prepare(`UPDATE p0_attachment_lifecycle SET lifecycle_state='deleted',updated_by_subject_id=?,
+      updated_at=?,deleted_at=?,delete_reason=? WHERE attachment_id=? AND lifecycle_state='active'`)
+      .bind(actor.subjectId, changedAt, changedAt, reason, attachmentId),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:soft-delete`), actor,
+      "evidence_soft_deleted", "attachment", attachmentId, String(current.vehicle_id),
+      String(current.ownership_cycle_id), fingerprint, { reason, objectPreserved: true }),
+    receiptComplete(env.DB, receiptId, "attachment", attachmentId, result),
+  ]);
+  return noStore(result);
+}
+
 async function downloadEvidence(request, env, actor, attachmentId) {
-  const intent = await first(env.DB, "SELECT * FROM p0_attachment_intents WHERE attachment_id=? AND state='available'", attachmentId);
+  const intent = await first(env.DB, `SELECT intent.*,COALESCE(lifecycle.lifecycle_state,'active') AS lifecycle_state
+    FROM p0_attachment_intents intent LEFT JOIN p0_attachment_lifecycle lifecycle
+      ON lifecycle.attachment_id=intent.attachment_id
+    WHERE intent.attachment_id=? AND intent.state='available'`, attachmentId);
   if (!intent) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "مدرک پیدا نشد");
+  if (String(intent.lifecycle_state) !== "active") throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "این مدرک در نسخه فعال پرونده نیست");
   await evidenceSource(env.DB, actor, String(intent.source_kind), String(intent.source_id));
   const object = await env.FILES?.get(String(intent.object_key));
   if (!object) throw new P0Error("P0_EVIDENCE_STORAGE_MISSING", 404, "فایل مدرک در فضای نگهداری پیدا نشد");
@@ -1160,6 +1268,14 @@ export async function handleP0Api(request, env, profile) {
       return await resolveProviderWorkAmount(request, env, actor, decodeURIComponent(providerReviewMatch[1]));
     }
     if (url.pathname === `${PREFIX}/evidence` && request.method === "POST") return await uploadEvidence(request, env, actor);
+    const evidenceReplaceMatch = url.pathname.match(/^\/api\/p0\/evidence\/([^/]+)\/replace$/);
+    if (evidenceReplaceMatch && request.method === "POST") {
+      return await replaceEvidence(request, env, actor, decodeURIComponent(evidenceReplaceMatch[1]));
+    }
+    const evidenceLifecycleMatch = url.pathname.match(/^\/api\/p0\/evidence\/([^/]+)$/);
+    if (evidenceLifecycleMatch && request.method === "POST") {
+      return await softDeleteEvidence(request, env, actor, decodeURIComponent(evidenceLifecycleMatch[1]));
+    }
     const evidenceMatch = url.pathname.match(/^\/api\/p0\/evidence\/([^/]+)\/content$/);
     if (evidenceMatch && ["GET", "HEAD"].includes(request.method)) return await downloadEvidence(request, env, actor, decodeURIComponent(evidenceMatch[1]));
     if (url.pathname === `${PREFIX}/vehicle-workspace` && request.method === "GET") {

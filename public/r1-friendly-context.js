@@ -14,22 +14,29 @@ async function authorizeContext() {
     return null;
   }
   const response = await fetch("/api/r1/workspace", { credentials: "same-origin", cache: "no-store" });
-  if (!response.ok) {
-    location.replace("/workspace-v1");
-    return null;
-  }
-  const workspace = await response.json();
+  const workspace = response.ok ? await response.json() : { vehicles: [] };
   if (configuration.parameter === "vehicle") {
-    const vehicle = workspace.vehicles.find((item) => item.id === value);
+    const vehicle = (workspace.vehicles || []).find((item) => item.id === value);
     if (!vehicle) {
       location.replace("/workspace-v1");
       return null;
     }
     return { value, vehicleId: vehicle.id, dossierEligible: Boolean(vehicle.dossierEligible) };
   }
-  for (const vehicle of workspace.vehicles) {
+  for (const vehicle of workspace.vehicles || []) {
     if (vehicle.cycles.some((cycle) => cycle.id === value)) {
       return { value, vehicleId: vehicle.id };
+    }
+  }
+  if (page === "/r1-g02-v1") {
+    const operationalResponse = await fetch("/api/p0/workspace", { credentials: "same-origin", cache: "no-store" });
+    if (operationalResponse.ok) {
+      const operationalWorkspace = await operationalResponse.json();
+      for (const vehicle of operationalWorkspace.vehicles || []) {
+        if ((vehicle.cycles || []).some((cycle) => cycle.cycleKey === value)) {
+          return { value, vehicleId: vehicle.vehicleKey };
+        }
+      }
     }
   }
   location.replace("/workspace-v1");

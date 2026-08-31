@@ -683,12 +683,74 @@ test("0042 replays safely and the user workflow contains no raw identifier entry
   assert.match(worker, /vehicle-action-center/);
   assert.match(worker, /vehicle-workspace/);
   assert.match(worker, /operations-center-v1/);
-  assert.match(worker, /vinext\/server\/app-router-entry/);
+  assert.match(worker, /\.\.\/src\/vinext-app-entry\.js/);
   assert.match(worker, /vinextApp\.fetch\(request, env, ctx\)/);
+  const vinextEntry = fs.readFileSync(path.join(root, "src", "vinext-app-entry.js"), "utf8");
+  assert.match(vinextEntry, /vinext\/server\/app-router-entry/);
   assert.doesNotMatch(worker, /assetUrl\.pathname\s*=\s*["']\/operations-center-v1["']/);
   const roleWorkspace = fs.readFileSync(path.join(root, "src", "r1-role-workspace.js"), "utf8");
   assert.match(roleWorkspace, /مرکز اقدام خودرو/);
   assert.match(roleWorkspace, /href: "\/operations-v18"/);
   assert.match(worker, /isolated-synthetic-staging/);
   assert.equal(fs.existsSync(path.join(root, "app", "operations-v18", "page.tsx")), true);
+});
+
+test("Operations replaces and soft-deletes evidence without deleting immutable D1 or R2 records", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-evidence", "ROLE-OPERATIONS");
+  const intake = await call(env, "synthetic-operations-evidence", "/api/p0/vehicles", {
+    method: "POST", key: "evidence-lifecycle-intake", body: {
+      name: "خودروی مصنوعی چرخه مدرک", fullVin: "1N4AL3AP8JC654321", plate: "44 ایران 456 د 78",
+      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
+    },
+  });
+  const vehicle = intake.body.vehicle;
+  const cycle = vehicle.cycles[0];
+  const provider = await call(env, "synthetic-operations-evidence", "/api/p0/providers", {
+    method: "POST", key: "evidence-lifecycle-provider", body: { displayName: "ارائه‌دهنده مصنوعی مدرک" },
+  });
+  const work = await call(env, "synthetic-operations-evidence", "/api/p0/provider-work", {
+    method: "POST", key: "evidence-lifecycle-work", body: {
+      vehicleKey: vehicle.vehicleKey, cycleKey: cycle.cycleKey, providerKey: provider.body.provider.providerKey,
+      title: "کار مصنوعی مدرک", description: "فقط برای آزمون چرخه مدرک", status: "برنامه‌ریزی شده",
+      referredAt: "2026-08-30T10:00:00.000Z", expectedCompletionAt: "2026-09-01T12:00:00.000Z",
+      amountState: "unpriced", amountRial: null,
+    },
+  });
+  assert.equal(work.status, 201);
+  const original = await call(env, "synthetic-operations-evidence", "/api/p0/evidence", {
+    method: "POST", key: "evidence-lifecycle-original",
+    form: uploadForm("provider_work", work.body.providerWork.providerWorkKey, "original-proof.pdf"),
+  });
+  const originalKey = original.body.attachment.attachmentKey;
+  const replacementForm = new FormData();
+  replacementForm.set("file", new Blob(["%PDF-1.4 replacement evidence"], { type: "application/pdf" }), "replacement-proof.pdf");
+  const replacement = await call(env, "synthetic-operations-evidence",
+    `/api/p0/evidence/${encodeURIComponent(originalKey)}/replace`, {
+      method: "POST", key: "evidence-lifecycle-replace", form: replacementForm,
+    });
+  assert.equal(replacement.status, 200);
+  const replacementKey = replacement.body.attachment.attachmentKey;
+  assert.notEqual(replacementKey, originalKey);
+  assert.equal(env.raw.prepare("SELECT lifecycle_state FROM p0_attachment_lifecycle WHERE attachment_id=?")
+    .get(originalKey).lifecycle_state, "replaced");
+  assert.equal(env.raw.prepare("SELECT supersedes_attachment_id FROM p0_attachment_lifecycle WHERE attachment_id=?")
+    .get(replacementKey).supersedes_attachment_id, originalKey);
+  assert.equal((await call(env, "synthetic-operations-evidence", original.body.attachment.downloadHref)).status, 404);
+  assert.equal((await call(env, "synthetic-operations-evidence", replacement.body.attachment.downloadHref)).status, 200);
+
+  const deleted = await call(env, "synthetic-operations-evidence",
+    `/api/p0/evidence/${encodeURIComponent(replacementKey)}`, {
+      method: "POST", key: "evidence-lifecycle-delete", body: { reason: "نسخه نهایی دیگری در آینده ثبت می‌شود" },
+    });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.objectPreserved, true);
+  assert.equal(env.raw.prepare("SELECT lifecycle_state FROM p0_attachment_lifecycle WHERE attachment_id=?")
+    .get(replacementKey).lifecycle_state, "deleted");
+  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM attachments").get().count, 2);
+  assert.equal(env.FILES.objects.size, 2);
+  assert.equal((await call(env, "synthetic-operations-evidence", replacement.body.attachment.downloadHref)).status, 404);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM p0_audit_events WHERE action IN ('evidence_replaced','evidence_soft_deleted')")
+    .get().count, 2);
+  assert.equal(env.raw.prepare("PRAGMA foreign_key_check").all().length, 0);
 });

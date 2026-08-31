@@ -23,7 +23,16 @@ async function api(path, options = {}, timeoutMs = 15000) {
   }
 }
 
-async function goHome() {
+async function goHome(loginPayload = null) {
+  if (loginPayload?.landingPath) {
+    window.location.replace(loginPayload.landingPath);
+    return;
+  }
+  const session = await api('/api/session');
+  if (session.response.ok && session.data?.landingPath) {
+    window.location.replace(session.data.landingPath);
+    return;
+  }
   const { response, data } = await api('/api/r1/workspace');
   if (!response.ok) {
     const message = data?.error?.message || data?.error || 'برای این حساب فضای کاری مجاز فعال نیست.';
@@ -68,7 +77,7 @@ $('#loginForm').addEventListener('submit', async (event) => {
     });
     if (!response.ok) throw new Error(data.error || `ورود انجام نشد (${response.status})`);
     submit.textContent = 'ورود موفق؛ انتقال به میز کار…';
-    await goHome();
+    await goHome(data);
   } catch (error) {
     errorBox.textContent = error instanceof Error ? error.message : 'ورود انجام نشد.';
     errorBox.hidden = false;

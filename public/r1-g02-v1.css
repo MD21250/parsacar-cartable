@@ -5,6 +5,26 @@
   margin-inline: auto;
 }
 
+html, body, #r1-g02-app { max-width: 100%; overflow-x: clip; }
+#r1-g02-app :is(button, input, select, textarea, a) { max-width: 100%; }
+#r1-g02-app .r1g05-button, #r1-g02-app input, #r1-g02-app select { min-height: 48px; }
+#r1-g02-app .r1g05-form { min-width: 0; }
+#r1-g02-app .r1g05-form label { min-width: 0; }
+#r1-g02-app .r1g05-form input, #r1-g02-app .r1g05-form select { width: 100%; }
+.persian-date-control { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.persian-date-control + small { color: var(--r1-muted); }
+.persian-calendar-backdrop { position: fixed; inset: 0; z-index: 90; padding: 12px; display: grid; place-items: center; background: rgba(8, 35, 45, .46); direction: rtl; }
+.persian-calendar { width: min(420px, 100%); padding: 14px; border-radius: 18px; background: #fff; box-shadow: 0 24px 80px rgba(7, 30, 41, .3); }
+.persian-calendar > header, .persian-calendar > footer { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; }
+.persian-calendar > header button { min-height: 48px; border: 1px solid var(--r1-line); border-radius: 10px; background: #fff; color: var(--r1-orange-dark); }
+.persian-calendar > header b { text-align: center; white-space: nowrap; }
+.persian-weekdays, .persian-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.persian-weekdays { margin-top: 12px; color: var(--r1-muted); text-align: center; font-size: .75rem; }
+.persian-days { margin-top: 6px; }
+.persian-days button { min-height: 40px; aspect-ratio: 1; border: 0; border-radius: 9px; background: #f7f4ef; }
+.persian-days button.is-selected { color: #fff; background: var(--r1-orange-dark); font-weight: 800; }
+.persian-calendar > footer { margin-top: 12px; grid-template-columns: 1fr 1fr; }
+
 #r1-g02-app .r1g05-header {
   width: 100%;
   padding-inline: 0;
@@ -170,4 +190,17 @@
   #r1-g02-app .r1g05-card {
     min-height: 94px;
   }
+
+  #r1-g02-app .r1g05-header, #r1-g02-app .r1g05-panel { padding-inline: 12px; }
+  #r1-g02-app .r1g05-actions { display: grid; grid-template-columns: 1fr; width: 100%; }
+  #r1-g02-app .r1g05-actions .r1g05-button { width: 100%; }
+  #r1-g02-app .r1g05-table-wrap { overflow: visible; }
+  #r1-g02-app table, #r1-g02-app thead, #r1-g02-app tbody, #r1-g02-app tr, #r1-g02-app th, #r1-g02-app td { display: block; width: 100%; }
+  #r1-g02-app thead { display: none; }
+  #r1-g02-app tr { margin-bottom: 10px; padding: 8px; border: 1px solid var(--r1-line); border-radius: 12px; background: #fff; }
+  #r1-g02-app td { padding: 8px; border: 0; display: grid; grid-template-columns: minmax(90px, .8fr) minmax(0, 1.2fr); gap: 8px; overflow-wrap: anywhere; }
+  #r1-g02-app td::before { content: attr(data-label); color: var(--r1-muted); font-size: .74rem; }
+  .persian-date-control { grid-template-columns: 1fr; }
+  .persian-calendar-backdrop { padding: 0; place-items: end stretch; }
+  .persian-calendar { width: 100%; border-radius: 20px 20px 0 0; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
 }

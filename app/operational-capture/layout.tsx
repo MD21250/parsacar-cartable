@@ -3,8 +3,8 @@ import type { Metadata } from "next";
 import "./operational-capture.css";
 
 export const metadata: Metadata = {
-  title: "مرکز اقدام خودرو | پارساکار",
-  description: "فضای یکپارچه پذیرش خودرو، دستورکار و پیگیری عملیات",
+  title: "عملیات | پارساکار",
+  description: "فضای یکپارچه پذیرش خودرو، دستورکار، قطعات و پیگیری عملیات",
 };
 
 export default function OperationalCaptureLayout({ children }: Readonly<{ children: React.ReactNode }>) {
