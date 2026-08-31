@@ -22,6 +22,7 @@ All material changes to Parsacar Cartable are recorded here.
 - Add the bounded local-only Persian RTL R1 G05 Frontend V2 for Management, Finance, and Operations against Backend Seam V4 `28dcbe20`: authoritative decision metadata, fail-closed Finance actions, monotonic financial disclosure, same-snapshot allocation, exact projection continuity, and candidate-bound browser evidence.
 - Add the local-only R1 G05 backend closeout spine: membership/role/capability/object-scope authorization, canonical event revisions and projections, recoverable content-hashed D1/R2 attachment linkage, Finance Core V2 obligation/bank/allocation APIs, Party and inventory-aware vehicle-profit evidence trace, and an atomically guarded immutable idempotent closeout receipt.
 - Add the Issue #99 Finance Core V2 persistence foundation for explicit obligations/claims, financial accounts, bank facts, many-to-many allocations, residuals, open commitments, internal transfers, cycle attribution, idempotency/revision receipts, non-destructive audit, and Manager-Private storage isolation without legacy backfill or runtime cutover.
+- Add the schema-free Issue #102 Inventory V2 domain slice with immutable item/receipt/lot provenance, append-only movements and corrections, explicit vehicle ownership-cycle consumption, idempotent commands, unresolved-cost handling, and Finance-owned cost-linkage intents.
 
 ### Fixed
 
@@ -34,6 +35,7 @@ All material changes to Parsacar Cartable are recorded here.
 
 ### Changed
 
+- Harden the schema-free Inventory V2 contract with stable physical movement identities, permutation-safe canonical request fingerprints, truthful unresolved-legacy provenance cutover, optimistic ledger revision checks, explicit operational-audit and close-evidence boundaries, role-separated actors, and movement-level Finance attribution intents without adding persistence or migrations.
 - Retired the completed, version-specific v20.1 release and finalizer workflows after preserving their immutable run and artifact receipts; reusable CI, backup/DR, health and protected Production workflows remain.
 - Added a canonical Production baseline and an accounting-workbook delta audit documenting exact artifact hashes, v11/v12 differences and the frozen-import boundary.
 
