@@ -1,0 +1,210 @@
+name: Deploy Greenfield Alireza Staging
+
+on:
+  push:
+    branches:
+      - staging/greenfield-alireza-20260831-a
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parsacar-greenfield-alireza-20260831-a
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      WORKER_NAME: parsacar-greenfield-alireza-20260831-a
+      DB_NAME: parsacar-greenfield-alireza-20260831-a-db
+      BUCKET_NAME: parsacar-greenfield-alireza-20260831-a-files
+      ORG_ID: ORG-GREENFIELD-20260831-A
+      CONFIG_PATH: /tmp/wrangler.greenfield.jsonc
+
+    steps:
+      - name: Check out isolated staging branch
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22.13.0
+          package-manager-cache: false
+
+      - name: Verify Cloudflare credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Build isolated staging package
+        run: npm run build
+
+      - name: Provision isolated D1 and R2 resources
+        id: resources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DB_ID="$(npx wrangler d1 list --json | jq -r --arg n "$DB_NAME" '.[] | select(.name==$n) | (.uuid // .id)' | head -n1)"
+          if [ -z "$DB_ID" ]; then
+            CREATE_JSON="$(npx wrangler d1 create "$DB_NAME" --json)"
+            DB_ID="$(printf '%s' "$CREATE_JSON" | jq -r '.uuid // .id // .database_id // empty')"
+          fi
+          test -n "$DB_ID"
+
+          if ! npx wrangler r2 bucket list --json | jq -e --arg n "$BUCKET_NAME" '.[] | select((.name // .bucket_name)==$n)' >/dev/null; then
+            npx wrangler r2 bucket create "$BUCKET_NAME"
+          fi
+
+          cat > "$CONFIG_PATH" <<EOF
+          {
+            "$schema": "node_modules/wrangler/config-schema.json",
+            "name": "$WORKER_NAME",
+            "main": "worker/index.ts",
+            "compatibility_date": "2026-08-09",
+            "compatibility_flags": ["nodejs_compat"],
+            "workers_dev": true,
+            "assets": {
+              "directory": "dist/client",
+              "binding": "ASSETS",
+              "run_worker_first": true
+            },
+            "d1_databases": [
+              {
+                "binding": "DB",
+                "database_name": "$DB_NAME",
+                "database_id": "$DB_ID",
+                "migrations_dir": "drizzle"
+              }
+            ],
+            "r2_buckets": [
+              { "binding": "BUCKET", "bucket_name": "$BUCKET_NAME" },
+              { "binding": "FILES", "bucket_name": "$BUCKET_NAME" }
+            ],
+            "vars": {
+              "RUNTIME_ENVIRONMENT": "isolated-synthetic-staging",
+              "STAGING_INSTANCE": "greenfield-alireza-20260831-a"
+            },
+            "observability": { "enabled": true, "head_sampling_rate": 1 }
+          }
+          EOF
+
+          echo "db_id=$DB_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Apply full migration chain to new D1 only
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx wrangler d1 migrations apply DB --remote --config "$CONFIG_PATH"
+          npx wrangler d1 execute DB --remote --config "$CONFIG_PATH" --command "PRAGMA quick_check" --json | tee /tmp/quick-check.json
+
+      - name: Activate isolated Alireza login
+        id: access
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGING_PASSWORD="$(openssl rand -base64 24 | tr -d '\n' | tr '/+' '_-')"
+          export STAGING_PASSWORD
+
+          node --input-type=module <<'NODE'
+          import { pbkdf2Sync, randomBytes } from 'node:crypto';
+          import { writeFileSync } from 'node:fs';
+          const password = process.env.STAGING_PASSWORD;
+          if (!password || password.length < 12) throw new Error('staging password generation failed');
+          const salt = randomBytes(16).toString('base64url');
+          const hash = pbkdf2Sync(password, Buffer.from(salt, 'base64url'), 100000, 32, 'sha256').toString('base64url');
+          const sql = `
+          INSERT OR IGNORE INTO people (id,full_name,role,access_level,email,active)
+          VALUES ('alireza','علیرضا محمودی','مسئول فروش و عملیات','operations_no_finance',NULL,1);
+          UPDATE people SET active=1,access_level='operations_no_finance' WHERE id='alireza';
+          INSERT INTO auth_users (username,person_id,password_salt,password_hash,active)
+          VALUES ('alireza','alireza','${salt}','${hash}',1)
+          ON CONFLICT(username) DO UPDATE SET person_id=excluded.person_id,password_salt=excluded.password_salt,password_hash=excluded.password_hash,active=1;
+          `;
+          writeFileSync('/tmp/activate-alireza.sql', sql, { mode: 0o600 });
+          NODE
+
+          npx wrangler d1 execute DB --remote --config "$CONFIG_PATH" --file /tmp/activate-alireza.sql --yes
+          echo "password=$STAGING_PASSWORD" >> "$GITHUB_OUTPUT"
+
+      - name: Activate role memberships in isolated organization
+        shell: bash
+        run: |
+          set -euo pipefail
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          WRANGLER_BIN="$PWD/node_modules/.bin/wrangler" node tools/r1-membership-activation.mjs \
+            --config "$CONFIG_PATH" \
+            --database DB \
+            --organization "$ORG_ID" \
+            --valid-from "$NOW" \
+            --apply \
+            --confirm APPLY_R1_MEMBERSHIPS
+
+      - name: Deploy new isolated Worker
+        id: deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx wrangler deploy --config "$CONFIG_PATH" 2>&1 | tee /tmp/deploy.log
+          URL="$(grep -Eo 'https://[A-Za-z0-9._-]+\.workers\.dev' /tmp/deploy.log | tail -n1 || true)"
+          if [ -z "$URL" ]; then
+            URL="https://${WORKER_NAME}.workers.dev"
+          fi
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test live staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="${{ steps.deploy.outputs.url }}"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 4 "$URL/" >/tmp/staging-home.html
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --retry-delay 4 "$URL/operations-v18" >/tmp/staging-operations.html || true
+
+      - name: Prepare short-lived access artifact
+        shell: bash
+        run: |
+          umask 077
+          cat > /tmp/greenfield-staging-access.txt <<EOF
+          PARSACAR GREENFIELD STAGING
+          URL=${{ steps.deploy.outputs.url }}
+          USERNAME=alireza
+          PASSWORD=${{ steps.access.outputs.password }}
+          WORKER=$WORKER_NAME
+          D1=$DB_NAME
+          D1_ID=${{ steps.resources.outputs.db_id }}
+          R2=$BUCKET_NAME
+          SOURCE_BRANCH=staging/greenfield-alireza-20260831-a
+          SOURCE_SHA=${GITHUB_SHA}
+          EOF
+
+      - name: Upload staging access artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: greenfield-staging-access
+          path: /tmp/greenfield-staging-access.txt
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Publish non-secret staging summary
+        shell: bash
+        run: |
+          {
+            echo "## Greenfield Alireza staging"
+            echo ""
+            echo "- URL: ${{ steps.deploy.outputs.url }}"
+            echo "- Worker: $WORKER_NAME"
+            echo "- D1: $DB_NAME"
+            echo "- R2: $BUCKET_NAME"
+            echo "- Branch: staging/greenfield-alireza-20260831-a"
+            echo "- Production resources were not referenced by this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
