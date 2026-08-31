@@ -24,6 +24,11 @@ jobs:
     name: Provision and deploy isolated lab
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The Cloudflare credentials currently live in the protected GitHub
+    # environment named "production". This job uses that credential store only;
+    # all resource names and bindings below are hard-guarded to lab-only names.
+    environment:
+      name: production
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -44,6 +49,9 @@ jobs:
           test "${GITHUB_REF_NAME}" = "staging/alireza-unified-lab-20260831"
           test -n "${CLOUDFLARE_ACCOUNT_ID:-}"
           test -n "${CLOUDFLARE_API_TOKEN:-}"
+          test "$WORKER_NAME" = "parsacar-alireza-unified-lab-20260831"
+          test "$DB_NAME" = "parsacar-alireza-unified-lab-20260831"
+          test "$BUCKET_NAME" = "parsacar-alireza-unified-files-20260831"
           test "$WORKER_NAME" != "parsacar-cartable"
           test "$DB_NAME" != "parsacar-cartable-production"
           test "$BUCKET_NAME" != "parsacar-files-production"
