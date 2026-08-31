@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  LAB_SOURCE_SHA: cb65a3337cc566811c3e4beceb372cb8029916ac
+  LAB_SOURCE_SHA: 635de8a298fb649f5d325a6b98a13c951c4273ad
   WORKER_NAME: parsacar-alireza-unified-lab-20260831
   DB_NAME: parsacar-alireza-unified-lab-20260831
   BUCKET_NAME: parsacar-alireza-unified-files-20260831
