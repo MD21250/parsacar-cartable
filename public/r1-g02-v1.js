@@ -13,6 +13,14 @@ const number = (value) => value == null ? "نامشخص"
 const money = (value) => value == null ? "نامشخص"
   : `${new Intl.NumberFormat("fa-IR").format(Number(value))} ریال`;
 
+function inventoryEffect(value) {
+  const effect = Number(value);
+  if (!Number.isFinite(effect)) return "نامشخص";
+  if (effect > 0) return `+${number(effect)} · افزایش موجودی`;
+  if (effect < 0) return `−${number(Math.abs(effect))} · کاهش موجودی`;
+  return `${number(0)} · بدون تغییر موجودی`;
+}
+
 async function apiJson(path, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
@@ -104,16 +112,16 @@ function physicalTable(data) {
     <td data-label="تطبیق">${esc(lot.balanceState)}</td></tr>`).join("");
   const movementRows = movements.map((row) => `<tr>
     <td data-label="حرکت">${id(row.movementId)}</td><td data-label="نوع">${esc(labelKind(row.movementKind))}</td>
-    <td data-label="تعداد">${number(row.quantity)}</td><td data-label="اثر موجودی">${number(row.stockEffect)}</td>
+    <td data-label="تعداد">${number(row.quantity)}</td><td data-label="اثر موجودی">${inventoryEffect(row.stockEffect)}</td>
     <td data-label="حرکت مادر">${row.parentMovementId == null ? "—" : id(row.parentMovementId)}</td>
-    <td data-label="منبع canonical">${id(row.sourceIdentity)}</td><td data-label="تاریخ">${esc(row.businessOccurredOn)}</td></tr>`).join("");
+    <td data-label="مرجع منبع فیزیکی">${id(row.sourceReference ?? "ثبت نشده")}</td><td data-label="تاریخ">${esc(row.businessOccurredOn)}</td></tr>`).join("");
   return `<section class="r1g05-panel" id="FTR-T-INV-001">
     <div class="r1g05-panel__heading"><div><p class="r1g05-eyebrow">FTR-T-INV-001</p>
       <h2>دفتر فیزیکی receipt / install / return</h2></div>
       <button class="r1g05-button r1g05-button--secondary" data-action="refresh" type="button">تازه‌سازی</button></div>
     ${lots.length ? `<div class="r1g05-table-wrap"><table><thead><tr><th>lot</th><th>قلم</th><th>معادله</th><th>نصب خالص</th><th>تطبیق</th></tr></thead><tbody>${lotRows}</tbody></table></div>`
       : statePanel("empty", "گردشی ثبت نشده", "برای این چرخه هنوز رسید فیزیکی canonical وجود ندارد.")}
-    ${movements.length ? `<div class="r1g05-table-wrap"><table><thead><tr><th>حرکت</th><th>نوع</th><th>تعداد</th><th>اثر موجودی</th><th>حرکت مادر</th><th>منبع canonical</th><th>تاریخ</th></tr></thead><tbody>${movementRows}</tbody></table></div>` : ""}
+    ${movements.length ? `<div class="r1g05-table-wrap"><table><thead><tr><th>حرکت</th><th>نوع</th><th>تعداد</th><th>اثر موجودی</th><th>حرکت مادر</th><th>مرجع منبع فیزیکی</th><th>تاریخ</th></tr></thead><tbody>${movementRows}</tbody></table></div>` : ""}
   </section>`;
 }
 
@@ -179,6 +187,7 @@ function renderOperationsForms(data, capabilities) {
       <label>تعداد<input name="quantity" type="number" min="1" step="1" required></label>
       <label>تاریخ کسب‌وکار<input name="occurredOn" type="date" required></label>
       <label>مرجع منبع نصب<input name="sourceReference" required></label><label>یادداشت<input name="note"></label>
+      <div data-form-message aria-live="polite"></div>
       <button class="r1g05-button" type="submit">بازبینی و ثبت نصب</button></form></article>`);
   if (capabilities.return) forms.push(`<article class="r1g05-panel"><h2>برگشت به موجودی قابل استفاده</h2>
     <form class="r1g05-form" data-form="return"><label>نصب اصلی<select name="installMovementId" required>
@@ -224,7 +233,7 @@ function renderFinanceForms(lots) {
 }
 
 function lotOption(lot) {
-  return `<option value="${esc(lot.lotId)}">${esc(lot.itemName)} · ${esc(lot.lotId)}</option>`;
+  return `<option value="${esc(lot.lotId)}" data-received-on="${esc(lot.receivedOn)}">${esc(lot.itemName)} · ${esc(lot.lotId)}</option>`;
 }
 
 function valuationLotOption(lot) {
@@ -256,9 +265,20 @@ async function load() {
   }
 }
 
+function installValidationMessage(form, data) {
+  if (form.dataset.form !== "install") return "";
+  const receivedOn = String(form.elements.lotId?.selectedOptions?.[0]?.dataset.receivedOn || "");
+  const occurredOn = String(data.occurredOn || "");
+  return receivedOn && occurredOn && occurredOn < receivedOn
+    ? `تاریخ نصب نمی‌تواند پیش از تاریخ دریافت قطعه (${receivedOn}) باشد.` : "";
+}
+
 async function submit(form) {
   if (state.busy || !cycleId) return;
   const data = Object.fromEntries(new FormData(form));
+  showFormMessage(form, "", "");
+  const validationMessage = installValidationMessage(form, data);
+  if (validationMessage) return showFormMessage(form, "error", validationMessage);
   if (!confirmReview(form.dataset.form, data)) return;
   state.busy = true;
   const button = form.querySelector("button[type=submit]");
@@ -320,7 +340,7 @@ async function submit(form) {
     }
     if (result) await load();
   } catch (error) {
-    showMessage("error", error.message || "درخواست انجام نشد.");
+    showFormMessage(form, "error", error.message || "درخواست انجام نشد.");
   } finally {
     state.busy = false;
     if (button?.isConnected) button.disabled = false;
@@ -342,6 +362,12 @@ function confirmReview(kind, data) {
 function showMessage(kind, detail) {
   const target = document.querySelector("#r1g02-message");
   if (target) target.innerHTML = statePanel(kind, kind === "success" ? "ثبت شد" : "ثبت انجام نشد", detail);
+}
+
+function showFormMessage(form, kind, detail) {
+  const target = form.querySelector("[data-form-message]") || document.querySelector("#r1g02-message");
+  if (!target) return;
+  target.innerHTML = detail ? statePanel(kind, kind === "success" ? "ثبت شد" : "ثبت انجام نشد", detail) : "";
 }
 
 document.addEventListener("click", (event) => {

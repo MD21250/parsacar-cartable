@@ -1,5 +1,21 @@
 # Changelog
 
+## P0 operational vehicle capture
+
+- Reject part installation dates before the preserved receipt in both the Worker and form, keep failed form values visible, and persist valid lot/cycle installation movements with clear source lineage.
+- Preserve and expose the submitted physical inventory source reference in the Operations G02 read model, and render signed stock effects without raw undefined values.
+- Preserve the server-authorized vehicle and active-cycle context between the main workspace and Operations, unlock cycle-scoped parts navigation, and make provider details close safely on compact mobile viewports by close action, Escape, backdrop or browser Back.
+- Added a scoped provider-work detail and lifecycle surface so Operations can start and complete the preserved job, record a mandatory completion report and optional evidence, while keeping the Finance-set amount read-only and creating no financial transaction.
+- Connected the scoped P0 vehicle/cycle and open provider-work commitment to Finance, added a capability-gated declared-amount review that creates no bank/payment/settlement fact, preserves context across navigation, and projects the resolved state back to Operations and the timeline.
+- Added a dossier-level Operations action for persisted external provider work with referral scheduling, optional reported amount, open-amount handling, scoped authorization, immediate dossier refresh and timeline projection.
+- Allow a returned task with persisted evidence to be resubmitted without another upload, preserve the existing evidence, and show the Operations correction note to the assigned technician.
+- Make pending-review task cards open the existing Operations review surface, with optional acceptance notes and mandatory return notes enforced by the Worker.
+- Prevent the task assignment form from dereferencing React's cleared submit target after the work order has already persisted.
+- Serve the canonical Operations action center through the real P0 app-router page on isolated Staging instead of rewriting it to a missing static asset.
+- Added one authenticated, role-based vehicle flow for canonical intake, cycle selection, work assignment, technical result capture, operational review, provider work and the vehicle workspace.
+- Added scoped, hashed R2 evidence with durable D1 metadata, idempotent commands, audit events and default-deny object authorization.
+- Added an additive provider-work model where unknown amounts remain null, stay visible for financial review, do not enter profit calculations and block closeout until separately resolved.
+
 ## R1 Production cutover remediation candidate
 
 - Route the canonical G01-G05 Worker modules through worker/index.ts while preserving the complete legacy fetch and scheduled-handler fallback.

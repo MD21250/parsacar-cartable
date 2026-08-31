@@ -359,12 +359,19 @@ test("G02 reconciles a registered item against its immutable pre-G02 stock basel
   assert.equal(receipt.payload.lot.onHandQuantity, 5);
   assert.equal(receipt.payload.lot.legacyItemQuantity, 12);
   assert.equal(receipt.payload.lot.balanceState, "RECONCILED");
+  assert.equal(receipt.payload.lot.sourceReference, receiptBody.sourceReference);
   assert.equal(state.raw.prepare("SELECT baseline_quantity FROM r1_g02_inventory_item_baselines WHERE item_id=?")
     .get(itemId).baseline_quantity, 7);
 
   const reconciliation = await call(state.env, state.operations, "GET", "/api/r1/g02/cycles/cycle-g02/reconciliation");
   assert.equal(reconciliation.status, 200, reconciliation.text);
   assert.equal(reconciliation.payload.lots[0].balanceState, "RECONCILED");
+  assert.equal(reconciliation.payload.lots[0].sourceReference, receiptBody.sourceReference);
+  assert.deepEqual({
+    movementKind: reconciliation.payload.movements[0].movementKind,
+    stockEffect: reconciliation.payload.movements[0].stockEffect,
+    sourceReference: reconciliation.payload.movements[0].sourceReference,
+  }, { movementKind: "receipt", stockEffect: 5, sourceReference: receiptBody.sourceReference });
   assert.equal(Object.hasOwn(reconciliation.payload, "financialSpine"), false);
   assert.throws(() => state.raw.prepare("UPDATE r1_g02_inventory_item_baselines SET baseline_quantity=0 WHERE item_id=?")
     .run(itemId), /immutable/);
@@ -594,6 +601,19 @@ test("G02 / GV-02 reconciles 5 - 2 + 1 = 4 and one 10,000,000 IRR cycle-cost eff
   const purchaseObligationId = valuation.payload.valuation.purchaseObligationId;
   assert.equal(state.raw.prepare(`SELECT amount_rial FROM finance_obligations_v2
     WHERE id=?`).get(purchaseObligationId).amount_rial, 50_000_000);
+
+  const predatedInstall = await call(state.env, state.operations, "POST",
+    "/api/r1/g02/cycles/cycle-g02/installations", {
+      lotId, quantity: 2, occurredOn: "2026-08-09", reasonCode: "INSTALL_ON_VEHICLE",
+      sourceReference: "SYNTHETIC-G02-PREDATED-INSTALL",
+    }, "g02-predated-install-001");
+  assert.equal(predatedInstall.status, 409, predatedInstall.text);
+  assert.equal(predatedInstall.payload.error.code, "R1_G02_INSTALL_PREDATES_RECEIPT");
+  assert.match(predatedInstall.payload.error.message, /پیش از تاریخ دریافت/);
+  assert.equal(state.raw.prepare(`SELECT COUNT(*) AS count FROM r1_g02_inventory_movement_effects
+    WHERE movement_kind='install'`).get().count, 0);
+  assert.equal(state.raw.prepare("SELECT quantity FROM inventory_items WHERE id=?")
+    .get(receipt.payload.lot.itemId).quantity, 5);
 
   const installBody = {
     lotId, quantity: 2, occurredOn: "2026-08-11", reasonCode: "INSTALL_ON_VEHICLE",

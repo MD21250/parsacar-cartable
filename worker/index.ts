@@ -15,6 +15,8 @@ import { handleR1G03Api, isR1G03Path } from "../src/r1-g03-third-party-reversal.
 import { handleR1G04Api, isR1G04Path } from "../src/r1-g04-internal-transfer.js";
 import { handleR1WorkspaceApi, isR1WorkspacePath } from "../src/r1-role-workspace.js";
 import { redirectLegacyCompatibilityRoute } from "../src/legacy-route-compatibility.js";
+import { handleP0Api, isP0Path } from "../src/p0-operational-capture.js";
+import vinextApp from "vinext/server/app-router-entry";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -122,6 +124,24 @@ const worker = {
       if (response) return response;
     }
 
+    if (isP0Path(url.pathname)) {
+      if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !requestHasValidOrigin(request)) {
+        return Response.json({ error: { code: "P0_INVALID_ORIGIN", message: "درخواست نامعتبر است" } }, {
+          status: 403,
+          headers: { "cache-control": "private, no-store" },
+        });
+      }
+      const profile = await r1Profile(request, env);
+      if (!profile) {
+        return Response.json({ error: { code: "P0_AUTHENTICATION_REQUIRED", message: "برای ادامه وارد حساب کاربری شوید" } }, {
+          status: 401,
+          headers: { "cache-control": "private, no-store" },
+        });
+      }
+      const response = await handleP0Api(request, env, profile);
+      if (response) return response;
+    }
+
     if ((url.pathname === "/" || url.pathname === "/index.html") && request.method === "GET") {
       const profile = await r1Profile(request, env);
       if (profile) {
@@ -137,6 +157,17 @@ const worker = {
     if (url.pathname === "/workspace-v1" || url.pathname === "/workspace-v1/") {
       const profile = await r1Profile(request, env);
       if (!profile) return Response.redirect(new URL("/", request.url), 302);
+      return env.ASSETS.fetch(request);
+    }
+
+    const isScopedOperationsWorkspace = env.RUNTIME_ENVIRONMENT === "isolated-synthetic-staging"
+      && ["/operations-v18", "/operations-v18/"].includes(url.pathname);
+    if (isScopedOperationsWorkspace || ["/operational-capture", "/operational-capture/", "/vehicle-action-center", "/vehicle-action-center/", "/vehicle-workspace", "/vehicle-workspace/", "/operations-center-v1", "/operations-center-v1/"].includes(url.pathname)) {
+      const profile = await r1Profile(request, env);
+      if (!profile) return Response.redirect(new URL("/", request.url), 302);
+      if (isScopedOperationsWorkspace) {
+        return vinextApp.fetch(request, env, ctx);
+      }
       return env.ASSETS.fetch(request);
     }
 

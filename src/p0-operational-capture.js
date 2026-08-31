@@ -1,0 +1,1182 @@
+import { createOrReopenVehicleAsset } from "./vehicle-intake-v21.js";
+import { normalizeVin, validFullVin } from "./vehicle-identity-v21.js";
+
+const PREFIX = "/api/p0";
+const WORKSPACE_CAPABILITY = "p0.workspace.access";
+const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024;
+const EVIDENCE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
+
+class P0Error extends Error {
+  constructor(code, status, message) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function cleanText(value, maxLength = 1000) {
+  return String(value ?? "").trim().slice(0, maxLength);
+}
+
+function rows(result) {
+  return Array.isArray(result?.results) ? result.results : [];
+}
+
+async function all(db, sql, ...bindings) {
+  return rows(await db.prepare(sql).bind(...bindings).all());
+}
+
+async function first(db, sql, ...bindings) {
+  return db.prepare(sql).bind(...bindings).first();
+}
+
+function noStore(payload, status = 200) {
+  return Response.json(payload, {
+    status,
+    headers: {
+      "cache-control": "private, no-store, max-age=0",
+      "content-type": "application/json; charset=utf-8",
+      vary: "cookie",
+    },
+  });
+}
+
+function errorResponse(error) {
+  if (error instanceof P0Error) {
+    return noStore({ error: { code: error.code, message: error.message } }, error.status);
+  }
+  console.log(JSON.stringify({
+    event: "p0_operational_capture_error",
+    message: String(error?.message || error),
+  }));
+  return noStore({ error: { code: "P0_INTERNAL_ERROR", message: "فضای عملیاتی موقتاً در دسترس نیست" } }, 500);
+}
+
+function requireValue(value, field, maxLength = 1000) {
+  const result = cleanText(value, maxLength);
+  if (!result) throw new P0Error("P0_VALIDATION_ERROR", 400, `${field} الزامی است`);
+  return result;
+}
+
+function instant(value, field) {
+  const raw = requireValue(value, field, 50);
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) throw new P0Error("P0_VALIDATION_ERROR", 400, `${field} معتبر نیست`);
+  return parsed.toISOString();
+}
+
+async function bodyJson(request) {
+  try {
+    const value = await request.json();
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid");
+    return value;
+  } catch {
+    throw new P0Error("P0_INVALID_JSON", 400, "اطلاعات ارسال‌شده معتبر نیست");
+  }
+}
+
+function hex(bytes) {
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256(value) {
+  const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+  return hex(await crypto.subtle.digest("SHA-256", bytes));
+}
+
+async function objectHash(value) {
+  const ordered = JSON.stringify(value, Object.keys(value).sort());
+  return sha256(ordered);
+}
+
+async function stableId(prefix, seed) {
+  return `${prefix}-${(await sha256(seed)).slice(0, 32)}`;
+}
+
+function idempotencyKey(request) {
+  const key = cleanText(request.headers.get("idempotency-key"), 180);
+  if (!key) throw new P0Error("P0_IDEMPOTENCY_KEY_REQUIRED", 400, "برای ثبت امن، کلید تکرارناپذیر درخواست لازم است");
+  return key;
+}
+
+async function authorityFor(db, subjectId, now) {
+  const authorityRows = await all(db, [
+    "SELECT membership.id AS membership_id,membership.organization_id,",
+    "assignment.id AS assignment_id,role.id AS role_id,role.label_fa AS role_label",
+    "FROM r1_g05_organization_memberships membership",
+    "JOIN r1_g05_membership_role_assignments assignment ON assignment.membership_id=membership.id",
+    "JOIN authorization_roles role ON role.id=assignment.role_id AND role.is_active=1",
+    "JOIN authorization_role_capabilities workspace_grant",
+    "ON workspace_grant.role_id=role.id AND workspace_grant.capability_id=?",
+    "WHERE membership.subject_id=? AND membership.valid_from<=?",
+    "AND (membership.valid_to IS NULL OR membership.valid_to>?)",
+    "AND membership.disabled_at IS NULL AND membership.revoked_at IS NULL",
+    "AND assignment.valid_from<=? AND (assignment.valid_to IS NULL OR assignment.valid_to>?)",
+    "AND assignment.revoked_at IS NULL",
+    "ORDER BY membership.valid_from DESC,assignment.valid_from DESC LIMIT 2",
+  ].join(" "), WORKSPACE_CAPABILITY, subjectId, now, now, now, now);
+  if (authorityRows.length !== 1) throw new P0Error("P0_AUTHORIZATION_DENIED", 403, "دسترسی عملیاتی برای این حساب فعال نیست");
+  const authority = authorityRows[0];
+  const capabilities = new Set((await all(db, [
+    "SELECT grant_row.capability_id FROM authorization_role_capabilities grant_row",
+    "JOIN authorization_capabilities capability ON capability.id=grant_row.capability_id",
+    "WHERE grant_row.role_id=? ORDER BY grant_row.capability_id",
+  ].join(" "), authority.role_id)).map((row) => String(row.capability_id)));
+  const scopes = await all(db, [
+    "SELECT scope_kind,object_id FROM r1_g05_membership_object_scopes",
+    "WHERE membership_id=? AND valid_from<=? AND (valid_to IS NULL OR valid_to>?)",
+    "AND revoked_at IS NULL ORDER BY scope_kind,object_id",
+  ].join(" "), authority.membership_id, now, now);
+  if (!capabilities.has(WORKSPACE_CAPABILITY) || scopes.length === 0) {
+    throw new P0Error("P0_AUTHORIZATION_DENIED", 403, "محدوده دسترسی عملیاتی برای این حساب فعال نیست");
+  }
+  return {
+    subjectId: String(subjectId),
+    membershipId: String(authority.membership_id),
+    organizationId: String(authority.organization_id),
+    roleId: String(authority.role_id),
+    roleLabel: String(authority.role_label),
+    capabilities,
+    scopes: scopes.map((scope) => ({ kind: String(scope.scope_kind), objectId: String(scope.object_id) })),
+    now,
+  };
+}
+
+function requireCapability(actor, capability) {
+  if (!actor.capabilities.has(capability)) {
+    throw new P0Error("P0_AUTHORIZATION_DENIED", 403, "این اقدام در دسترسی فعلی شما مجاز نیست");
+  }
+}
+
+function hasObjectScope(actor, vehicleId, cycleId) {
+  return actor.scopes.some((scope) =>
+    (scope.kind === "organization" && scope.objectId === actor.organizationId)
+    || (scope.kind === "vehicle" && scope.objectId === vehicleId)
+    || (scope.kind === "ownership_cycle" && scope.objectId === cycleId));
+}
+
+async function vehicleCycle(db, actor, vehicleId, cycleId, { allowAssigned = false } = {}) {
+  const row = await first(db, [
+    "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,vehicle.plate,vehicle.status AS vehicle_status,",
+    "identity.full_vin,identity.identity_status,cycle.id AS cycle_id,cycle.cycle_number,cycle.cycle_type,",
+    "cycle.opened_on,cycle.closed_on,cycle.status AS cycle_status",
+    "FROM vehicles vehicle JOIN vehicle_asset_identities identity ON identity.vehicle_id=vehicle.id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id",
+    "WHERE vehicle.id=? AND cycle.id=?",
+  ].join(" "), vehicleId, cycleId);
+  if (!row) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "خودرو یا چرخه انتخاب‌شده پیدا نشد");
+  if (!hasObjectScope(actor, String(row.vehicle_id), String(row.cycle_id))) {
+    const assigned = allowAssigned && await first(db, [
+      "SELECT 1 AS allowed FROM p0_work_orders WHERE vehicle_id=? AND ownership_cycle_id=?",
+      "AND organization_id=? AND assignee_subject_id=? LIMIT 1",
+    ].join(" "), vehicleId, cycleId, actor.organizationId, actor.subjectId);
+    if (!assigned) throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "این پرونده خارج از محدوده دسترسی شماست");
+  }
+  return row;
+}
+
+function vehicleLabel(row) {
+  return [cleanText(row.vehicle_name, 160) || "خودرو", row.plate ? `پلاک ${row.plate}` : ""].filter(Boolean).join(" · ");
+}
+
+function cycleLabel(row) {
+  const formatter = new Intl.NumberFormat("fa-IR");
+  return `چرخه ${formatter.format(Number(row.cycle_number || 1))} · ${cleanText(row.cycle_status || row.status, 80) || "نامشخص"}`;
+}
+
+function vehicleOption(row, includeVin = false) {
+  return {
+    vehicleKey: String(row.vehicle_id),
+    label: vehicleLabel(row),
+    plate: cleanText(row.plate, 80) || null,
+    ...(includeVin ? { vin: cleanText(row.full_vin, 17) || null } : {}),
+    currentStatus: cleanText(row.vehicle_status, 100) || "نامشخص",
+    cycles: [{
+      cycleKey: String(row.cycle_id),
+      label: cycleLabel(row),
+      number: Number(row.cycle_number || 1),
+      status: cleanText(row.cycle_status, 80),
+      openedOn: cleanText(row.opened_on, 30),
+      closedOn: row.closed_on ? String(row.closed_on) : null,
+    }],
+  };
+}
+
+async function scopedVehicles(db, actor, query = "") {
+  requireCapability(actor, "p0.vehicle.read");
+  const normalized = cleanText(query, 120);
+  const pattern = `%${normalized}%`;
+  const result = await all(db, [
+    "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,vehicle.plate,vehicle.status AS vehicle_status,",
+    "identity.full_vin,cycle.id AS cycle_id,cycle.cycle_number,cycle.opened_on,cycle.closed_on,cycle.status AS cycle_status",
+    "FROM vehicles vehicle JOIN vehicle_asset_identities identity ON identity.vehicle_id=vehicle.id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id",
+    "WHERE (?='' OR vehicle.name LIKE ? OR vehicle.plate LIKE ? OR upper(identity.full_vin)=upper(?))",
+    "ORDER BY vehicle.name,cycle.cycle_number DESC LIMIT 100",
+  ].join(" "), normalized, pattern, pattern, normalized);
+  const includeVin = actor.roleId === "ROLE-MANAGEMENT" || actor.roleId === "ROLE-OPERATIONS";
+  const options = new Map();
+  for (const row of result) {
+    if (!hasObjectScope(actor, String(row.vehicle_id), String(row.cycle_id))) continue;
+    const key = String(row.vehicle_id);
+    const current = options.get(key);
+    const cycle = vehicleOption(row, includeVin).cycles[0];
+    if (current) current.cycles.push(cycle);
+    else options.set(key, vehicleOption(row, includeVin));
+  }
+  return [...options.values()];
+}
+
+async function assigneeChoices(db, actor) {
+  if (!actor.capabilities.has("p0.work_order.create")) return [];
+  const result = await all(db, [
+    "SELECT person.id AS subject_id,person.full_name,role.label_fa AS role_label",
+    "FROM r1_g05_organization_memberships membership",
+    "JOIN r1_g05_membership_role_assignments assignment ON assignment.membership_id=membership.id",
+    "JOIN authorization_roles role ON role.id=assignment.role_id AND role.is_active=1",
+    "JOIN people person ON person.id=membership.subject_id AND person.active=1",
+    "WHERE membership.organization_id=? AND role.id='ROLE-TECH-ASSIGNED'",
+    "AND membership.valid_from<=? AND (membership.valid_to IS NULL OR membership.valid_to>?)",
+    "AND membership.disabled_at IS NULL AND membership.revoked_at IS NULL",
+    "AND assignment.valid_from<=? AND (assignment.valid_to IS NULL OR assignment.valid_to>?)",
+    "AND assignment.revoked_at IS NULL ORDER BY person.full_name",
+  ].join(" "), actor.organizationId, actor.now, actor.now, actor.now, actor.now);
+  return result.map((row) => ({ subjectKey: String(row.subject_id), label: String(row.full_name), role: String(row.role_label) }));
+}
+
+async function providerChoices(db, actor) {
+  if (!actor.capabilities.has("p0.provider.read")) return [];
+  const result = await all(db, [
+    "SELECT id,display_name,entity_group FROM contact_entities",
+    "WHERE active=1 AND entity_group IN ('پیمانکار','تامین‌کننده','ارائه‌دهنده خدمت')",
+    "ORDER BY display_name LIMIT 100",
+  ].join(" "));
+  return result.map((row) => ({ providerKey: String(row.id), label: String(row.display_name), group: String(row.entity_group) }));
+}
+
+function publicTask(row) {
+  return {
+    taskKey: String(row.id),
+    title: String(row.title),
+    description: String(row.description || ""),
+    status: String(row.status),
+    priority: String(row.priority),
+    dueAt: String(row.due_at),
+    vehicleKey: String(row.vehicle_id),
+    cycleKey: String(row.ownership_cycle_id),
+    vehicleLabel: vehicleLabel(row),
+    cycleLabel: cycleLabel(row),
+    assignee: String(row.assignee_name || ""),
+    latestUpdateKey: row.latest_update_id ? String(row.latest_update_id) : null,
+    progress: row.progress_percent == null ? null : Number(row.progress_percent),
+    result: row.result_text == null ? null : String(row.result_text),
+    performedAt: row.performed_at == null ? null : String(row.performed_at),
+    reviewDecision: row.review_decision == null ? null : String(row.review_decision),
+    reviewNote: row.review_note == null ? null : String(row.review_note),
+    evidenceCount: Number(row.evidence_count || 0),
+  };
+}
+
+async function workOrders(db, actor, { vehicleId = null, cycleId = null } = {}) {
+  if (!actor.capabilities.has("p0.work_order.read") && !actor.capabilities.has("p0.work_order.assigned.read")) return [];
+  const result = await all(db, [
+    "SELECT work_order.*,person.full_name AS assignee_name,vehicle.name AS vehicle_name,vehicle.plate,",
+    "cycle.cycle_number,cycle.status AS cycle_status,update_row.id AS latest_update_id,",
+    "update_row.progress_percent,update_row.result_text,update_row.performed_at,review.decision AS review_decision,",
+    "review.note AS review_note,(SELECT COUNT(*) FROM p0_attachment_intents intent",
+    "JOIN p0_work_order_updates evidence_update ON evidence_update.id=intent.source_id",
+    "WHERE intent.source_kind='work_order_update' AND intent.state='available'",
+    "AND evidence_update.work_order_id=work_order.id) AS evidence_count",
+    "FROM p0_work_orders work_order JOIN people person ON person.id=work_order.assignee_subject_id",
+    "JOIN vehicles vehicle ON vehicle.id=work_order.vehicle_id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.id=work_order.ownership_cycle_id",
+    "LEFT JOIN p0_work_order_updates update_row ON update_row.id=(SELECT latest.id FROM p0_work_order_updates latest",
+    "WHERE latest.work_order_id=work_order.id ORDER BY latest.recorded_at DESC,latest.id DESC LIMIT 1)",
+    "LEFT JOIN p0_work_order_reviews review ON review.update_id=update_row.id",
+    "WHERE work_order.organization_id=? AND (? IS NULL OR work_order.vehicle_id=?)",
+    "AND (? IS NULL OR work_order.ownership_cycle_id=?) ORDER BY work_order.created_at DESC LIMIT 100",
+  ].join(" "), actor.organizationId, vehicleId, vehicleId, cycleId, cycleId);
+  return result.filter((row) => actor.roleId === "ROLE-TECH-ASSIGNED"
+    ? String(row.assignee_subject_id) === actor.subjectId
+    : hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id))).map(publicTask);
+}
+
+function providerCompletionReport(row) {
+  if (!row.completion_detail_json) return null;
+  try {
+    return cleanText(JSON.parse(String(row.completion_detail_json)).completionReport, 3000) || null;
+  } catch {
+    return null;
+  }
+}
+
+function publicProviderWork(row, financial) {
+  const completionReport = providerCompletionReport(row);
+  return {
+    providerWorkKey: String(row.id),
+    provider: String(row.provider_name),
+    title: cleanText(row.work_title, 180) || "کار بیرونی",
+    description: String(row.work_description),
+    status: String(row.operational_status),
+    performedAt: String(row.performed_at),
+    referredAt: cleanText(row.referred_at, 50) || String(row.performed_at),
+    expectedCompletionAt: cleanText(row.expected_completion_at, 50) || null,
+    recordedAt: String(row.recorded_at),
+    amountState: String(row.amount_state),
+    financialReview: String(row.financial_review_state),
+    vehicleKey: String(row.vehicle_id),
+    cycleKey: String(row.ownership_cycle_id),
+    vehicleLabel: vehicleLabel(row),
+    cycleLabel: cycleLabel(row),
+    ...(completionReport ? { completionReport } : {}),
+    ...(financial ? {
+      amountRial: row.amount_rial == null ? null : Number(row.amount_rial),
+      reportedAmountRial: row.reported_amount_rial == null ? null : Number(row.reported_amount_rial),
+    } : {}),
+  };
+}
+
+async function providerWorkRows(db, actor, { vehicleId = null, cycleId = null } = {}) {
+  if (!actor.capabilities.has("p0.provider_work.read")) return [];
+  const result = await all(db, [
+    "SELECT provider_work.*,provider.display_name AS provider_name,vehicle.name AS vehicle_name,vehicle.plate,",
+    "cycle.cycle_number,cycle.status AS cycle_status,detail.work_title,detail.referred_at,",
+    "detail.expected_completion_at,detail.reported_amount_rial,",
+    "(SELECT audit.detail_json FROM p0_audit_events audit WHERE audit.entity_kind='provider_work'",
+    "AND audit.entity_id=provider_work.id AND audit.action='provider_work_completed' ORDER BY audit.recorded_at DESC LIMIT 1) AS completion_detail_json",
+    "FROM p0_provider_work provider_work JOIN contact_entities provider ON provider.id=provider_work.provider_party_id",
+    "JOIN vehicles vehicle ON vehicle.id=provider_work.vehicle_id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.id=provider_work.ownership_cycle_id",
+    "LEFT JOIN p0_provider_work_details detail ON detail.provider_work_id=provider_work.id",
+    "WHERE provider_work.organization_id=? AND (? IS NULL OR provider_work.vehicle_id=?)",
+    "AND (? IS NULL OR provider_work.ownership_cycle_id=?) ORDER BY provider_work.recorded_at DESC LIMIT 100",
+  ].join(" "), actor.organizationId, vehicleId, vehicleId, cycleId, cycleId);
+  const financial = actor.capabilities.has("p0.financial_review.read");
+  return result.filter((row) => hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id)))
+    .map((row) => publicProviderWork(row, financial));
+}
+
+async function attachmentRows(db, actor, vehicleId, cycleId) {
+  const result = await all(db, [
+    "SELECT intent.attachment_id,intent.file_name,intent.content_type,intent.expected_size_bytes,",
+    "intent.expected_content_sha256,intent.source_kind,intent.source_id,intent.created_at,intent.created_by_subject_id",
+    "FROM p0_attachment_intents intent WHERE intent.organization_id=? AND intent.vehicle_id=?",
+    "AND intent.ownership_cycle_id=? AND intent.state='available' ORDER BY intent.created_at DESC",
+  ].join(" "), actor.organizationId, vehicleId, cycleId);
+  if (actor.roleId !== "ROLE-TECH-ASSIGNED") {
+    return result.map(publicAttachment);
+  }
+  const ownUpdates = new Set((await all(db, [
+    "SELECT update_row.id FROM p0_work_order_updates update_row",
+    "JOIN p0_work_orders work_order ON work_order.id=update_row.work_order_id",
+    "WHERE work_order.vehicle_id=? AND work_order.ownership_cycle_id=?",
+    "AND work_order.organization_id=? AND work_order.assignee_subject_id=?",
+  ].join(" "), vehicleId, cycleId, actor.organizationId, actor.subjectId)).map((row) => String(row.id)));
+  return result.filter((row) => row.source_kind === "work_order_update" && ownUpdates.has(String(row.source_id))).map(publicAttachment);
+}
+
+function publicAttachment(row) {
+  return {
+    attachmentKey: String(row.attachment_id),
+    fileName: String(row.file_name),
+    contentType: String(row.content_type),
+    sizeBytes: Number(row.expected_size_bytes),
+    sha256: String(row.expected_content_sha256),
+    sourceKind: String(row.source_kind),
+    createdAt: String(row.created_at),
+    downloadHref: `${PREFIX}/evidence/${encodeURIComponent(String(row.attachment_id))}/content`,
+  };
+}
+
+async function actionCenter(db, actor) {
+  const tasks = await workOrders(db, actor);
+  const nowMs = Date.parse(actor.now);
+  const providerWork = actor.capabilities.has("p0.provider_work.read") ? await providerWorkRows(db, actor) : [];
+  const pendingReviews = tasks.filter((task) => task.status === "منتظر بررسی");
+  const overdue = tasks.filter((task) => !["تأیید شده", "لغو شده"].includes(task.status) && Date.parse(task.dueAt) < nowMs);
+  const blocked = providerWork.filter((item) => item.amountState === "unpriced" && item.financialReview === "pending" && item.status !== "لغو شده");
+  const actionVehicles = new Map();
+  for (const item of [...tasks.filter((task) => !["تأیید شده", "لغو شده"].includes(task.status)), ...blocked]) {
+    actionVehicles.set(item.vehicleKey, { vehicleKey: item.vehicleKey, label: item.vehicleLabel, cycleKey: item.cycleKey, cycleLabel: item.cycleLabel });
+  }
+  return {
+    myTasks: actor.roleId === "ROLE-TECH-ASSIGNED" ? tasks : tasks.filter((task) => task.assignee === actor.subjectId),
+    tasks,
+    overdue,
+    pendingReviews: actor.capabilities.has("p0.work_order.review") ? pendingReviews : [],
+    blockedWork: actor.capabilities.has("p0.provider_work.read") ? blocked : [],
+    vehiclesRequiringAction: [...actionVehicles.values()],
+  };
+}
+
+async function workspacePayload(db, actor) {
+  const vehicles = actor.capabilities.has("p0.vehicle.read") ? await scopedVehicles(db, actor) : [];
+  return {
+    contractVersion: "p0-operational-capture-v1",
+    role: { id: actor.roleId, label: actor.roleLabel },
+    permissions: {
+      intake: actor.capabilities.has("p0.vehicle.intake"),
+      createWorkOrder: actor.capabilities.has("p0.work_order.create"),
+      progressAssignedWork: actor.capabilities.has("p0.work_order.progress"),
+      reviewWork: actor.capabilities.has("p0.work_order.review"),
+      recordProviderWork: actor.capabilities.has("p0.provider_work.write"),
+      recordKnownAmount: actor.capabilities.has("p0.provider_work.amount.write"),
+      financialReview: actor.capabilities.has("p0.financial_review.read"),
+      createProvider: actor.capabilities.has("p0.provider.write"),
+    },
+    vehicles,
+    assignees: await assigneeChoices(db, actor),
+    providers: await providerChoices(db, actor),
+    actionCenter: await actionCenter(db, actor),
+  };
+}
+
+async function loadReceipt(db, actor, commandType, key, fingerprint) {
+  const receipt = await first(db, [
+    "SELECT * FROM p0_command_receipts WHERE organization_id=? AND command_type=? AND idempotency_key=?",
+  ].join(" "), actor.organizationId, commandType, key);
+  if (!receipt) return null;
+  if (String(receipt.request_fingerprint) !== fingerprint) {
+    throw new P0Error("P0_IDEMPOTENCY_CONFLICT", 409, "این کلید قبلاً برای درخواست متفاوتی استفاده شده است");
+  }
+  return receipt;
+}
+
+function receiptInsert(db, id, actor, commandType, key, fingerprint) {
+  return db.prepare(`INSERT INTO p0_command_receipts
+    (id,organization_id,command_type,idempotency_key,request_fingerprint,state,created_by_subject_id)
+    VALUES (?,?,?,?,?,'pending',?)`).bind(id, actor.organizationId, commandType, key, fingerprint, actor.subjectId);
+}
+
+function receiptComplete(db, id, targetKind, targetId, result) {
+  return db.prepare(`UPDATE p0_command_receipts SET state='completed',target_kind=?,target_id=?,result_json=?,completed_at=?
+    WHERE id=? AND state='pending'`).bind(targetKind, targetId, JSON.stringify(result), new Date().toISOString(), id);
+}
+
+function auditInsert(db, id, actor, action, entityKind, entityId, vehicleId, cycleId, fingerprint, detail = {}) {
+  return db.prepare(`INSERT INTO p0_audit_events
+    (id,organization_id,actor_subject_id,action,entity_kind,entity_id,vehicle_id,ownership_cycle_id,
+     request_fingerprint,detail_json,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(id, actor.organizationId, actor.subjectId, action, entityKind, entityId,
+      vehicleId || null, cycleId || null, fingerprint, JSON.stringify(detail), new Date().toISOString());
+}
+
+function completedResult(receipt) {
+  if (receipt?.state !== "completed" || !receipt.result_json) return null;
+  try { return JSON.parse(String(receipt.result_json)); } catch { return null; }
+}
+
+async function findVinContext(db, vin) {
+  return first(db, [
+    "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,vehicle.plate,vehicle.status AS vehicle_status,",
+    "identity.full_vin,cycle.id AS cycle_id,cycle.cycle_number,cycle.opened_on,cycle.closed_on,cycle.status AS cycle_status",
+    "FROM vehicle_asset_identities identity JOIN vehicles vehicle ON vehicle.id=identity.vehicle_id",
+    "LEFT JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id AND cycle.closed_on IS NULL AND cycle.status='فعال'",
+    "WHERE upper(trim(identity.full_vin))=? ORDER BY cycle.cycle_number DESC LIMIT 1",
+  ].join(" "), vin);
+}
+
+async function createVehicle(request, env, actor) {
+  requireCapability(actor, "p0.vehicle.intake");
+  const body = await bodyJson(request);
+  const fullVin = normalizeVin(body.fullVin);
+  if (!validFullVin(fullVin)) throw new P0Error("P0_INVALID_VIN", 400, "VIN کامل و معتبر ۱۷ کاراکتری الزامی است");
+  const commandType = "p0.vehicle.find_or_create";
+  const key = idempotencyKey(request);
+  const normalized = {
+    fullVin,
+    name: requireValue(body.name, "نام خودرو", 160),
+    plate: requireValue(body.plate, "پلاک", 100),
+    openedAt: instant(body.openedAt, "زمان ورود"),
+    cycleType: cleanText(body.cycleType, 40) || "مالکیتی",
+    modelYear: Number(body.modelYear) || null,
+    color: cleanText(body.color, 60) || null,
+  };
+  const fingerprint = await objectHash(normalized);
+  const existingReceipt = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existingReceipt);
+  if (replay) return noStore({ ...replay, replayed: true });
+
+  let context = await findVinContext(env.DB, fullVin);
+  let created = false;
+  if (!context?.cycle_id) {
+    const response = await createOrReopenVehicleAsset(env, {
+      id: actor.subjectId,
+      fullName: actor.roleLabel,
+      canRegisterVehicle: true,
+      canOperate: true,
+    }, normalized);
+    const payload = await response.json();
+    if (!response.ok) {
+      if (response.status !== 409 || !payload?.vehicleId || !payload?.ownershipCycleId) {
+        throw new P0Error(payload?.code || "P0_VEHICLE_INTAKE_FAILED", response.status, payload?.error || "ثبت خودرو کامل نشد");
+      }
+    } else created = true;
+    context = await findVinContext(env.DB, fullVin);
+  }
+  if (!context?.vehicle_id || !context?.cycle_id) {
+    throw new P0Error("P0_OWNERSHIP_CYCLE_REQUIRED", 409, "خودرو پیدا شد اما چرخه فعال ندارد؛ ایجاد چرخه باید از مسیر کنترل‌شده انجام شود");
+  }
+  if (!hasObjectScope(actor, String(context.vehicle_id), String(context.cycle_id))) {
+    throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "خودروی پیدا‌شده خارج از محدوده دسترسی شماست");
+  }
+  const result = { vehicle: vehicleOption(context, true), created, duplicateVinPrevented: !created };
+  const receiptId = existingReceipt?.id || await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  if (!existingReceipt) {
+    await env.DB.batch([
+      receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+      auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:vehicle`), actor,
+        created ? "vehicle_created" : "duplicate_vin_resolved", "vehicle", String(context.vehicle_id),
+        String(context.vehicle_id), String(context.cycle_id), fingerprint, { created, duplicateVinPrevented: !created }),
+      receiptComplete(env.DB, receiptId, "vehicle", String(context.vehicle_id), result),
+    ]);
+  }
+  return noStore(result, created ? 201 : 200);
+}
+
+async function createProvider(request, env, actor) {
+  requireCapability(actor, "p0.provider.write");
+  const body = await bodyJson(request);
+  const displayName = requireValue(body.displayName, "نام ارائه‌دهنده", 180);
+  const mobile = cleanText(body.mobile, 30) || null;
+  const group = "ارائه‌دهنده خدمت";
+  const key = idempotencyKey(request);
+  const commandType = "p0.provider.create";
+  const fingerprint = await objectHash({ displayName, mobile, group });
+  const existingReceipt = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existingReceipt);
+  if (replay) return noStore({ ...replay, replayed: true });
+  const existing = await first(env.DB, `SELECT id,display_name,entity_group FROM contact_entities
+    WHERE lower(trim(display_name))=lower(trim(?)) AND entity_group IN ('پیمانکار','تامین‌کننده','ارائه‌دهنده خدمت')
+    LIMIT 1`, displayName);
+  const providerId = existing?.id || await stableId("P0-PARTY", `${displayName}:${mobile || ""}`);
+  const result = { provider: { providerKey: String(providerId), label: existing?.display_name || displayName, group: existing?.entity_group || group }, created: !existing };
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const statements = [receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint)];
+  if (!existing) statements.push(env.DB.prepare(`INSERT INTO contact_entities
+    (id,display_name,entity_group,mobile,identity_status,notes,active)
+    VALUES (?,?,?,?,'ثبت اولیه','ایجادشده از جریان عملیاتی کنترل‌شده',1)`)
+    .bind(providerId, displayName, group, mobile));
+  statements.push(
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:provider`), actor,
+      existing ? "provider_selected" : "provider_created", "provider", String(providerId), null, null, fingerprint),
+    receiptComplete(env.DB, receiptId, "provider", String(providerId), result),
+  );
+  await env.DB.batch(statements);
+  return noStore(result, existing ? 200 : 201);
+}
+
+async function createWorkOrder(request, env, actor) {
+  requireCapability(actor, "p0.work_order.create");
+  const body = await bodyJson(request);
+  const normalized = {
+    vehicleId: requireValue(body.vehicleKey, "خودرو", 100),
+    cycleId: requireValue(body.cycleKey, "چرخه", 100),
+    title: requireValue(body.title, "عنوان", 180),
+    description: cleanText(body.description, 3000),
+    assigneeSubjectId: requireValue(body.assigneeKey, "مسئول انجام", 100),
+    dueAt: instant(body.dueAt, "موعد"),
+    priority: ["عادی", "مهم", "فوری"].includes(body.priority) ? body.priority : "عادی",
+  };
+  await vehicleCycle(env.DB, actor, normalized.vehicleId, normalized.cycleId);
+  const assignee = await first(env.DB, [
+    "SELECT person.id,person.full_name FROM people person",
+    "JOIN r1_g05_organization_memberships membership ON membership.subject_id=person.id",
+    "JOIN r1_g05_membership_role_assignments assignment ON assignment.membership_id=membership.id",
+    "WHERE person.id=? AND person.active=1 AND membership.organization_id=?",
+    "AND membership.valid_from<=? AND (membership.valid_to IS NULL OR membership.valid_to>?)",
+    "AND membership.disabled_at IS NULL AND membership.revoked_at IS NULL",
+    "AND assignment.role_id='ROLE-TECH-ASSIGNED' AND assignment.valid_from<=?",
+    "AND (assignment.valid_to IS NULL OR assignment.valid_to>?) AND assignment.revoked_at IS NULL LIMIT 1",
+  ].join(" "), normalized.assigneeSubjectId, actor.organizationId, actor.now, actor.now, actor.now, actor.now);
+  if (!assignee) throw new P0Error("P0_ASSIGNEE_NOT_ALLOWED", 409, "مسئول فنی مجاز در این سازمان پیدا نشد");
+  const key = idempotencyKey(request);
+  const commandType = "p0.work_order.create";
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const workOrderId = await stableId("P0-WORK", `${actor.organizationId}:${key}`);
+  const result = { workOrder: {
+    taskKey: workOrderId,
+    title: normalized.title,
+    description: normalized.description,
+    status: "واگذار شده",
+    priority: normalized.priority,
+    dueAt: normalized.dueAt,
+    vehicleKey: normalized.vehicleId,
+    cycleKey: normalized.cycleId,
+    assignee: String(assignee.full_name),
+  } };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`INSERT INTO p0_work_orders
+      (id,organization_id,vehicle_id,ownership_cycle_id,title,description,assignee_subject_id,due_at,priority,status,created_by_subject_id)
+      VALUES (?,?,?,?,?,?,?,?,?,'واگذار شده',?)`)
+      .bind(workOrderId, actor.organizationId, normalized.vehicleId, normalized.cycleId, normalized.title,
+        normalized.description, normalized.assigneeSubjectId, normalized.dueAt, normalized.priority, actor.subjectId),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:work-order`), actor,
+      "work_order_assigned", "work_order", workOrderId, normalized.vehicleId, normalized.cycleId,
+      fingerprint, { assigneeSubjectId: normalized.assigneeSubjectId, dueAt: normalized.dueAt }),
+    receiptComplete(env.DB, receiptId, "work_order", workOrderId, result),
+  ]);
+  return noStore(result, 201);
+}
+
+async function assignedWorkOrder(db, actor, workOrderId, { reviewer = false } = {}) {
+  const row = await first(db, [
+    "SELECT work_order.*,vehicle.name AS vehicle_name,vehicle.plate,cycle.cycle_number,cycle.status AS cycle_status",
+    "FROM p0_work_orders work_order JOIN vehicles vehicle ON vehicle.id=work_order.vehicle_id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.id=work_order.ownership_cycle_id",
+    "WHERE work_order.id=? AND work_order.organization_id=?",
+  ].join(" "), workOrderId, actor.organizationId);
+  if (!row) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "دستورکار پیدا نشد");
+  if (reviewer) {
+    if (!hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id))) {
+      throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "این دستورکار خارج از محدوده دسترسی شماست");
+    }
+  } else if (String(row.assignee_subject_id) !== actor.subjectId) {
+    throw new P0Error("P0_ASSIGNED_WORK_ONLY", 403, "فقط مسئول تعیین‌شده می‌تواند این گزارش را ثبت کند");
+  }
+  return row;
+}
+
+async function recordWorkProgress(request, env, actor, workOrderId) {
+  requireCapability(actor, "p0.work_order.progress");
+  const workOrder = await assignedWorkOrder(env.DB, actor, workOrderId);
+  if (["تأیید شده", "لغو شده"].includes(String(workOrder.status))) {
+    throw new P0Error("P0_WORK_ORDER_FINAL", 409, "این دستورکار دیگر قابل گزارش نیست");
+  }
+  const body = await bodyJson(request);
+  const normalized = {
+    workOrderId,
+    progressPercent: Math.trunc(Number(body.progressPercent)),
+    resultText: requireValue(body.result, "نتیجه کار", 3000),
+    performedAt: instant(body.performedAt, "زمان انجام"),
+  };
+  if (!Number.isInteger(normalized.progressPercent) || normalized.progressPercent < 0 || normalized.progressPercent > 100) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "درصد پیشرفت باید بین صفر تا صد باشد");
+  }
+  const key = idempotencyKey(request);
+  const commandType = "p0.work_order.progress";
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const updateId = await stableId("P0-UPDATE", `${workOrderId}:${key}`);
+  const recordedAt = new Date().toISOString();
+  const nextStatus = normalized.progressPercent === 100 ? "منتظر بررسی" : "در حال انجام";
+  const result = { update: {
+    updateKey: updateId,
+    taskKey: workOrderId,
+    progress: normalized.progressPercent,
+    result: normalized.resultText,
+    performedAt: normalized.performedAt,
+    recordedAt,
+    status: nextStatus,
+  } };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`INSERT INTO p0_work_order_updates
+      (id,work_order_id,progress_percent,result_text,performed_at,recorded_at,created_by_subject_id)
+      VALUES (?,?,?,?,?,?,?)`).bind(updateId, workOrderId, normalized.progressPercent, normalized.resultText,
+      normalized.performedAt, recordedAt, actor.subjectId),
+    env.DB.prepare("UPDATE p0_work_orders SET status=?,updated_at=? WHERE id=?")
+      .bind(nextStatus, recordedAt, workOrderId),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:progress`), actor,
+      "work_order_progress_recorded", "work_order_update", updateId, String(workOrder.vehicle_id),
+      String(workOrder.ownership_cycle_id), fingerprint, { progressPercent: normalized.progressPercent, status: nextStatus }),
+    receiptComplete(env.DB, receiptId, "work_order_update", updateId, result),
+  ]);
+  return noStore(result, 201);
+}
+
+async function reviewWork(request, env, actor, workOrderId) {
+  requireCapability(actor, "p0.work_order.review");
+  const workOrder = await assignedWorkOrder(env.DB, actor, workOrderId, { reviewer: true });
+  if (String(workOrder.status) !== "منتظر بررسی") {
+    throw new P0Error("P0_REVIEW_NOT_PENDING", 409, "نتیجه‌ای برای بررسی نهایی در انتظار نیست");
+  }
+  const body = await bodyJson(request);
+  const decision = body.decision === "accepted" ? "accepted" : body.decision === "rejected" ? "rejected" : null;
+  if (!decision) throw new P0Error("P0_VALIDATION_ERROR", 400, "تصمیم بررسی معتبر نیست");
+  const latest = await first(env.DB, `SELECT id FROM p0_work_order_updates WHERE work_order_id=?
+    ORDER BY recorded_at DESC,id DESC LIMIT 1`, workOrderId);
+  if (!latest) throw new P0Error("P0_REVIEW_NOT_PENDING", 409, "گزارش قابل بررسی پیدا نشد");
+  const note = cleanText(body.note, 2000);
+  if (decision === "rejected" && !note) {
+    throw new P0Error("P0_REVIEW_NOTE_REQUIRED", 400, "یادداشت بازگشت برای اصلاح الزامی است");
+  }
+  const normalized = { workOrderId, updateId: String(latest.id), decision, note };
+  const key = idempotencyKey(request);
+  const commandType = "p0.work_order.review";
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const reviewId = await stableId("P0-REVIEW", `${workOrderId}:${key}`);
+  const reviewedAt = new Date().toISOString();
+  const status = decision === "accepted" ? "تأیید شده" : "برگشت برای اصلاح";
+  const result = { review: { taskKey: workOrderId, decision, note: normalized.note, reviewedAt, status } };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`INSERT INTO p0_work_order_reviews
+      (id,work_order_id,update_id,decision,note,reviewed_by_subject_id,reviewed_at)
+      VALUES (?,?,?,?,?,?,?)`).bind(reviewId, workOrderId, latest.id, decision, normalized.note, actor.subjectId, reviewedAt),
+    env.DB.prepare("UPDATE p0_work_orders SET status=?,updated_at=? WHERE id=?")
+      .bind(status, reviewedAt, workOrderId),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:review`), actor,
+      decision === "accepted" ? "work_order_accepted" : "work_order_rejected", "work_order_review", reviewId,
+      String(workOrder.vehicle_id), String(workOrder.ownership_cycle_id), fingerprint, { decision, status }),
+    receiptComplete(env.DB, receiptId, "work_order_review", reviewId, result),
+  ]);
+  return noStore(result, 201);
+}
+
+async function recordProviderWork(request, env, actor) {
+  requireCapability(actor, "p0.provider_work.write");
+  const body = await bodyJson(request);
+  const amountState = body.amountState === "known" ? "known" : body.amountState === "unpriced" ? "unpriced" : null;
+  if (!amountState) throw new P0Error("P0_VALIDATION_ERROR", 400, "وضعیت مبلغ باید مشخص یا قیمت‌گذاری‌نشده باشد");
+  if (amountState === "known") requireCapability(actor, "p0.provider_work.amount.write");
+  const amountRial = amountState === "known" ? Math.trunc(Number(body.amountRial)) : null;
+  if (amountState === "known" && (!Number.isSafeInteger(amountRial) || amountRial < 0)) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "مبلغ ریالی معتبر نیست");
+  }
+  if (amountState === "unpriced" && body.amountRial != null && cleanText(body.amountRial) !== "") {
+    throw new P0Error("P0_UNPRICED_AMOUNT_MUST_BE_NULL", 400, "کار قیمت‌گذاری‌نشده نباید مبلغ ساختگی داشته باشد");
+  }
+  const reportedAmountInput = cleanText(body.reportedAmountRial, 30);
+  const reportedAmountRial = reportedAmountInput ? Math.trunc(Number(reportedAmountInput)) : null;
+  if (reportedAmountRial != null && (!Number.isSafeInteger(reportedAmountRial) || reportedAmountRial <= 0)) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "مبلغ اعلامی باید عدد صحیح مثبت باشد");
+  }
+  if (amountState === "known" && reportedAmountRial != null) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "مبلغ قطعی و مبلغ اعلامی هم‌زمان ثبت نمی‌شوند");
+  }
+  const referredAt = instant(body.referredAt || body.performedAt, "زمان ارجاع یا شروع");
+  const expectedCompletionAt = instant(body.expectedCompletionAt || body.performedAt, "زمان مورد انتظار تکمیل");
+  if (Date.parse(expectedCompletionAt) < Date.parse(referredAt)) {
+    throw new P0Error("P0_EXPECTED_COMPLETION_BEFORE_REFERRAL", 400, "زمان مورد انتظار تکمیل نباید پیش از زمان ارجاع باشد");
+  }
+  const normalized = {
+    vehicleId: requireValue(body.vehicleKey, "خودرو", 100),
+    cycleId: requireValue(body.cycleKey, "چرخه", 100),
+    providerId: requireValue(body.providerKey, "ارائه‌دهنده", 100),
+    title: requireValue(body.title || body.description, "عنوان کار", 180),
+    description: requireValue(body.description, "شرح کار", 3000),
+    operationalStatus: ["برنامه‌ریزی شده", "در حال انجام", "انجام شده", "لغو شده"].includes(body.status)
+      ? body.status : "انجام شده",
+    referredAt,
+    expectedCompletionAt,
+    performedAt: referredAt,
+    amountState,
+    amountRial,
+    reportedAmountRial,
+  };
+  await vehicleCycle(env.DB, actor, normalized.vehicleId, normalized.cycleId);
+  const provider = await first(env.DB, "SELECT id,display_name FROM contact_entities WHERE id=? AND active=1", normalized.providerId);
+  if (!provider) throw new P0Error("P0_PROVIDER_NOT_FOUND", 404, "ارائه‌دهنده انتخاب‌شده پیدا نشد");
+  const key = idempotencyKey(request);
+  const commandType = "p0.provider_work.create";
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const providerWorkId = await stableId("P0-PROVIDER-WORK", `${actor.organizationId}:${key}`);
+  const recordedAt = new Date().toISOString();
+  const financialReviewState = amountState === "unpriced" ? "pending" : "not_required";
+  const row = {
+    id: providerWorkId, provider_name: provider.display_name, work_description: normalized.description,
+    work_title: normalized.title, referred_at: normalized.referredAt,
+    expected_completion_at: normalized.expectedCompletionAt, reported_amount_rial: normalized.reportedAmountRial,
+    operational_status: normalized.operationalStatus, performed_at: normalized.performedAt, recorded_at: recordedAt,
+    amount_state: amountState, amount_rial: amountRial, financial_review_state: financialReviewState,
+    vehicle_id: normalized.vehicleId, ownership_cycle_id: normalized.cycleId,
+    vehicle_name: "", plate: "", cycle_number: 1, cycle_status: "",
+  };
+  const context = await vehicleCycle(env.DB, actor, normalized.vehicleId, normalized.cycleId);
+  Object.assign(row, context);
+  const result = { providerWork: publicProviderWork(row, actor.capabilities.has("p0.financial_review.read")) };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`INSERT INTO p0_provider_work
+      (id,organization_id,vehicle_id,ownership_cycle_id,provider_party_id,work_description,operational_status,
+       performed_at,recorded_at,amount_state,amount_rial,financial_review_state,created_by_subject_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(providerWorkId, actor.organizationId, normalized.vehicleId,
+      normalized.cycleId, normalized.providerId, normalized.description, normalized.operationalStatus,
+      normalized.performedAt, recordedAt, amountState, amountRial, financialReviewState, actor.subjectId),
+    env.DB.prepare(`INSERT INTO p0_provider_work_details
+      (provider_work_id,work_title,referred_at,expected_completion_at,reported_amount_rial)
+      VALUES (?,?,?,?,?)`).bind(providerWorkId, normalized.title, normalized.referredAt,
+      normalized.expectedCompletionAt, normalized.reportedAmountRial),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:provider-work`), actor,
+      "provider_work_recorded", "provider_work", providerWorkId, normalized.vehicleId, normalized.cycleId,
+      fingerprint, { title: normalized.title, amountState, financialReviewState,
+        operationalStatus: normalized.operationalStatus, referredAt: normalized.referredAt,
+        expectedCompletionAt: normalized.expectedCompletionAt }),
+    receiptComplete(env.DB, receiptId, "provider_work", providerWorkId, result),
+  ]);
+  return noStore(result, 201);
+}
+
+async function providerWorkRecord(db, actor, providerWorkId) {
+  const providerWork = await first(db, [
+    "SELECT provider_work.*,provider.display_name AS provider_name,vehicle.name AS vehicle_name,vehicle.plate,",
+    "cycle.cycle_number,cycle.status AS cycle_status,detail.work_title,detail.referred_at,",
+    "detail.expected_completion_at,detail.reported_amount_rial,",
+    "(SELECT audit.detail_json FROM p0_audit_events audit WHERE audit.entity_kind='provider_work'",
+    "AND audit.entity_id=provider_work.id AND audit.action='provider_work_completed' ORDER BY audit.recorded_at DESC LIMIT 1) AS completion_detail_json",
+    "FROM p0_provider_work provider_work JOIN contact_entities provider ON provider.id=provider_work.provider_party_id",
+    "JOIN vehicles vehicle ON vehicle.id=provider_work.vehicle_id",
+    "JOIN vehicle_ownership_cycles cycle ON cycle.id=provider_work.ownership_cycle_id",
+    "LEFT JOIN p0_provider_work_details detail ON detail.provider_work_id=provider_work.id",
+    "WHERE provider_work.id=? AND provider_work.organization_id=?",
+  ].join(" "), providerWorkId, actor.organizationId);
+  if (!providerWork) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "کار ارائه‌دهنده پیدا نشد");
+  await vehicleCycle(db, actor, String(providerWork.vehicle_id), String(providerWork.ownership_cycle_id));
+  return providerWork;
+}
+
+async function providerWorkDetail(env, actor, providerWorkId) {
+  requireCapability(actor, "p0.provider_work.write");
+  const providerWork = await providerWorkRecord(env.DB, actor, providerWorkId);
+  return noStore({ providerWork: publicProviderWork(providerWork, true) });
+}
+
+async function transitionProviderWork(request, env, actor, providerWorkId) {
+  requireCapability(actor, "p0.provider_work.write");
+  const body = await bodyJson(request);
+  const transition = body.transition === "start" || body.transition === "complete" ? body.transition : null;
+  if (!transition) throw new P0Error("P0_VALIDATION_ERROR", 400, "انتقال وضعیت کار معتبر نیست");
+  const completionReport = transition === "complete"
+    ? requireValue(body.completionReport, "گزارش پایان کار", 3000)
+    : null;
+  if (completionReport && completionReport.length < 2) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "گزارش پایان کار باید حداقل دو نویسه باشد");
+  }
+  const providerWork = await providerWorkRecord(env.DB, actor, providerWorkId);
+  const currentStatus = String(providerWork.operational_status);
+  const nextStatus = transition === "start" ? "در حال انجام" : "انجام شده";
+  const expectedStatus = transition === "start" ? "برنامه‌ریزی شده" : "در حال انجام";
+  const normalized = { providerWorkId, transition, completionReport };
+  const key = idempotencyKey(request);
+  const commandType = "p0.provider_work.status";
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  if (currentStatus !== expectedStatus) {
+    throw new P0Error("P0_PROVIDER_WORK_STATUS_CONFLICT", 409,
+      transition === "start" ? "فقط کار برنامه‌ریزی‌شده قابل شروع است" : "فقط کار در حال انجام قابل تکمیل است");
+  }
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const changedAt = new Date().toISOString();
+  const completedAt = transition === "complete" ? changedAt : String(providerWork.performed_at);
+  const resultRow = {
+    ...providerWork,
+    operational_status: nextStatus,
+    performed_at: completedAt,
+    updated_at: changedAt,
+    completion_detail_json: completionReport ? JSON.stringify({ completionReport }) : providerWork.completion_detail_json,
+  };
+  const result = {
+    providerWork: publicProviderWork(resultRow, true),
+    financialEffect: "none",
+  };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`UPDATE p0_provider_work SET operational_status=?,performed_at=?,updated_at=?
+      WHERE id=? AND organization_id=? AND operational_status=?`).bind(nextStatus, completedAt, changedAt,
+      providerWorkId, actor.organizationId, expectedStatus),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:provider-status`), actor,
+      transition === "start" ? "provider_work_started" : "provider_work_completed", "provider_work", providerWorkId,
+      String(providerWork.vehicle_id), String(providerWork.ownership_cycle_id), fingerprint,
+      { fromStatus: currentStatus, toStatus: nextStatus, completionReport, financialEffect: "none" }),
+    receiptComplete(env.DB, receiptId, "provider_work", providerWorkId, result),
+  ]);
+  return noStore(result);
+}
+
+async function resolveProviderWorkAmount(request, env, actor, providerWorkId) {
+  requireCapability(actor, "p0.provider_work.amount.write");
+  requireCapability(actor, "p0.financial_review.read");
+  const body = await bodyJson(request);
+  const declaredAmountRial = Number(body.declaredAmountRial);
+  if (!Number.isSafeInteger(declaredAmountRial) || declaredAmountRial <= 0) {
+    throw new P0Error("P0_VALIDATION_ERROR", 400, "مبلغ اعلامی باید عدد صحیح مثبت باشد");
+  }
+  const providerWork = await providerWorkRecord(env.DB, actor, providerWorkId);
+  if (String(providerWork.operational_status) === "لغو شده") {
+    throw new P0Error("P0_PROVIDER_WORK_CANCELLED", 409, "کار لغوشده قابل تعیین مبلغ نیست");
+  }
+  const normalized = { providerWorkId, declaredAmountRial };
+  const key = idempotencyKey(request);
+  const commandType = "p0.provider_work.financial_review";
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  if (String(providerWork.amount_state) !== "unpriced" || providerWork.amount_rial != null
+    || String(providerWork.financial_review_state) !== "pending") {
+    throw new P0Error("P0_PROVIDER_WORK_ALREADY_PRICED", 409, "مبلغ این کار قبلاً تعیین تکلیف شده است");
+  }
+  const receiptId = await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const resolvedAt = new Date().toISOString();
+  const resolvedRow = {
+    ...providerWork,
+    amount_state: "known",
+    amount_rial: declaredAmountRial,
+    reported_amount_rial: declaredAmountRial,
+    financial_review_state: "resolved",
+    updated_at: resolvedAt,
+  };
+  const result = {
+    providerWork: publicProviderWork(resolvedRow, true),
+    accountingEffect: "none",
+    paymentEffect: "none",
+  };
+  await env.DB.batch([
+    receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+    env.DB.prepare(`UPDATE p0_provider_work
+      SET amount_state='known',amount_rial=?,financial_review_state='resolved',updated_at=?
+      WHERE id=? AND organization_id=? AND amount_state='unpriced' AND amount_rial IS NULL
+        AND financial_review_state='pending'`).bind(declaredAmountRial, resolvedAt, providerWorkId, actor.organizationId),
+    env.DB.prepare(`UPDATE p0_provider_work_details SET reported_amount_rial=?,updated_at=?
+      WHERE provider_work_id=?`).bind(declaredAmountRial, resolvedAt, providerWorkId),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:financial-review`), actor,
+      "provider_work_amount_resolved", "provider_work", providerWorkId, String(providerWork.vehicle_id),
+      String(providerWork.ownership_cycle_id), fingerprint,
+      { amountRial: declaredAmountRial, financialReviewState: "resolved", accountingEffect: "none", paymentEffect: "none" }),
+    receiptComplete(env.DB, receiptId, "provider_work", providerWorkId, result),
+  ]);
+  return noStore(result);
+}
+
+async function evidenceSource(db, actor, sourceKind, sourceId, { write = false } = {}) {
+  if (sourceKind === "work_order_update") {
+    const row = await first(db, [
+      "SELECT update_row.id,work_order.id AS work_order_id,work_order.organization_id,work_order.vehicle_id,",
+      "work_order.ownership_cycle_id,work_order.assignee_subject_id",
+      "FROM p0_work_order_updates update_row JOIN p0_work_orders work_order ON work_order.id=update_row.work_order_id",
+      "WHERE update_row.id=? AND work_order.organization_id=?",
+    ].join(" "), sourceId, actor.organizationId);
+    if (!row) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "گزارش کار پیدا نشد");
+    if (actor.roleId === "ROLE-TECH-ASSIGNED") {
+      if (String(row.assignee_subject_id) !== actor.subjectId) throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "این مدرک خارج از کار واگذارشده شماست");
+    } else {
+      if (write) requireCapability(actor, "p0.evidence.write"); else requireCapability(actor, "p0.evidence.read");
+      if (!hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id))) throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "این مدرک خارج از محدوده شماست");
+    }
+    return row;
+  }
+  if (sourceKind === "provider_work") {
+    if (write) requireCapability(actor, "p0.provider_work.write"); else requireCapability(actor, "p0.provider_work.read");
+    const row = await first(db, `SELECT id,organization_id,vehicle_id,ownership_cycle_id FROM p0_provider_work
+      WHERE id=? AND organization_id=?`, sourceId, actor.organizationId);
+    if (!row) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "کار ارائه‌دهنده پیدا نشد");
+    if (!hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id))) throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "این مدرک خارج از محدوده شماست");
+    return row;
+  }
+  throw new P0Error("P0_EVIDENCE_SOURCE_INVALID", 400, "نوع مدرک معتبر نیست");
+}
+
+function safeFileName(value) {
+  const normalized = requireValue(value, "نام فایل", 180).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-");
+  return normalized || "evidence";
+}
+
+async function uploadEvidence(request, env, actor) {
+  requireCapability(actor, "p0.evidence.write");
+  if (!env.FILES?.put || !env.FILES?.get) throw new P0Error("P0_EVIDENCE_STORAGE_UNAVAILABLE", 503, "فضای نگهداری مدرک در دسترس نیست");
+  let form;
+  try { form = await request.formData(); } catch { throw new P0Error("P0_MULTIPART_REQUIRED", 400, "فایل مدرک ارسال نشده است"); }
+  const file = form.get("file");
+  if (!file || typeof file.arrayBuffer !== "function") throw new P0Error("P0_EVIDENCE_REQUIRED", 400, "یک تصویر یا سند انتخاب کنید");
+  if (file.size < 1 || file.size > MAX_EVIDENCE_BYTES) throw new P0Error("P0_EVIDENCE_SIZE_INVALID", 413, "حجم مدرک باید کمتر از ۱۰ مگابایت باشد");
+  if (!EVIDENCE_TYPES.has(file.type)) throw new P0Error("P0_EVIDENCE_TYPE_INVALID", 415, "فقط تصویر یا PDF مجاز است");
+  const sourceKind = requireValue(form.get("sourceKind"), "نوع مدرک", 40);
+  const sourceId = requireValue(form.get("sourceKey"), "رکورد مرتبط", 120);
+  const source = await evidenceSource(env.DB, actor, sourceKind, sourceId, { write: true });
+  const bytes = await file.arrayBuffer();
+  const contentSha256 = await sha256(bytes);
+  const fileName = safeFileName(file.name);
+  const key = idempotencyKey(request);
+  const commandType = "p0.evidence.upload";
+  const normalized = { sourceKind, sourceId, fileName, contentType: file.type, size: file.size, contentSha256 };
+  const fingerprint = await objectHash(normalized);
+  const existing = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
+  const replay = completedResult(existing);
+  if (replay) return noStore({ ...replay, replayed: true });
+  const receiptId = existing?.id || await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const attachmentId = await stableId("P0-ATTACHMENT", `${actor.organizationId}:${sourceKind}:${sourceId}:${key}`);
+  const objectKey = ["p0", actor.organizationId, String(source.vehicle_id), String(source.ownership_cycle_id),
+    sourceKind, sourceId, attachmentId, fileName].map((part) => encodeURIComponent(part)).join("/");
+  if (!existing) {
+    await env.DB.batch([
+      receiptInsert(env.DB, receiptId, actor, commandType, key, fingerprint),
+      env.DB.prepare(`INSERT INTO p0_attachment_intents
+        (attachment_id,command_receipt_id,organization_id,source_kind,source_id,vehicle_id,ownership_cycle_id,
+         object_key,file_name,content_type,expected_size_bytes,expected_content_sha256,state,created_by_subject_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending_r2',?)`).bind(attachmentId, receiptId, actor.organizationId,
+        sourceKind, sourceId, source.vehicle_id, source.ownership_cycle_id, objectKey, fileName, file.type,
+        file.size, contentSha256, actor.subjectId),
+    ]);
+  }
+  let stored = await env.FILES.head?.(objectKey);
+  if (!stored || stored.size !== file.size || stored.customMetadata?.sha256 !== contentSha256) {
+    stored = await env.FILES.put(objectKey, bytes, {
+      httpMetadata: { contentType: file.type },
+      customMetadata: { sha256: contentSha256, sourceKind, sourceId },
+      sha256: contentSha256,
+    });
+  }
+  if (!stored?.version || !stored?.etag) throw new P0Error("P0_EVIDENCE_STORAGE_FAILED", 502, "ثبت پایدار مدرک کامل نشد");
+  const availableAt = new Date().toISOString();
+  const result = { attachment: {
+    attachmentKey: attachmentId,
+    fileName,
+    contentType: file.type,
+    sizeBytes: file.size,
+    sha256: contentSha256,
+    sourceKind,
+    createdAt: availableAt,
+    downloadHref: `${PREFIX}/evidence/${encodeURIComponent(attachmentId)}/content`,
+  } };
+  const finalized = await first(env.DB, "SELECT state FROM p0_attachment_intents WHERE attachment_id=?", attachmentId);
+  if (finalized?.state !== "available") {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT OR IGNORE INTO attachments
+        (id,entity_type,entity_id,vehicle_id,object_key,file_name,content_type,size_bytes,uploaded_by)
+        VALUES (?,?,?,?,?,?,?,?,?)`).bind(attachmentId, sourceKind, sourceId, source.vehicle_id, objectKey,
+        fileName, file.type, file.size, actor.subjectId),
+      env.DB.prepare(`INSERT OR IGNORE INTO p0_attachment_integrity
+        (attachment_id,content_sha256,object_key,r2_version,r2_etag,verified_size_bytes,verified_at)
+        VALUES (?,?,?,?,?,?,?)`).bind(attachmentId, contentSha256, objectKey, stored.version, stored.etag, file.size, availableAt),
+      env.DB.prepare(`UPDATE p0_attachment_intents SET state='available',r2_version=?,r2_etag=?,available_at=?
+        WHERE attachment_id=? AND state='pending_r2'`).bind(stored.version, stored.etag, availableAt, attachmentId),
+      auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:attachment`), actor,
+        "evidence_available", "attachment", attachmentId, String(source.vehicle_id),
+        String(source.ownership_cycle_id), fingerprint, { sourceKind, contentSha256, sizeBytes: file.size }),
+      receiptComplete(env.DB, receiptId, "attachment", attachmentId, result),
+    ]);
+  }
+  return noStore(result, 201);
+}
+
+async function downloadEvidence(request, env, actor, attachmentId) {
+  const intent = await first(env.DB, "SELECT * FROM p0_attachment_intents WHERE attachment_id=? AND state='available'", attachmentId);
+  if (!intent) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "مدرک پیدا نشد");
+  await evidenceSource(env.DB, actor, String(intent.source_kind), String(intent.source_id));
+  const object = await env.FILES?.get(String(intent.object_key));
+  if (!object) throw new P0Error("P0_EVIDENCE_STORAGE_MISSING", 404, "فایل مدرک در فضای نگهداری پیدا نشد");
+  const headers = new Headers({
+    "content-type": String(intent.content_type),
+    "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(String(intent.file_name))}`,
+    "cache-control": "private, no-store, max-age=0",
+    "x-content-type-options": "nosniff",
+    etag: String(intent.r2_etag),
+    vary: "cookie",
+  });
+  return new Response(request.method === "HEAD" ? null : object.body, { headers });
+}
+
+async function vehicleWorkspace(env, actor, vehicleId, cycleId) {
+  const technical = actor.roleId === "ROLE-TECH-ASSIGNED";
+  if (!technical) requireCapability(actor, "p0.vehicle.read");
+  const context = await vehicleCycle(env.DB, actor, vehicleId, cycleId, { allowAssigned: technical });
+  const tasks = await workOrders(env.DB, actor, { vehicleId, cycleId });
+  if (technical && tasks.length === 0) throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "این خودرو خارج از کار واگذارشده شماست");
+  const providerWork = technical ? [] : await providerWorkRows(env.DB, actor, { vehicleId, cycleId });
+  const attachments = await attachmentRows(env.DB, actor, vehicleId, cycleId);
+  const timeline = technical ? [] : (await all(env.DB, [
+    "SELECT action,entity_kind,recorded_at,detail_json FROM p0_audit_events",
+    "WHERE organization_id=? AND vehicle_id=? AND ownership_cycle_id=?",
+    "ORDER BY recorded_at DESC LIMIT 100",
+  ].join(" "), actor.organizationId, vehicleId, cycleId)).map((row) => ({
+    action: String(row.action), entityKind: String(row.entity_kind), recordedAt: String(row.recorded_at),
+  }));
+  return noStore({
+    vehicle: {
+      vehicleKey: String(context.vehicle_id),
+      label: vehicleLabel(context),
+      plate: cleanText(context.plate, 80) || null,
+      ...(technical ? {} : { vin: cleanText(context.full_vin, 17) || null }),
+      status: cleanText(context.vehicle_status, 100),
+    },
+    cycle: {
+      cycleKey: String(context.cycle_id), label: cycleLabel(context), number: Number(context.cycle_number),
+      type: cleanText(context.cycle_type, 80), status: cleanText(context.cycle_status, 80),
+      openedOn: cleanText(context.opened_on, 30), closedOn: context.closed_on ? String(context.closed_on) : null,
+    },
+    tasks,
+    providerWork,
+    attachments,
+    timeline,
+    currentStatus: tasks.some((task) => task.status === "منتظر بررسی") ? "در انتظار بررسی کار" :
+      providerWork.some((item) => item.amountState === "unpriced" && item.financialReview === "pending")
+        ? "نیازمند بررسی مالی کار بیرونی" : cleanText(context.vehicle_status, 100),
+  });
+}
+
+export function isP0Path(pathname) {
+  return pathname === PREFIX || pathname.startsWith(`${PREFIX}/`);
+}
+
+export async function handleP0Api(request, env, profile) {
+  const url = new URL(request.url);
+  if (!isP0Path(url.pathname)) return null;
+  try {
+    if (!profile?.id || !env?.DB?.prepare) throw new P0Error("P0_AUTHENTICATION_REQUIRED", 401, "برای ادامه وارد حساب کاربری شوید");
+    const actor = await authorityFor(env.DB, String(profile.id), new Date().toISOString());
+    if (url.pathname === `${PREFIX}/workspace` && ["GET", "HEAD"].includes(request.method)) {
+      return noStore(await workspacePayload(env.DB, actor));
+    }
+    if (url.pathname === `${PREFIX}/vehicles/search` && request.method === "GET") {
+      return noStore({ vehicles: await scopedVehicles(env.DB, actor, url.searchParams.get("q") || "") });
+    }
+    if (url.pathname === `${PREFIX}/vehicles` && request.method === "POST") return await createVehicle(request, env, actor);
+    if (url.pathname === `${PREFIX}/providers` && request.method === "POST") return await createProvider(request, env, actor);
+    if (url.pathname === `${PREFIX}/work-orders` && request.method === "POST") return await createWorkOrder(request, env, actor);
+    const progressMatch = url.pathname.match(/^\/api\/p0\/work-orders\/([^/]+)\/updates$/);
+    if (progressMatch && request.method === "POST") return await recordWorkProgress(request, env, actor, decodeURIComponent(progressMatch[1]));
+    const reviewMatch = url.pathname.match(/^\/api\/p0\/work-orders\/([^/]+)\/reviews$/);
+    if (reviewMatch && request.method === "POST") return await reviewWork(request, env, actor, decodeURIComponent(reviewMatch[1]));
+    if (url.pathname === `${PREFIX}/provider-work` && request.method === "POST") return await recordProviderWork(request, env, actor);
+    const providerDetailMatch = url.pathname.match(/^\/api\/p0\/provider-work\/([^/]+)$/);
+    if (providerDetailMatch && ["GET", "HEAD"].includes(request.method)) {
+      return await providerWorkDetail(env, actor, decodeURIComponent(providerDetailMatch[1]));
+    }
+    const providerStatusMatch = url.pathname.match(/^\/api\/p0\/provider-work\/([^/]+)\/status$/);
+    if (providerStatusMatch && request.method === "POST") {
+      return await transitionProviderWork(request, env, actor, decodeURIComponent(providerStatusMatch[1]));
+    }
+    const providerReviewMatch = url.pathname.match(/^\/api\/p0\/provider-work\/([^/]+)\/financial-review$/);
+    if (providerReviewMatch && request.method === "POST") {
+      return await resolveProviderWorkAmount(request, env, actor, decodeURIComponent(providerReviewMatch[1]));
+    }
+    if (url.pathname === `${PREFIX}/evidence` && request.method === "POST") return await uploadEvidence(request, env, actor);
+    const evidenceMatch = url.pathname.match(/^\/api\/p0\/evidence\/([^/]+)\/content$/);
+    if (evidenceMatch && ["GET", "HEAD"].includes(request.method)) return await downloadEvidence(request, env, actor, decodeURIComponent(evidenceMatch[1]));
+    if (url.pathname === `${PREFIX}/vehicle-workspace` && request.method === "GET") {
+      return await vehicleWorkspace(env, actor, requireValue(url.searchParams.get("vehicle"), "خودرو", 100),
+        requireValue(url.searchParams.get("cycle"), "چرخه", 100));
+    }
+    throw new P0Error("P0_ROUTE_NOT_FOUND", 404, "مسیر عملیاتی پیدا نشد");
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+export async function pendingUnpricedProviderWork(db, ownershipCycleId) {
+  const table = await first(db, "SELECT 1 AS available FROM sqlite_master WHERE type='table' AND name='p0_provider_work'");
+  if (!table) return 0;
+  const row = await first(db, `SELECT COUNT(*) AS count FROM p0_provider_work
+    WHERE ownership_cycle_id=? AND amount_state='unpriced' AND financial_review_state='pending'
+      AND operational_status<>'لغو شده'`, ownershipCycleId);
+  return Number(row?.count || 0);
+}

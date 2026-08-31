@@ -1,3 +1,5 @@
+import { validFullVin } from "./vehicle-identity-v21.js";
+
 const PREFIX = "/api/r1/workspace";
 const CONTRACT_VERSION = "r1-role-workspace-v1";
 const WORKSPACE_CAPABILITY = "r1.workspace.access";
@@ -11,6 +13,7 @@ const ROLE_LANDINGS = Object.freeze({
 });
 
 const FEATURE_NAVIGATION = Object.freeze([
+  Object.freeze({ id: "operations-center", label: "مرکز اقدام خودرو", href: "/operations-v18", capability: "p0.workspace.access", context: "none" }),
   Object.freeze({ id: "g01", label: "پرونده و چرخه‌های مالکیت", href: "/r1-g01-v1", capability: "r1.g01.dossier.read", context: "vehicle" }),
   Object.freeze({ id: "g02", label: "دریافت، نصب و برگشت قطعه", href: "/r1-g02-v1", capability: "r1.g02.inventory.read", context: "ownership_cycle" }),
   Object.freeze({ id: "g03", label: "پرداخت‌کننده ثالث و برگشت مالی", href: "/r1-g03-v1", capability: "r1.g03.finance.read", context: "ownership_cycle" }),
@@ -83,7 +86,7 @@ async function readVehicleOptions(db, authority, capabilities, now) {
   if (!capabilities.has("r1.g01.dossier.read")) return [];
   const projectionRows = await queryAll(db, [
     "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,",
-    "cycle.id AS ownership_cycle_id,cycle.cycle_number,cycle.opened_on,",
+    "identity.full_vin,cycle.id AS ownership_cycle_id,cycle.cycle_number,cycle.opened_on,",
     "cycle.closed_on,cycle.status,CASE WHEN EXISTS (",
     "SELECT 1 FROM r1_g01_cycle_entries entry",
     "WHERE entry.vehicle_id=vehicle.id AND entry.ownership_cycle_id=cycle.id",
@@ -117,17 +120,21 @@ async function readVehicleOptions(db, authority, capabilities, now) {
         label: labelForVehicle(row),
         cycles: [],
         dossierEligible: false,
+        identityReady: false,
       };
       vehicles.set(vehicleId, vehicle);
       cyclesByVehicle.set(vehicleId, new Map());
     }
     const cycleId = String(row.ownership_cycle_id);
     const dossierEligible = Number(row.dossier_eligible) === 1;
+    const identityReady = validFullVin(row.full_vin);
     const cycleById = cyclesByVehicle.get(vehicleId);
     const existingCycle = cycleById.get(cycleId);
     if (existingCycle) {
       if (dossierEligible) existingCycle.dossierEligible = true;
+      if (identityReady) existingCycle.identityReady = true;
       vehicle.dossierEligible ||= dossierEligible;
+      vehicle.identityReady ||= identityReady;
       continue;
     }
     const cycle = {
@@ -137,10 +144,12 @@ async function readVehicleOptions(db, authority, capabilities, now) {
       status: String(row.status || ""),
       isClosed: Boolean(row.closed_on),
       dossierEligible,
+      identityReady,
     };
     cycleById.set(cycleId, cycle);
     vehicle.cycles.push(cycle);
     vehicle.dossierEligible ||= dossierEligible;
+    vehicle.identityReady ||= identityReady;
   }
   return [...vehicles.values()];
 }

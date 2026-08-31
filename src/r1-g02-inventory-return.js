@@ -268,6 +268,10 @@ async function createInstall(request, db, actor, ownershipCycleId) {
   if (replay) return { movement: publicMovement(await loadMovement(db, actor.organizationId,
     replay.target_id)), idempotentReplay: true };
   const lot = await requireLotForCycle(db, actor, lotId, ownershipCycleId);
+  if (occurredOn < String(lot.received_on)) {
+    throw new ApiError("R1_G02_INSTALL_PREDATES_RECEIPT", 409,
+      "تاریخ نصب نمی‌تواند پیش از تاریخ دریافت قطعه باشد");
+  }
   const cycle = await requireOpenCycle(db, ownershipCycleId, lot.vehicle_id, occurredOn);
   return createOperationalMovement({ db, actor, key, fingerprint, commandType, lot, cycle,
     occurredOn, quantity, reasonCode, sourceReference, note, movementKind: "install",
@@ -677,12 +681,16 @@ async function loadOperationalContext(db, actor, ownershipCycleId) {
     session.prepare("SELECT id,vehicle_id,status FROM vehicle_ownership_cycles WHERE id=?")
       .bind(ownershipCycleId),
     session.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') AS as_of"),
-    session.prepare(`SELECT lot_id,item_id,item_name,unit,received_quantity,installed_quantity,
-        returned_quantity,on_hand_quantity,net_installed_quantity,balance_state
+    session.prepare(`SELECT lot_id,item_id,item_name,unit,vehicle_id,ownership_cycle_id,
+        receipt_event_id,receipt_movement_id,received_quantity,received_on,source_reference,
+        source_identity,baseline_quantity,installed_quantity,returned_quantity,on_hand_quantity,
+        net_installed_quantity,legacy_item_quantity,balance_state
       FROM r1_g02_lot_reconciliation_v1 WHERE organization_id=? AND ownership_cycle_id=?
       ORDER BY received_on,lot_id`).bind(actor.organizationId, ownershipCycleId),
-    session.prepare(`SELECT event_id,task_id,movement_id,parent_movement_id,movement_kind,item_name,
-        quantity,reason_code,business_occurred_on,performer_subject_id
+    session.prepare(`SELECT movement_id,lot_id,item_id,item_name,unit,event_id,task_id,vehicle_id,
+        ownership_cycle_id,movement_kind,parent_movement_id,quantity,stock_effect,reason_code,
+        business_occurred_on,source_reference,source_identity,recorder_subject_id,
+        performer_subject_id,created_at
       FROM r1_g02_movement_ledger_v1 WHERE organization_id=? AND ownership_cycle_id=?
       ORDER BY business_occurred_on,movement_id`).bind(actor.organizationId, ownershipCycleId),
     session.prepare(`SELECT original.movement_id,original.lot_id,original.item_name,
@@ -980,7 +988,7 @@ function auditInsert(db, id, actor, ownershipCycleId, receiptId, targetKind,
 
 async function loadPhysicalLot(db, organizationId, lotId) {
   const row = await first(db, `SELECT lot_id,item_id,item_name,unit,vehicle_id,ownership_cycle_id,
-      receipt_event_id,receipt_movement_id,received_quantity,received_on,source_identity,
+      receipt_event_id,receipt_movement_id,received_quantity,received_on,source_reference,source_identity,
       baseline_quantity,installed_quantity,returned_quantity,on_hand_quantity,net_installed_quantity,
       legacy_item_quantity,balance_state FROM r1_g02_lot_reconciliation_v1
     WHERE organization_id=? AND lot_id=?`, organizationId, lotId);
@@ -1045,7 +1053,8 @@ function physicalLotRow(row) {
     unit: String(row.unit), vehicleId: String(row.vehicle_id),
     ownershipCycleId: String(row.ownership_cycle_id), receiptEventId: String(row.receipt_event_id),
     receiptMovementId: Number(row.receipt_movement_id), receivedQuantity: Number(row.received_quantity),
-    receivedOn: String(row.received_on), sourceIdentity: String(row.source_identity),
+    receivedOn: String(row.received_on), sourceReference: String(row.source_reference),
+    sourceIdentity: String(row.source_identity),
     baselineQuantity: Number(row.baseline_quantity), installedQuantity: Number(row.installed_quantity),
     returnedQuantity: Number(row.returned_quantity), onHandQuantity: Number(row.on_hand_quantity),
     netInstalledQuantity: Number(row.net_installed_quantity), legacyItemQuantity: Number(row.legacy_item_quantity),
@@ -1080,7 +1089,8 @@ function movementRow(row) {
     ownershipCycleId: String(row.ownership_cycle_id), movementKind: String(row.movement_kind),
     parentMovementId: nullableNumber(row.parent_movement_id), quantity: Number(row.quantity),
     stockEffect: Number(row.stock_effect), reasonCode: String(row.reason_code),
-    businessOccurredOn: String(row.business_occurred_on), sourceIdentity: String(row.source_identity),
+    businessOccurredOn: String(row.business_occurred_on), sourceReference: String(row.source_reference),
+    sourceIdentity: String(row.source_identity),
     recorderSubjectId: String(row.recorder_subject_id), performerSubjectId: String(row.performer_subject_id),
     createdAt: String(row.created_at),
   };

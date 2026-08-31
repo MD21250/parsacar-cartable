@@ -71,7 +71,7 @@ function seedActor(raw, subjectId, scopeKind = "organization", objectId = "parsa
     .run(`scope-${subjectId}`, membershipId, scopeKind, objectId, "2026-01-01T00:00:00.000Z");
 }
 
-function seedVehicle(raw, suffix, { dossierEligible = false } = {}) {
+function seedVehicle(raw, suffix, { dossierEligible = false, identityReady = dossierEligible } = {}) {
   const vehicleId = `vehicle-${suffix}`;
   const cycleId = `cycle-${suffix}-1`;
   raw.prepare(`INSERT INTO vehicles
@@ -81,9 +81,9 @@ function seedVehicle(raw, suffix, { dossierEligible = false } = {}) {
   raw.prepare(`INSERT INTO vehicle_asset_identities
     (vehicle_id,full_vin,vin_last9,identity_status,identity_source)
     VALUES (?,?,?,?,?)`)
-    .run(vehicleId, dossierEligible ? `1HGCM82633A00435${suffix}` : null,
-      dossierEligible ? `00000000${suffix}` : null,
-      dossierEligible ? "تأییدشده" : "نیازمند تکمیل", "synthetic-test");
+    .run(vehicleId, identityReady ? `1HGCM82633A00435${suffix}` : null,
+      identityReady ? `00000000${suffix}` : null,
+      identityReady ? "تأییدشده" : "نیازمند تکمیل", "synthetic-test");
   raw.prepare(`INSERT INTO vehicle_ownership_cycles
     (id,vehicle_id,cycle_number,opened_on,status,created_by)
     VALUES (?,?,1,'2026-01-01','فعال','synthetic-test')`)
@@ -122,6 +122,7 @@ async function readWorkspace(raw, subjectId) {
 test("workspace compatibility projection preserves bridged vehicles and adds real unbridged cycles without writes", async () => {
   const raw = createDatabase();
   const bridged = seedVehicle(raw, "A", { dossierEligible: true });
+  const p0Identity = seedVehicle(raw, "P", { identityReady: true });
   const unbridged = seedVehicle(raw, "U");
   seedActor(raw, "management-selector");
   const before = {
@@ -131,12 +132,15 @@ test("workspace compatibility projection preserves bridged vehicles and adds rea
   };
 
   const payload = await readWorkspace(raw, "management-selector");
-  assert.deepEqual(payload.vehicles.map((vehicle) => vehicle.id), [bridged.vehicleId, unbridged.vehicleId]);
+  assert.deepEqual(payload.vehicles.map((vehicle) => vehicle.id), [bridged.vehicleId, p0Identity.vehicleId, unbridged.vehicleId]);
   assert.equal(payload.vehicles[0].dossierEligible, true);
   assert.equal(payload.vehicles[0].cycles[0].dossierEligible, true);
   assert.equal(payload.vehicles[1].dossierEligible, false);
   assert.equal(payload.vehicles[1].cycles[0].dossierEligible, false);
-  assert.match(payload.vehicles[1].label, /خودروی مصنوعی U · پلاک TEST-U/);
+  assert.equal(payload.vehicles[1].identityReady, true);
+  assert.equal(payload.vehicles[1].cycles[0].identityReady, true);
+  assert.equal(payload.vehicles[2].identityReady, false);
+  assert.match(payload.vehicles[2].label, /خودروی مصنوعی U · پلاک TEST-U/);
   assert.doesNotMatch(payload.vehicles[1].label, /vehicle-|cycle-|VIN/i);
   assert.doesNotMatch(JSON.stringify(payload.vehicles), /fullVin|vinLast9/);
   assert.deepEqual({
@@ -193,5 +197,16 @@ test("unbridged selection remains fail-closed for G01 and exposes a short Persia
     assert.match(source, /ابتدا VIN معتبر این خودرو را تکمیل کنید/);
     assert.match(source, /dossierEligible/);
   }
+  assert.match(workspaceScript, /VIN معتبر ثبت شده است؛ اتصال پرونده مالکیت این چرخه هنوز تکمیل نشده است/);
+  assert.match(workspaceScript, /identityReady/);
+  assert.match(workspaceScript, /\["\/finance-v18", "\/operations-v18"\]\.includes\(landing\.pathname\)/);
+  assert.match(workspaceScript, /landing\.searchParams\.set\("vehicle", vehicle\.id\)/);
+  assert.match(workspaceScript, /landing\.searchParams\.set\("cycle", cycle\.id\)/);
+  assert.match(workspaceScript, /syncSelectedContext\(vehicle, cycle\)/);
+  assert.match(workspaceScript, /window\.history\.replaceState/);
+  assert.match(workspaceScript, /url\.searchParams\.set\("vehicle", vehicle\.id\)/);
+  assert.match(workspaceScript, /url\.searchParams\.set\("cycle", cycle\.id\)/);
+  assert.match(workspaceScript, /cycle\.status === "فعال"/);
   assert.match(workspaceScript, /link\.dataset\.feature === "g01"/);
+  assert.doesNotMatch(workspaceScript, /localStorage|sessionStorage/);
 });
