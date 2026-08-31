@@ -1,3 +1,4 @@
+import vinextApp from "../dist/server/index.js";
 import { handleP0Api, isP0Path } from "../src/p0-operational-capture.js";
 
 type LabEnv = {
@@ -40,9 +41,8 @@ function validWriteOrigin(request: Request) {
   return !origin || origin === new URL(request.url).origin;
 }
 
-async function renderVinext(request: Request, env: LabEnv, ctx: ExecutionContext) {
-  const module = await import("vinext/server/app-router-entry");
-  return module.default.fetch(request, env, ctx);
+function renderVinext(request: Request, env: LabEnv, ctx: ExecutionContext) {
+  return vinextApp.fetch(request, env, ctx);
 }
 
 export default {
