@@ -87,6 +87,11 @@
 .action-list span:nth-child(2), .compact-list > :is(article, button) > span:nth-child(2), .search-cards :is(article, button) > span:nth-child(2) { min-width: 0; display: grid; gap: 3px; }
 .action-list b, .compact-list b, .search-cards b { font-size: 14px; }
 .action-list small, .compact-list small, .search-cards small { color: var(--capture-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.vehicle-inventory { border-top: 1px solid var(--capture-line); }
+.vehicle-inventory .action-list { border-top: 1px solid var(--capture-line); }
+.search-state { min-height: 58px; margin: 0 18px 18px; padding: 12px; border-radius: 11px; background: var(--capture-soft); color: var(--capture-muted); display: flex; align-items: center; justify-content: center; gap: 10px; text-align: center; }
+.search-state.is-error { background: #fff0ef; color: var(--capture-red); }
+.search-state .loading-ring { width: 24px; height: 24px; }
 .capture-status { display: inline-flex; align-items: center; justify-content: center; width: max-content; max-width: 100%; padding: 5px 9px; border-radius: 999px; color: #586974; background: #eef2f4; font-size: 11px; font-weight: 800; white-space: nowrap; }
 .capture-status.good { color: #116848; background: #e3f5ec; }
 .capture-status.warning { color: #925014; background: #fff1df; }
@@ -150,15 +155,44 @@
 .checklist > label:not(.wide) { min-height: 48px; padding: 8px; border-radius: 10px; background: var(--capture-soft); display: flex; align-items: center; gap: 8px; }
 .checklist input[type="checkbox"] { width: 22px; min-height: 22px; accent-color: var(--capture-orange); }
 .checklist > .persian-date-field { min-height: 0; padding: 0; background: transparent; display: grid; align-items: stretch; gap: 6px; }
+.collapsible-form-section { min-width: 0; overflow: hidden; border: 1px solid var(--capture-line); border-radius: 13px; background: white; }
+.collapsible-heading { width: 100%; min-height: 58px; padding: 10px 13px; border: 0; background: white; color: var(--capture-ink); display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: right; cursor: pointer; }
+.collapsible-heading > span { min-width: 0; display: grid; gap: 3px; }
+.collapsible-heading > span > b { color: var(--capture-navy); font-size: 14px; }
+.collapsible-heading > span > small { color: var(--capture-muted); font-size: 10px; }
+.collapsible-heading > b { color: var(--capture-orange); font-size: 22px; }
+.collapsible-heading.nested { min-height: 50px; border: 1px solid var(--capture-line); border-radius: 10px; background: var(--capture-soft); }
+.checklist-rows { padding: 0 10px 10px; display: grid; gap: 7px; }
+.checklist-row { min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--capture-soft); display: grid; gap: 7px; }
+.checklist-row-main { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.checklist-row-main label { min-width: 0; min-height: 36px; display: flex; align-items: center; gap: 8px; }
+.checklist-row-main input[type="checkbox"] { width: 21px; height: 21px; accent-color: var(--capture-orange); flex: 0 0 auto; }
+.follow-up-choice { padding-inline: 7px; border-radius: 8px; color: var(--capture-navy); background: white; font-size: 10px; white-space: nowrap; }
+.follow-up-choice input { width: 17px !important; height: 17px !important; }
+.follow-up-pending { color: var(--capture-orange); font-size: 10px; }
+.document-inline-editor { padding: 10px; border-top: 1px solid var(--capture-line); background: white; display: grid; gap: 8px; }
+.document-summary { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px dashed #b9cbd2; border-radius: 9px; background: white; color: var(--capture-navy); text-align: right; cursor: pointer; font-size: 11px; }
 .iranian-plate-field { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--capture-line); border-radius: 13px; }
 .iranian-plate-field legend { padding-inline: 7px; color: var(--capture-navy); font-weight: 800; }
-.iranian-plate { min-width: 0; padding: 8px; border: 2px solid #182733; border-radius: 10px; background: #fff; display: grid; grid-template-columns: minmax(42px,.7fr) minmax(50px,.65fr) minmax(58px,1fr) 46px minmax(54px,.75fr); gap: 6px; align-items: end; direction: rtl; }
+.iranian-plate { min-width: 0; padding: 8px; border: 2px solid #182733; border-radius: 10px; background: #fff; display: grid; grid-template-columns: 46px minmax(42px,.7fr) minmax(50px,.65fr) minmax(58px,1fr) minmax(54px,.75fr); gap: 6px; align-items: end; direction: ltr; }
 .iranian-plate label { min-width: 0; display: grid; gap: 4px; }
 .iranian-plate label > span { color: var(--capture-muted); font-size: 9px; text-align: center; white-space: nowrap; }
 .iranian-plate :is(input,select) { min-width: 0; width: 100%; height: 48px; padding: 4px; border: 1px solid #b8c8ce; border-radius: 8px; background: white; text-align: center; font-size: 16px; font-weight: 800; direction: ltr; }
 .iran-mark { height: 48px; border-radius: 7px; background: #1267a8; color: white; display: grid; place-content: center; text-align: center; line-height: 1.1; }
 .iran-mark b { font-size: 11px; }
 .iran-mark small { color: white; font-size: 9px; }
+.iran-code-field { position: relative; }
+.iran-code-field::before { content: "ایران"; position: absolute; top: 27px; right: 4px; z-index: 1; color: var(--capture-muted); font-size: 8px; }
+.iran-code-field input { padding-inline-start: 22px !important; }
+.iranian-plate.is-display { width: min(290px, 100%); padding: 4px; grid-template-columns: 34px 1fr .75fr 1.25fr 1fr; gap: 3px; align-items: center; border-width: 1px; border-radius: 7px; }
+.iranian-plate.is-display > b { min-width: 0; min-height: 34px; display: grid; place-items: center; border-inline-start: 1px solid #ccd6da; font-size: 12px; }
+.iranian-plate.is-display .iran-mark { height: 34px; }
+.iran-code-display { min-height: 34px; border-inline-start: 1px solid #ccd6da; display: grid; place-items: center; line-height: 1; }
+.iran-code-display small { color: var(--capture-muted); font-size: 7px; }
+.iran-code-display b { font-size: 11px; }
+.search-cards .iranian-plate.is-display, .action-list .iranian-plate.is-display { width: 190px; }
+.nested-media, .photo-categories { padding: 0 10px 10px; display: grid; gap: 7px; }
+.photo-categories { padding: 0; }
 .intake-media-accordion { min-width: 0; padding: 12px; border: 1px solid var(--capture-line); border-radius: 13px; display: grid; gap: 7px; }
 .intake-media-accordion > header { padding: 2px 3px 8px; }
 .intake-media-accordion h3 { margin: 0; color: var(--capture-navy); font-size: 15px; }
@@ -341,7 +375,7 @@
   .persian-calendar { width: 100%; border-radius: 20px 20px 0 0; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
   .file-preview-grid, .checklist, .intake-summary, .report-linker { grid-template-columns: 1fr; }
   .iranian-plate-field { padding: 8px; }
-  .iranian-plate { padding: 6px; gap: 4px; grid-template-columns: minmax(36px,.65fr) minmax(43px,.6fr) minmax(52px,1fr) 40px minmax(48px,.72fr); }
+  .iranian-plate { padding: 6px; gap: 4px; grid-template-columns: 40px minmax(36px,.65fr) minmax(43px,.6fr) minmax(52px,1fr) minmax(48px,.72fr); }
   .iranian-plate :is(input,select) { height: 46px; font-size: 14px; }
   .iran-mark { height: 46px; }
   .intake-media-actions { grid-template-columns: 1fr 1fr; }
@@ -358,6 +392,10 @@
   .capture-main { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
   .intake-layout { display: block; }
   .intake-layout > .capture-panel + .capture-panel { margin-top: 16px; }
+  .search-cards > button, .vehicle-inventory .action-list > button { grid-template-columns: auto minmax(0, 1fr); }
+  .search-cards .iranian-plate.is-display, .vehicle-inventory .iranian-plate.is-display { width: 100%; grid-column: 2; }
+  .checklist-row-main { align-items: flex-start; flex-direction: column; }
+  .follow-up-choice { width: 100%; }
 }
 
 @media (max-width: 390px) {
@@ -367,7 +405,7 @@
   .metric-grid article { min-width: 0; }
   .review-actions, .attachment-actions { grid-template-columns: 1fr; }
   .provider-detail-grid { grid-template-columns: 1fr 1fr; }
-  .iranian-plate { gap: 3px; grid-template-columns: minmax(34px,.65fr) minmax(40px,.6fr) minmax(48px,1fr) 36px minmax(44px,.72fr); }
+  .iranian-plate { gap: 3px; grid-template-columns: 36px minmax(34px,.65fr) minmax(40px,.6fr) minmax(48px,1fr) minmax(44px,.72fr); }
   .iranian-plate label > span { font-size: 8px; }
   .iranian-plate :is(input,select) { padding: 2px; font-size: 13px; }
 }

@@ -99,6 +99,13 @@ test("pilot intake requirements migration is additive, retry-safe, and protects 
   assert.match(sql, /fuel_card_pin/);
 });
 
+test("pilot plate profile migration is additive, retry-safe, and preserves assignment history", () => {
+  const sql = fs.readFileSync(path.join(root, "drizzle", "pilot", "0005_pilot_vehicle_plate_profiles.sql"), "utf8");
+  assert.doesNotMatch(sql, /\b(?:DROP|TRUNCATE|DELETE\s+FROM|ALTER\s+TABLE)\b/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS vehicle_plate_assignment_profiles/);
+  assert.match(sql, /vehicle_plate_assignment_profiles_no_delete/);
+});
+
 test("pilot safety migration is additive and records evidence lifecycle without destructive SQL", () => {
   const sql = fs.readFileSync(path.join(root, "drizzle", "0044_pilot_operations_data_safety.sql"), "utf8");
   assert.doesNotMatch(sql, /\b(?:DROP|TRUNCATE|DELETE\s+FROM|ALTER\s+TABLE[^;]+RENAME)\b/i);
@@ -114,6 +121,7 @@ test("pilot baseline and reference authorization replay without historical or sy
   const authorization = fs.readFileSync(path.join(root, "drizzle", "pilot", "0002_pilot_operations_authorization.sql"), "utf8");
   const enhancements = fs.readFileSync(path.join(root, "drizzle", "pilot", "0003_pilot_operations_intake_and_quick_reports.sql"), "utf8");
   const intakeRequirements = fs.readFileSync(path.join(root, "drizzle", "pilot", "0004_pilot_vehicle_intake_requirements.sql"), "utf8");
+  const plateProfiles = fs.readFileSync(path.join(root, "drizzle", "pilot", "0005_pilot_vehicle_plate_profiles.sql"), "utf8");
   assert.doesNotMatch(baseline, /\b(?:DROP|TRUNCATE|DELETE\s+FROM)\b/i);
   assert.doesNotMatch(baseline, /INSERT\s+INTO\s+(?:people|vehicles|auth_users|p0_work_orders)\b/i);
   const database = new DatabaseSync(":memory:");
@@ -125,12 +133,14 @@ test("pilot baseline and reference authorization replay without historical or sy
   database.exec(enhancements);
   database.exec(intakeRequirements);
   database.exec(intakeRequirements);
+  database.exec(plateProfiles);
+  database.exec(plateProfiles);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_roles").get().count, 2);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_capabilities").get().count, 25);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_role_capabilities WHERE role_id='ROLE-OPERATIONS'").get().count, 24);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_role_capabilities WHERE role_id='ROLE-TECH-ASSIGNED'").get().count, 5);
   for (const table of ["people", "auth_users", "auth_sessions", "vehicles", "vehicle_ownership_cycles",
-    "p0_work_orders", "p0_provider_work", "p0_vehicle_intakes_v2", "p0_vehicle_intake_details", "p0_quick_reports", "p0_operation_files",
+    "p0_work_orders", "p0_provider_work", "p0_vehicle_intakes_v2", "p0_vehicle_intake_details", "vehicle_plate_assignment_profiles", "p0_quick_reports", "p0_operation_files",
     "r1_g02_inventory_lots", "r1_g02_inventory_movement_effects"]) {
     assert.equal(database.prepare(`SELECT COUNT(*) count FROM ${table}`).get().count, 0, table);
   }

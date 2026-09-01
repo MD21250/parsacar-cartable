@@ -67,9 +67,14 @@ test("Iranian plate parser normalizes Persian digits and both display orders", (
     middleThree: "636",
     plateLetter: "و",
     serial: "75",
+    plateTypeCode: "personal",
+    plateTypeLabel: "شخصی",
   });
   assert.equal(normalizePlate("75 و 636 ایران 33"), "33ایران636و75");
   assert.deepEqual(operationalAliasCandidates(normal).map((x) => x.alias), ["636", "636-33", "636-33-و", "33ایران636و75"]);
+  assert.equal(parseIranianPlate("12 الف 345 ایران 22").plateTypeCode, "government");
+  assert.equal(parseIranianPlate("12 d 345 ایران 22").plateTypeCode, "diplomatic");
+  assert.equal(parseIranianPlate("12 ش 345 ایران 22").plateTypeCode, "personal");
 });
 
 test("VIN normalization is strict enough for canonical identity", () => {

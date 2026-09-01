@@ -58,7 +58,7 @@ function applyMigrations(raw) {
   for (const file of fs.readdirSync(drizzleDir).filter((name) => /^\d+.*\.sql$/.test(name)).sort()) {
     raw.exec(fs.readFileSync(path.join(drizzleDir, file), "utf8").replaceAll("--> statement-breakpoint", ";"));
   }
-  for (const file of fs.readdirSync(path.join(drizzleDir, "pilot")).filter((name) => /^000[34]_.*\.sql$/.test(name)).sort()) {
+  for (const file of fs.readdirSync(path.join(drizzleDir, "pilot")).filter((name) => /^000[345]_.*\.sql$/.test(name)).sort()) {
     raw.exec(fs.readFileSync(path.join(drizzleDir, "pilot", file), "utf8"));
   }
 }
@@ -138,8 +138,8 @@ function completeIntake(overrides = {}) {
     timeProvided: false,
     modelYear: 1404,
     color: "white",
-    documents: [],
-    belongings: [],
+    documents: ["none"],
+    belongings: ["none"],
     media: [{ kind: "image", category: "front", contentType: "image/jpeg", durationSeconds: null }],
     ...overrides,
   };
@@ -153,8 +153,7 @@ test("pilot operations v2 requires a plate, follows up a missing VIN, filters ac
   const intakeBody = completeIntake({
     fullVin: "",
     plate: "12 ایران 345 ب 67",
-    documents: ["vehicle_card", "other"],
-    otherDocumentNote: "رسید مصنوعی",
+    documents: ["vehicle_card"],
     belongings: ["main_key", "spare_tire"],
   });
   const intake = await call(env, "synthetic-operations-v2", "/api/p0/vehicles", {
@@ -165,7 +164,7 @@ test("pilot operations v2 requires a plate, follows up a missing VIN, filters ac
   assert.equal(intake.body.vehicle.vin, null);
   assert.ok(intake.body.intakeKey);
   assert.equal(env.raw.prepare("SELECT time_provided FROM p0_vehicle_intakes_v2 WHERE id=?").get(intake.body.intakeKey).time_provided, 0);
-  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_vehicle_intake_items WHERE intake_id=?").get(intake.body.intakeKey).count, 4);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_vehicle_intake_items WHERE intake_id=?").get(intake.body.intakeKey).count, 3);
 
   assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM vehicles").get().count, 1);
   assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_work_orders WHERE title='تکمیل شماره VIN'").get().count, 1);
@@ -234,14 +233,17 @@ test("vehicle intake backend rejects incomplete plates, missing visual media, an
   env.raw.close();
 });
 
-test("vehicle intake accepts one photo, conditional documents, custom vehicle type, and selectable other color without exposing the fuel PIN", async () => {
+test("vehicle intake accepts one photo, optional insurance expiry, custom vehicle type, and selectable other color without exposing the fuel PIN", async () => {
   const env = database();
   seedSubject(env.raw, "synthetic-photo-intake", "ROLE-OPERATIONS");
   const missingConditional = await call(env, "synthetic-photo-intake", "/api/p0/vehicles", {
-    method: "POST", key: "photo-conditional-missing", body: completeIntake({ documents: ["insurance"] }),
+    method: "POST", key: "photo-conditional-missing", body: completeIntake({
+      fullVin: "1N6AD0EV9FN700110", plate: "11 ایران 344 ب 66", documents: ["insurance"],
+    }),
   });
-  assert.equal(missingConditional.status, 400);
-  assert.equal(missingConditional.body.error.code, "P0_INSURANCE_EXPIRY_REQUIRED");
+  assert.equal(missingConditional.status, 201);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_work_orders WHERE vehicle_id=? AND title='اقدام فوری'")
+    .get(missingConditional.body.vehicle.vehicleKey).count, 1);
 
   const pin = ["1", "2", "3", "4"].join("");
   const created = await call(env, "synthetic-photo-intake", "/api/p0/vehicles", {
@@ -299,6 +301,82 @@ test("vehicle intake accepts one video without a photo and rejects an actual vid
   assert.equal(rejected.status, 400);
   assert.equal(rejected.body.error.code, "P0_INTAKE_VIDEO_DURATION_INVALID");
   assert.equal(env.FILES.objects.size, 1);
+  env.raw.close();
+});
+
+test("vehicle intake enforces document and belonging choices and their none-received exclusivity", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-intake-selections", "ROLE-OPERATIONS");
+  const cases = [
+    ["documents-required", completeIntake({ documents: [] }), "P0_INTAKE_SELECTION_REQUIRED"],
+    ["documents-exclusive", completeIntake({ documents: ["none", "vehicle_card"] }), "P0_INTAKE_NONE_CONFLICT"],
+    ["belongings-required", completeIntake({ belongings: [] }), "P0_INTAKE_SELECTION_REQUIRED"],
+    ["belongings-exclusive", completeIntake({ belongings: ["none", "main_key"] }), "P0_INTAKE_NONE_CONFLICT"],
+  ];
+  for (const [key, body, code] of cases) {
+    const response = await call(env, "synthetic-intake-selections", "/api/p0/vehicles", { method: "POST", key, body });
+    assert.equal(response.status, 400, key);
+    assert.equal(response.body.error.code, code, key);
+  }
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM vehicles").get().count, 0);
+  env.raw.close();
+});
+
+test("special Iranian plates persist extensible types and canonical search returns active current cycles only", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-special-plates", "ROLE-OPERATIONS");
+  const diplomatic = await call(env, "synthetic-special-plates", "/api/p0/vehicles", {
+    method: "POST", key: "special-diplomatic", body: completeIntake({
+      fullVin: "1N6AD0EV9FN700301", plate: "12 D 345 ایران 22", vehicleType: "kmc_t8",
+    }),
+  });
+  const government = await call(env, "synthetic-special-plates", "/api/p0/vehicles", {
+    method: "POST", key: "special-government", body: completeIntake({
+      fullVin: "1N6AD0EV9FN700302", plate: "13 الف 456 ایران 33", vehicleType: "kmc_t9",
+    }),
+  });
+  assert.equal(diplomatic.status, 201);
+  assert.equal(government.status, 201);
+  const profiles = env.raw.prepare("SELECT plate_type_code FROM vehicle_plate_assignment_profiles ORDER BY plate_type_code").all();
+  assert.deepEqual(profiles.map((row) => row.plate_type_code), ["diplomatic", "government"]);
+
+  const vin = await call(env, "synthetic-special-plates", "/api/p0/vehicles/search?by=vin&q=fn70030");
+  assert.equal(vin.status, 200);
+  assert.equal(vin.body.vehicles.length, 2);
+  assert.equal(vin.body.vehicles[0].vin, vin.body.vehicles[0].vin.toUpperCase());
+  const plateCode = await call(env, "synthetic-special-plates", "/api/p0/vehicles/search?by=plate&iranCode=22");
+  assert.equal(plateCode.body.vehicles.length, 1);
+  assert.equal(plateCode.body.vehicles[0].plateType, "diplomatic");
+  const type = await call(env, "synthetic-special-plates", "/api/p0/vehicles/search?by=vehicle_type&vehicleType=kmc_t9");
+  assert.equal(type.body.vehicles.length, 1);
+  assert.equal(type.body.vehicles[0].vehicleKey, government.body.vehicle.vehicleKey);
+
+  const closedCycle = diplomatic.body.vehicle.cycles[0].cycleKey;
+  env.raw.prepare("UPDATE vehicle_ownership_cycles SET status='بسته',closed_on='2026-09-02' WHERE id=?").run(closedCycle);
+  const closedSearch = await call(env, "synthetic-special-plates", "/api/p0/vehicles/search?by=vin&q=FN700301");
+  assert.equal(closedSearch.body.vehicles.length, 0);
+  const closedDossier = await call(env, "synthetic-special-plates", `/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(diplomatic.body.vehicle.vehicleKey)}&cycle=${encodeURIComponent(closedCycle)}`);
+  assert.equal(closedDossier.status, 403);
+  env.raw.close();
+});
+
+test("insurance follow-up is urgent, cycle-scoped, and idempotent", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-insurance-follow-up", "ROLE-OPERATIONS");
+  const body = completeIntake({
+    fullVin: "1N6AD0EV9FN700401", plate: "14 ش 567 ایران 44", documents: ["insurance"],
+    documentFollowUps: ["insurance"],
+  });
+  const first = await call(env, "synthetic-insurance-follow-up", "/api/p0/vehicles", { method: "POST", key: "insurance-idempotent", body });
+  const replay = await call(env, "synthetic-insurance-follow-up", "/api/p0/vehicles", { method: "POST", key: "insurance-idempotent", body });
+  assert.equal(first.status, 201);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.replayed, true);
+  const task = env.raw.prepare("SELECT title,priority,vehicle_id,ownership_cycle_id FROM p0_work_orders WHERE title='اقدام فوری'").all();
+  assert.equal(task.length, 1);
+  assert.equal(task[0].priority, "فوری");
+  assert.equal(task[0].vehicle_id, first.body.vehicle.vehicleKey);
+  assert.equal(task[0].ownership_cycle_id, first.body.vehicle.cycles[0].cycleKey);
   env.raw.close();
 });
 

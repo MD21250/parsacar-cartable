@@ -130,6 +130,10 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
     (id,vehicle_id,ownership_cycle_id,plate_display,normalized_plate,middle_three,iran_code,plate_letter,valid_from,status,assignment_reason,created_by_user_id,created_by)
     VALUES (?,?,?,?,?,?,?,?,?,'فعال',?,?,?)`)
     .bind(plateAssignmentId, vehicleId, cycleId, plateParts.display, plateParts.normalized, plateParts.middleThree, plateParts.iranCode, plateParts.plateLetter, openedAt, cleanText(payload.plateReason, 160) || "ورود خودرو", profile.id, profile.fullName));
+  statements.push(env.DB.prepare(`INSERT INTO vehicle_plate_assignment_profiles
+    (plate_assignment_id,plate_type_code,plate_type_label,jurisdiction_code,created_by_subject_id)
+    VALUES (?,?,?,'IR',?)`)
+    .bind(plateAssignmentId, plateParts.plateTypeCode, plateParts.plateTypeLabel, profile.id));
   statements.push(env.DB.prepare(`INSERT INTO vehicle_operational_aliases
     (id,vehicle_id,ownership_cycle_id,plate_assignment_id,alias,alias_kind,valid_from,status,created_by_user_id,created_by)
     VALUES (?,?,?,?,?,?,?,'فعال',?,?)`)
@@ -181,6 +185,10 @@ export async function changeVehiclePlate(env, profile, vehicleId, payload) {
     (id,vehicle_id,ownership_cycle_id,plate_display,normalized_plate,middle_three,iran_code,plate_letter,valid_from,status,assignment_reason,created_by_user_id,created_by)
     VALUES (?,?,?,?,?,?,?,?,?,'فعال',?,?,?)`)
     .bind(plateId, vehicleId, cycle.id, parts.display, parts.normalized, parts.middleThree, parts.iranCode, parts.plateLetter, occurredAt, cleanText(payload.reason, 160) || "تعویض پلاک", profile.id, profile.fullName));
+  statements.push(env.DB.prepare(`INSERT INTO vehicle_plate_assignment_profiles
+    (plate_assignment_id,plate_type_code,plate_type_label,jurisdiction_code,created_by_subject_id)
+    VALUES (?,?,?,'IR',?)`)
+    .bind(plateId, parts.plateTypeCode, parts.plateTypeLabel, profile.id));
   statements.push(env.DB.prepare(`INSERT INTO vehicle_operational_aliases
     (id,vehicle_id,ownership_cycle_id,plate_assignment_id,alias,alias_kind,valid_from,status,created_by_user_id,created_by)
     VALUES (?,?,?,?,?,?,?,'فعال',?,?)`)

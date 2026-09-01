@@ -160,14 +160,20 @@ async function vehicleCycle(db, actor, vehicleId, cycleId, { allowAssigned = fal
   const row = await first(db, [
     "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,vehicle.plate,vehicle.status AS vehicle_status,",
     "identity.full_vin,identity.identity_status,cycle.id AS cycle_id,cycle.cycle_number,cycle.cycle_type,",
-    "cycle.opened_on,cycle.closed_on,cycle.status AS cycle_status,intake.operational_reference",
+    "cycle.opened_on,cycle.closed_on,cycle.status AS cycle_status,intake.operational_reference,profile.plate_type_code",
     "FROM vehicles vehicle JOIN vehicle_asset_identities identity ON identity.vehicle_id=vehicle.id",
     "JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id",
     "LEFT JOIN p0_vehicle_intakes_v2 intake ON intake.vehicle_id=vehicle.id AND intake.ownership_cycle_id=cycle.id",
     "AND intake.organization_id=? AND intake.deleted_at IS NULL",
+    "LEFT JOIN vehicle_plate_assignments plate_assignment ON plate_assignment.vehicle_id=vehicle.id",
+    "AND plate_assignment.ownership_cycle_id=cycle.id AND plate_assignment.valid_to IS NULL AND plate_assignment.status='فعال'",
+    "LEFT JOIN vehicle_plate_assignment_profiles profile ON profile.plate_assignment_id=plate_assignment.id",
     "WHERE vehicle.id=? AND cycle.id=?",
   ].join(" "), actor.organizationId, vehicleId, cycleId);
   if (!row) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "خودرو یا چرخه انتخاب‌شده پیدا نشد");
+  if (actor.roleId === "ROLE-OPERATIONS" && (row.closed_on || String(row.cycle_status) !== "فعال")) {
+    throw new P0Error("P0_CURRENT_CYCLE_REQUIRED", 403, "فقط پرونده دوره فعال و جاری در دسترس عملیات است");
+  }
   if (!hasObjectScope(actor, String(row.vehicle_id), String(row.cycle_id))) {
     const assigned = allowAssigned && await first(db, [
       "SELECT 1 AS allowed FROM p0_work_orders WHERE vehicle_id=? AND ownership_cycle_id=?",
@@ -191,8 +197,10 @@ function cycleLabel(row) {
 function vehicleOption(row, includeVin = false) {
   return {
     vehicleKey: String(row.vehicle_id),
+    name: cleanText(row.vehicle_name, 160) || "خودرو",
     label: vehicleLabel(row),
     plate: cleanText(row.plate, 80) || null,
+    plateType: cleanText(row.plate_type_code, 40) || null,
     operationalReference: cleanText(row.operational_reference, 100) || null,
     ...(includeVin ? { vin: cleanText(row.full_vin, 17) || null } : {}),
     currentStatus: cleanText(row.vehicle_status, 100) || "نامشخص",
@@ -207,22 +215,55 @@ function vehicleOption(row, includeVin = false) {
   };
 }
 
-async function scopedVehicles(db, actor, query = "") {
+async function scopedVehicles(db, actor, filters = {}) {
   requireCapability(actor, "p0.vehicle.read");
-  const normalized = cleanText(query, 120);
-  const pattern = `%${normalized}%`;
+  if (typeof filters === "string") filters = { legacy: filters };
+  const by = cleanText(filters.by, 30);
+  const clauses = ["COALESCE(vehicle.sold,0)=0"];
+  const bindings = [actor.organizationId];
+  const legacy = cleanText(filters.legacy, 120);
+  if (legacy) {
+    const pattern = `%${legacy}%`;
+    clauses.push("(vehicle.name LIKE ? OR vehicle.plate LIKE ? OR intake.operational_reference LIKE ? OR upper(identity.full_vin) LIKE upper(?))");
+    bindings.push(pattern, pattern, pattern, pattern);
+  } else if (by === "vin") {
+    const vin = normalizeVin(filters.query);
+    if (!vin) throw new P0Error("P0_VEHICLE_SEARCH_REQUIRED", 400, "بخشی از VIN را وارد کنید");
+    clauses.push("upper(identity.full_vin) LIKE ?");
+    bindings.push(`%${vin}%`);
+  } else if (by === "vehicle_type") {
+    const vehicleType = cleanText(filters.vehicleType, 40);
+    if (!VEHICLE_TYPES.has(vehicleType)) throw new P0Error("P0_VEHICLE_TYPE_INVALID", 400, "نوع خودرو معتبر نیست");
+    clauses.push("detail.vehicle_type_code=?");
+    bindings.push(vehicleType);
+  } else if (by === "plate") {
+    const serial = normalizeIdentityDigits(filters.serial).replace(/\D/g, "").slice(0, 2);
+    const middle = normalizeIdentityDigits(filters.middle).replace(/\D/g, "").slice(0, 3);
+    const iranCode = normalizeIdentityDigits(filters.iranCode).replace(/\D/g, "").slice(0, 2);
+    const letter = cleanText(filters.letter, 10).replace(/[يى]/g, "ی").replace(/ك/g, "ک").toUpperCase();
+    if (![serial, middle, iranCode, letter].some(Boolean)) throw new P0Error("P0_VEHICLE_SEARCH_REQUIRED", 400, "حداقل یک بخش پلاک را وارد کنید");
+    if (serial) { clauses.push("substr(plate_assignment.normalized_plate,-2)=?"); bindings.push(serial); }
+    if (middle) { clauses.push("plate_assignment.middle_three LIKE ?"); bindings.push(`%${middle}%`); }
+    if (iranCode) { clauses.push("plate_assignment.iran_code=?"); bindings.push(iranCode); }
+    if (letter) { clauses.push("upper(plate_assignment.plate_letter)=?"); bindings.push(letter); }
+  } else if (by) {
+    throw new P0Error("P0_VEHICLE_SEARCH_KIND_INVALID", 400, "روش جست‌وجوی خودرو معتبر نیست");
+  }
   const result = await all(db, [
     "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,vehicle.plate,vehicle.status AS vehicle_status,",
     "identity.full_vin,cycle.id AS cycle_id,cycle.cycle_number,cycle.opened_on,cycle.closed_on,cycle.status AS cycle_status,",
-    "intake.operational_reference",
+    "intake.operational_reference,profile.plate_type_code",
     "FROM vehicles vehicle JOIN vehicle_asset_identities identity ON identity.vehicle_id=vehicle.id",
     "JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id AND cycle.status='فعال' AND cycle.closed_on IS NULL",
     "LEFT JOIN p0_vehicle_intakes_v2 intake ON intake.vehicle_id=vehicle.id AND intake.ownership_cycle_id=cycle.id",
     "AND intake.organization_id=? AND intake.deleted_at IS NULL",
-    "WHERE COALESCE(vehicle.sold,0)=0 AND (?='' OR vehicle.name LIKE ? OR vehicle.plate LIKE ?",
-    "OR intake.operational_reference LIKE ? OR upper(identity.full_vin)=upper(?))",
+    "LEFT JOIN p0_vehicle_intake_details detail ON detail.intake_id=intake.id AND detail.organization_id=intake.organization_id",
+    "LEFT JOIN vehicle_plate_assignments plate_assignment ON plate_assignment.vehicle_id=vehicle.id",
+    "AND plate_assignment.ownership_cycle_id=cycle.id AND plate_assignment.valid_to IS NULL AND plate_assignment.status='فعال'",
+    "LEFT JOIN vehicle_plate_assignment_profiles profile ON profile.plate_assignment_id=plate_assignment.id",
+    `WHERE ${clauses.join(" AND ")}`,
     "ORDER BY vehicle.name,cycle.cycle_number DESC LIMIT 100",
-  ].join(" "), actor.organizationId, normalized, pattern, pattern, pattern, normalized);
+  ].join(" "), ...bindings);
   const includeVin = actor.roleId === "ROLE-MANAGEMENT" || actor.roleId === "ROLE-OPERATIONS";
   const options = new Map();
   for (const row of result) {
@@ -290,7 +331,7 @@ async function workOrders(db, actor, { vehicleId = null, cycleId = null } = {}) 
   if (!actor.capabilities.has("p0.work_order.read") && !actor.capabilities.has("p0.work_order.assigned.read")) return [];
   const result = await all(db, [
     "SELECT work_order.*,person.full_name AS assignee_name,vehicle.name AS vehicle_name,vehicle.plate,",
-    "cycle.cycle_number,cycle.status AS cycle_status,update_row.id AS latest_update_id,",
+    "cycle.cycle_number,cycle.status AS cycle_status,cycle.closed_on,update_row.id AS latest_update_id,",
     "update_row.progress_percent,update_row.result_text,update_row.performed_at,review.decision AS review_decision,",
     "review.note AS review_note,(SELECT COUNT(*) FROM p0_attachment_intents intent",
     "JOIN p0_work_order_updates evidence_update ON evidence_update.id=intent.source_id",
@@ -305,9 +346,12 @@ async function workOrders(db, actor, { vehicleId = null, cycleId = null } = {}) 
     "WHERE work_order.organization_id=? AND (? IS NULL OR work_order.vehicle_id=?)",
     "AND (? IS NULL OR work_order.ownership_cycle_id=?) ORDER BY work_order.created_at DESC LIMIT 100",
   ].join(" "), actor.organizationId, vehicleId, vehicleId, cycleId, cycleId);
-  return result.filter((row) => actor.roleId === "ROLE-TECH-ASSIGNED"
-    ? String(row.assignee_subject_id) === actor.subjectId
-    : hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id))).map(publicTask);
+  return result.filter((row) => {
+    if (actor.roleId === "ROLE-OPERATIONS" && (row.closed_on || String(row.cycle_status) !== "فعال")) return false;
+    return actor.roleId === "ROLE-TECH-ASSIGNED"
+      ? String(row.assignee_subject_id) === actor.subjectId
+      : hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id));
+  }).map(publicTask);
 }
 
 function providerCompletionReport(row) {
@@ -349,7 +393,7 @@ async function providerWorkRows(db, actor, { vehicleId = null, cycleId = null } 
   if (!actor.capabilities.has("p0.provider_work.read")) return [];
   const result = await all(db, [
     "SELECT provider_work.*,provider.display_name AS provider_name,vehicle.name AS vehicle_name,vehicle.plate,",
-    "cycle.cycle_number,cycle.status AS cycle_status,detail.work_title,detail.referred_at,",
+    "cycle.cycle_number,cycle.status AS cycle_status,cycle.closed_on,detail.work_title,detail.referred_at,",
     "detail.expected_completion_at,detail.reported_amount_rial,",
     "(SELECT audit.detail_json FROM p0_audit_events audit WHERE audit.entity_kind='provider_work'",
     "AND audit.entity_id=provider_work.id AND audit.action='provider_work_completed' ORDER BY audit.recorded_at DESC LIMIT 1) AS completion_detail_json",
@@ -361,7 +405,8 @@ async function providerWorkRows(db, actor, { vehicleId = null, cycleId = null } 
     "AND (? IS NULL OR provider_work.ownership_cycle_id=?) ORDER BY provider_work.recorded_at DESC LIMIT 100",
   ].join(" "), actor.organizationId, vehicleId, vehicleId, cycleId, cycleId);
   const financial = actor.capabilities.has("p0.financial_review.read");
-  return result.filter((row) => hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id)))
+  return result.filter((row) => !(actor.roleId === "ROLE-OPERATIONS" && (row.closed_on || String(row.cycle_status) !== "فعال"))
+    && hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id)))
     .map((row) => publicProviderWork(row, financial));
 }
 
@@ -518,12 +563,12 @@ async function findVehicleContext(db, vehicleId, organizationId) {
 const INTAKE_DOCUMENTS = new Map([
   ["vehicle_card", "کارت خودرو"], ["green_title", "برگ سبز"], ["insurance", "بیمه‌نامه"],
   ["fuel_card", "کارت سوخت"], ["technical_inspection", "معاینه فنی"],
-  ["contract", "وکالت‌نامه یا مبایعه‌نامه"], ["other", "سایر"],
+  ["contract", "وکالت‌نامه یا مبایعه‌نامه"], ["none", "هیچ مدرکی دریافت نشد"],
 ]);
 const INTAKE_BELONGINGS = new Map([
   ["main_key", "کلید اصلی"], ["spare_key", "کلید یدک"], ["remote", "دزدگیر"],
   ["spare_tire", "لاستیک زاپاس"], ["jack", "جک"], ["rod", "میله"], ["wheel_wrench", "آچار چرخ"],
-  ["other", "سایر"],
+  ["none", "هیچ اقلامی دریافت نشد"],
 ]);
 const VEHICLE_TYPES = new Map([
   ["nissan_pickup", "نیسان پیکاپ"], ["roniz", "رونیز"], ["zamyad_rich", "زامیاد ریچ"],
@@ -546,12 +591,16 @@ function businessDate(value) {
   return result;
 }
 
-function selectedIntakeItems(value, allowed, category, note) {
+function selectedIntakeItems(value, allowed, category) {
   const selected = Array.isArray(value) ? [...new Set(value.map((item) => cleanText(item, 40)).filter(Boolean))] : [];
+  if (!selected.length) throw new P0Error("P0_INTAKE_SELECTION_REQUIRED", 400,
+    category === "document" ? "حداقل یک وضعیت برای مدارک دریافتی انتخاب کنید" : "حداقل یک وضعیت برای اقلام همراه انتخاب کنید");
+  if (selected.includes("none") && selected.length > 1) throw new P0Error("P0_INTAKE_NONE_CONFLICT", 400,
+    category === "document" ? "هیچ مدرکی دریافت نشد با مدارک دیگر ناسازگار است" : "هیچ اقلامی دریافت نشد با اقلام دیگر ناسازگار است");
   return selected.map((code) => {
     const label = allowed.get(code);
     if (!label) throw new P0Error("P0_INTAKE_ITEM_INVALID", 400, "یکی از گزینه‌های پذیرش معتبر نیست");
-    return { category, code, label, note: code === "other" ? cleanText(note, 500) || null : null };
+    return { category, code, label, note: null };
   });
 }
 
@@ -619,13 +668,22 @@ async function createVehicle(request, env, actor) {
   const key = idempotencyKey(request);
   const legacyOccurredAt = cleanText(body.occurredAt || body.openedAt, 50) || null;
   const timeProvided = body.timeProvided == null ? Boolean(legacyOccurredAt) : Boolean(body.timeProvided);
-  const documents = selectedIntakeItems(body.documents, INTAKE_DOCUMENTS, "document", body.otherDocumentNote);
+  const documents = selectedIntakeItems(body.documents, INTAKE_DOCUMENTS, "document");
   const documentCodes = new Set(documents.map((item) => item.code));
+  const belongings = selectedIntakeItems(body.belongings, INTAKE_BELONGINGS, "belonging");
+  const requestedDocumentFollowUps = Array.isArray(body.documentFollowUps)
+    ? [...new Set(body.documentFollowUps.map((item) => cleanText(item, 40)).filter(Boolean))]
+    : [];
+  for (const code of requestedDocumentFollowUps) {
+    if (!INTAKE_DOCUMENTS.has(code) || code === "none") {
+      throw new P0Error("P0_DOCUMENT_FOLLOW_UP_INVALID", 400, "درخواست پیگیری مدرک معتبر نیست");
+    }
+  }
   const insuranceExpiresOn = optionalBusinessDate(body.insuranceExpiresOn, "P0_INSURANCE_EXPIRY_INVALID", "تاریخ پایان بیمه‌نامه");
   const technicalInspectionExpiresOn = optionalBusinessDate(body.technicalInspectionExpiresOn, "P0_TECHNICAL_INSPECTION_EXPIRY_INVALID", "تاریخ پایان معاینه فنی");
   const fuelCardPin = normalizeIdentityDigits(body.fuelCardPin).trim();
-  if (documentCodes.has("insurance") !== Boolean(insuranceExpiresOn)) {
-    throw new P0Error("P0_INSURANCE_EXPIRY_REQUIRED", 400, "برای بیمه‌نامه انتخاب‌شده، تاریخ پایان الزامی است");
+  if (!documentCodes.has("insurance") && insuranceExpiresOn) {
+    throw new P0Error("P0_INSURANCE_EXPIRY_INVALID", 400, "تاریخ بیمه‌نامه فقط همراه انتخاب بیمه‌نامه ثبت می‌شود");
   }
   if (documentCodes.has("technical_inspection") !== Boolean(technicalInspectionExpiresOn)) {
     throw new P0Error("P0_TECHNICAL_INSPECTION_EXPIRY_REQUIRED", 400, "برای معاینه فنی انتخاب‌شده، تاریخ پایان الزامی است");
@@ -652,7 +710,11 @@ async function createVehicle(request, env, actor) {
     colorCode,
     description: cleanText(body.description, 3000) || null,
     documents,
-    belongings: selectedIntakeItems(body.belongings, INTAKE_BELONGINGS, "belonging", body.otherBelongingNote),
+    belongings,
+    documentFollowUps: [...new Set([
+      ...requestedDocumentFollowUps,
+      ...(!documentCodes.has("insurance") || !insuranceExpiresOn ? ["insurance"] : []),
+    ])].sort(),
     insuranceExpiresOn,
     fuelCardPin: documentCodes.has("fuel_card") ? fuelCardPin : null,
     technicalInspectionExpiresOn,
@@ -709,7 +771,7 @@ async function createVehicle(request, env, actor) {
          time_provided,other_document_note,other_belonging_note,created_by_subject_id)
         VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(intakeId, actor.organizationId, context.vehicle_id, context.cycle_id,
           operationalReference, normalized.businessDate, normalized.occurredAt, normalized.timeProvided ? 1 : 0,
-          cleanText(body.otherDocumentNote, 500) || null, cleanText(body.otherBelongingNote, 500) || null, actor.subjectId));
+          null, null, actor.subjectId));
       for (const item of [...normalized.documents, ...normalized.belongings]) {
         const itemId = await stableId("P0-INTAKE-ITEM", `${intakeId}:${item.category}:${item.code}`);
         statements.push(env.DB.prepare(`INSERT INTO p0_vehicle_intake_items
@@ -733,6 +795,21 @@ async function createVehicle(request, env, actor) {
             "VIN هنگام پذیرش ثبت نشده است؛ شماره کامل را از خودرو یا مدارک تکمیل کنید.", actor.subjectId,
             new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), "مهم", actor.subjectId));
       }
+      for (const code of normalized.documentFollowUps) {
+        const label = INTAKE_DOCUMENTS.get(code);
+        const followUpId = await stableId("P0-WORK", `${intakeId}:document-follow-up:${code}`);
+        const insurance = code === "insurance";
+        statements.push(env.DB.prepare(`INSERT OR IGNORE INTO p0_work_orders
+          (id,organization_id,vehicle_id,ownership_cycle_id,title,description,assignee_subject_id,due_at,
+           priority,status,created_by_subject_id)
+          VALUES (?,?,?,?,?,?,?,?,?,'واگذار شده',?)`).bind(followUpId, actor.organizationId,
+            context.vehicle_id, context.cycle_id, insurance ? "اقدام فوری" : `پیگیری ${label}`,
+            insurance
+              ? "بیمه‌نامه دریافت نشده یا تاریخ پایان آن هنگام پذیرش ثبت نشده است؛ فوراً پیگیری و تکمیل شود."
+              : `${label} هنگام پذیرش برای پیگیری علامت‌گذاری شده است؛ نتیجه را در همین پرونده ثبت کنید.`,
+            actor.subjectId, new Date(Date.now() + (insurance ? 4 : 24) * 60 * 60 * 1000).toISOString(),
+            insurance ? "فوری" : "مهم", actor.subjectId));
+      }
     }
     statements.push(
       auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:vehicle`), actor,
@@ -740,6 +817,7 @@ async function createVehicle(request, env, actor) {
         String(context.vehicle_id), String(context.cycle_id), fingerprint, {
           created, duplicateVinPrevented: Boolean(fullVin) && !created, intakeKey: intakeId, operationalReference,
           plateProvided: true, timeProvided: normalized.timeProvided, vinFollowUpCreated: !fullVin,
+          documentFollowUps: normalized.documentFollowUps,
           visualMediaCount: normalized.media.filter((item) => item.kind === "image" || item.kind === "video").length,
         }),
       receiptComplete(env.DB, receiptId, "vehicle", String(context.vehicle_id), result),
@@ -1416,6 +1494,7 @@ async function vehicleWorkspace(env, actor, vehicleId, cycleId) {
       vehicleKey: String(context.vehicle_id),
       label: vehicleLabel(context),
       plate: cleanText(context.plate, 80) || null,
+      plateType: cleanText(context.plate_type_code, 40) || null,
       operationalReference: cleanText(context.operational_reference, 100) || intake?.operationalReference || null,
       ...(technical ? {} : { vin: cleanText(context.full_vin, 17) || null }),
       status: cleanText(context.vehicle_status, 100),
@@ -1452,7 +1531,15 @@ export async function handleP0Api(request, env, profile) {
       return noStore(await workspacePayload(env.DB, actor));
     }
     if (url.pathname === `${PREFIX}/vehicles/search` && request.method === "GET") {
-      return noStore({ vehicles: await scopedVehicles(env.DB, actor, url.searchParams.get("q") || "") });
+      return noStore({ vehicles: await scopedVehicles(env.DB, actor, {
+        by: url.searchParams.get("by") || "",
+        query: url.searchParams.get("q") || "",
+        vehicleType: url.searchParams.get("vehicleType") || "",
+        serial: url.searchParams.get("serial") || "",
+        letter: url.searchParams.get("letter") || "",
+        middle: url.searchParams.get("middle") || "",
+        iranCode: url.searchParams.get("iranCode") || "",
+      }) });
     }
     if (url.pathname === `${PREFIX}/vehicles` && request.method === "POST") return await createVehicle(request, env, actor);
     if (url.pathname === `${PREFIX}/providers` && request.method === "POST") return await createProvider(request, env, actor);

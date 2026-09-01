@@ -19,6 +19,8 @@
 
 اگر دو خودرو همزمان یک Plate assignment فعال متعارض داشته باشند، Integrity failure است.
 
+نوع پلاک نیز Metadata همان Plate Assignment است، نه ویژگی دائمی Vehicle Asset. مدل باید برای `personal`، `government`، `military` و `diplomatic` قابل توسعه باشد و نمایش/اعتبارسنجی پلاک‌های خاص، از جمله «الف» و `D`، نباید با ساخت Vehicle یا موتور جست‌وجوی موازی انجام شود.
+
 ## Alias عملیاتی کارکنان
 
 کارمند نباید برای گزارش روزمره VIN وارد کند.
@@ -58,6 +60,8 @@ Resolver باید `event_date/time + alias/plate history` را لحاظ کند. 
 Vehicle lifetime history باید همه Cycleها را یکجا نشان دهد، اما Purchase/Sale/Cost/Invoice/Bank/Profit/Settlement هر Cycle جدا باشد.
 
 هر Fact اقتصادی مرتبط با خودرو باید `ownership_cycle_id` داشته باشد یا از Parent معتبر آن را بدون ابهام inherit کند.
+
+سطح روزمره Operations فقط موجودی فعال و پرونده Cycle جاری را نمایش می‌دهد؛ نمایش Lifetime history و Cycleهای بسته یک View مدیریتی مستقل است و نباید اطلاعات چند دوره را در پرونده عملیاتی جاری مخلوط کند.
 
 ## سود
 

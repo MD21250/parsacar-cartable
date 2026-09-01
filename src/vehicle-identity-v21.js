@@ -22,13 +22,23 @@ function normalizePlateLetter(value) {
     .replace(/[يى]/g, "ی")
     .replace(/ك/g, "ک")
     .replace(/[ۀة]/g, "ه")
-    .trim();
+    .trim()
+    .toUpperCase();
 }
 
-const IRANIAN_PRIVATE_PLATE_LETTERS = new Set(["ب", "ج", "د", "س", "ص", "ط", "ع", "ق", "ل", "م", "ن", "و", "ه", "ی"]);
+const IRANIAN_PLATE_LETTERS = new Set(["ب", "ج", "د", "س", "ش", "ص", "ط", "ع", "ق", "ل", "م", "ن", "و", "ه", "ی", "الف", "D"]);
+export const IRANIAN_PLATE_TYPES = new Map([
+  ["personal", "شخصی"], ["government", "دولتی"], ["military", "نظامی"], ["diplomatic", "دیپلماتیک"],
+]);
 
 function validPlateLetter(value) {
-  return IRANIAN_PRIVATE_PLATE_LETTERS.has(value);
+  return IRANIAN_PLATE_LETTERS.has(value);
+}
+
+export function iranianPlateType(letter) {
+  const normalized = normalizePlateLetter(letter);
+  const code = normalized === "D" ? "diplomatic" : normalized === "الف" ? "government" : "personal";
+  return { code, label: IRANIAN_PLATE_TYPES.get(code) };
 }
 
 export function parseIranianPlate(value) {
@@ -39,11 +49,12 @@ export function parseIranianPlate(value) {
     .trim();
   if (!raw) return null;
 
-  let match = raw.match(/^(\d{2})\s*ایران\s*(\d{3})\s*([\u0600-\u06FF])\s*(\d{2})$/u);
+  let match = raw.match(/^(\d{2})\s*ایران\s*(\d{3})\s*([\u0600-\u06FF]+|[A-Za-z])\s*(\d{2})$/u);
   if (match) {
     const [, iranCode, middleThree, letterRaw, serial] = match;
     const plateLetter = normalizePlateLetter(letterRaw);
     if (!validPlateLetter(plateLetter)) return null;
+    const plateType = iranianPlateType(plateLetter);
     return {
       display: `${iranCode} ایران ${middleThree} ${plateLetter} ${serial}`,
       normalized: `${iranCode}ایران${middleThree}${plateLetter}${serial}`,
@@ -51,14 +62,17 @@ export function parseIranianPlate(value) {
       middleThree,
       plateLetter,
       serial,
+      plateTypeCode: plateType.code,
+      plateTypeLabel: plateType.label,
     };
   }
 
-  match = raw.match(/^(\d{2})\s*([\u0600-\u06FF])\s*(\d{3})\s*ایران\s*(\d{2})$/u);
+  match = raw.match(/^(\d{2})\s*([\u0600-\u06FF]+|[A-Za-z])\s*(\d{3})\s*ایران\s*(\d{2})$/u);
   if (match) {
     const [, serial, letterRaw, middleThree, iranCode] = match;
     const plateLetter = normalizePlateLetter(letterRaw);
     if (!validPlateLetter(plateLetter)) return null;
+    const plateType = iranianPlateType(plateLetter);
     return {
       display: `${iranCode} ایران ${middleThree} ${plateLetter} ${serial}`,
       normalized: `${iranCode}ایران${middleThree}${plateLetter}${serial}`,
@@ -66,6 +80,8 @@ export function parseIranianPlate(value) {
       middleThree,
       plateLetter,
       serial,
+      plateTypeCode: plateType.code,
+      plateTypeLabel: plateType.label,
     };
   }
 

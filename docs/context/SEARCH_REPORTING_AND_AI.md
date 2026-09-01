@@ -42,6 +42,8 @@ Search باید Read Model باشد، نه Source of Truth.
 - Tasks: assignee/position/status/priority/due/text
 - Attachments: filename/type/uploader/related entity/date
 
+جست‌وجوی Vehicle در Operations باید روی Read path مجاز موجود توسعه یابد و فقط Vehicleهای موجود با Cycle فعال جاری را برگرداند. VIN به‌صورت partial و Uppercase، اجزای پلاک به‌صورت مستقل/ترکیبی، و نوع خودرو با Stable code فیلتر می‌شوند؛ هر Result به همان پرونده Cycle جاری Deep-link می‌شود.
+
 ## Reporting Center
 
 Report باید از Canonical relational/read models ساخته شود، نه از Scrape کردن UI یا متن فرم.
