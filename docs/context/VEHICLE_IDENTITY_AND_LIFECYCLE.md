@@ -19,7 +19,21 @@
 
 اگر دو خودرو همزمان یک Plate assignment فعال متعارض داشته باشند، Integrity failure است.
 
-نوع پلاک نیز Metadata همان Plate Assignment است، نه ویژگی دائمی Vehicle Asset. مدل باید برای `personal`، `government`، `military` و `diplomatic` قابل توسعه باشد و نمایش/اعتبارسنجی پلاک‌های خاص، از جمله «الف» و `D`، نباید با ساخت Vehicle یا موتور جست‌وجوی موازی انجام شود.
+نوع پلاک نیز Metadata همان Plate Assignment است، نه ویژگی دائمی Vehicle Asset. نمایش/اعتبارسنجی پلاک خاص نباید با ساخت Vehicle یا موتور جست‌وجوی موازی انجام شود.
+
+Backlog طبقه‌بندی قابل توسعه پلاک:
+- `personal`: حروف عادی پلاک شخصی
+- `military`: حرف «ش»
+- `government`: حرف «الف»
+- `diplomatic`: حرف لاتین `D` بدون حساسیت به بزرگی/کوچکی
+
+در مدل Canonical، `plate_kind` یک Stable code توسعه‌پذیر برای Metadata تخصیص پلاک است؛ در Pilot این مفهوم با فیلد متنی باز `plate_type_code` نگهداری می‌شود و نباید به Enum بسته یا `CHECK` محدودکننده تبدیل شود. Backlog انواع آینده که فعلاً نباید در UI یا Validation ناقص فعال شوند:
+- `DISABILITY`: پلاک ویژه معلولان با نماد ویلچر
+- `FREE_ZONE`: پلاک مناطق آزاد
+- `TEMPORARY_TRANSIT`: پلاک گذر موقت
+- `INTERNATIONAL`: پلاک بین‌المللی
+
+افزودن هرکدام باید با Parser/Renderer و Validation کامل همان نوع انجام شود؛ ساختار Profile متصل به Plate Assignment باید بدون Migration مخرب یا تغییر شکل کلی تخصیص زمانی پلاک، پذیرای Stable code جدید باشد.
 
 ## Alias عملیاتی کارکنان
 

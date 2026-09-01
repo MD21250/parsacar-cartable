@@ -335,14 +335,20 @@ test("special Iranian plates persist extensible types and canonical search retur
       fullVin: "1N6AD0EV9FN700302", plate: "13 الف 456 ایران 33", vehicleType: "kmc_t9",
     }),
   });
+  const military = await call(env, "synthetic-special-plates", "/api/p0/vehicles", {
+    method: "POST", key: "special-military", body: completeIntake({
+      fullVin: "1N6AD0EV9FN700303", plate: "14 ش 567 ایران 44", vehicleType: "roniz",
+    }),
+  });
   assert.equal(diplomatic.status, 201);
   assert.equal(government.status, 201);
+  assert.equal(military.status, 201);
   const profiles = env.raw.prepare("SELECT plate_type_code FROM vehicle_plate_assignment_profiles ORDER BY plate_type_code").all();
-  assert.deepEqual(profiles.map((row) => row.plate_type_code), ["diplomatic", "government"]);
+  assert.deepEqual(profiles.map((row) => row.plate_type_code), ["diplomatic", "government", "military"]);
 
   const vin = await call(env, "synthetic-special-plates", "/api/p0/vehicles/search?by=vin&q=fn70030");
   assert.equal(vin.status, 200);
-  assert.equal(vin.body.vehicles.length, 2);
+  assert.equal(vin.body.vehicles.length, 3);
   assert.equal(vin.body.vehicles[0].vin, vin.body.vehicles[0].vin.toUpperCase());
   const plateCode = await call(env, "synthetic-special-plates", "/api/p0/vehicles/search?by=plate&iranCode=22");
   assert.equal(plateCode.body.vehicles.length, 1);
@@ -364,7 +370,7 @@ test("insurance follow-up is urgent, cycle-scoped, and idempotent", async () => 
   const env = database();
   seedSubject(env.raw, "synthetic-insurance-follow-up", "ROLE-OPERATIONS");
   const body = completeIntake({
-    fullVin: "1N6AD0EV9FN700401", plate: "14 ش 567 ایران 44", documents: ["insurance"],
+    fullVin: "1N6AD0EV9FN700401", plate: "15 ش 568 ایران 45", documents: ["insurance"],
     documentFollowUps: ["insurance"],
   });
   const first = await call(env, "synthetic-insurance-follow-up", "/api/p0/vehicles", { method: "POST", key: "insurance-idempotent", body });

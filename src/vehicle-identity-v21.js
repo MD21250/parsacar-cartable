@@ -37,7 +37,7 @@ function validPlateLetter(value) {
 
 export function iranianPlateType(letter) {
   const normalized = normalizePlateLetter(letter);
-  const code = normalized === "D" ? "diplomatic" : normalized === "الف" ? "government" : "personal";
+  const code = normalized === "D" ? "diplomatic" : normalized === "الف" ? "government" : normalized === "ش" ? "military" : "personal";
   return { code, label: IRANIAN_PLATE_TYPES.get(code) };
 }
 
