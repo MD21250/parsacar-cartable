@@ -5,6 +5,7 @@ import "./operational-capture.css";
 export const metadata: Metadata = {
   title: "عملیات | پارساکار",
   description: "فضای یکپارچه پذیرش خودرو، دستورکار، قطعات و پیگیری عملیات",
+  manifest: "/manifest-v18.webmanifest",
 };
 
 export default function OperationalCaptureLayout({ children }: Readonly<{ children: React.ReactNode }>) {

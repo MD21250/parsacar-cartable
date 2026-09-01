@@ -65,6 +65,8 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
   if (!plateParts) return jsonError("پلاک ایرانی کامل و قابل تشخیص الزامی است", 400);
   const openedAt = normalizeInstant(payload.openedAt || payload.entryDate);
   if (!openedAt) return jsonError("تاریخ/زمان ورود معتبر نیست", 400);
+  const openedBusinessDate = cleanText(payload.businessDate, 10) || openedAt.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(openedBusinessDate)) return jsonError("تاریخ کسب‌وکار ورود معتبر نیست", 400);
   const type = cycleType(payload.cycleType);
   if (!type) return jsonError("نوع چرخه خودرو نامعتبر است", 400);
   const name = cleanText(payload.name, 160);
@@ -123,7 +125,7 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
   statements.push(env.DB.prepare(`INSERT INTO vehicle_ownership_cycles
     (id,vehicle_id,cycle_number,cycle_type,opened_on,status,notes,created_by_user_id,created_by)
     VALUES (?,?,?,?,?,'فعال',?,?,?)`)
-    .bind(cycleId, vehicleId, cycleNumber, type, openedAt.slice(0, 10), cleanText(payload.notes, 1000) || null, profile.id, profile.fullName));
+    .bind(cycleId, vehicleId, cycleNumber, type, openedBusinessDate, cleanText(payload.notes, 1000) || null, profile.id, profile.fullName));
   statements.push(env.DB.prepare(`INSERT INTO vehicle_plate_assignments
     (id,vehicle_id,ownership_cycle_id,plate_display,normalized_plate,middle_three,iran_code,plate_letter,valid_from,status,assignment_reason,created_by_user_id,created_by)
     VALUES (?,?,?,?,?,?,?,?,?,'فعال',?,?,?)`)
@@ -136,7 +138,7 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
     (actor,action,entity_type,entity_id,after_json,requires_approval,approved_by)
     VALUES (?,?,?,?,?,0,?)`)
     .bind(profile.fullName, isReopened ? "بازگشایی خودرو در چرخه جدید" : "ایجاد Asset خودرو با VIN", "vehicle_ownership_cycle", cycleId,
-      JSON.stringify({ vehicleId, fullVin: vin, cycleId, cycleNumber, cycleType: type, plate: plateParts.display, alias: aliasChoice.alias, openedAt }), profile.fullName));
+      JSON.stringify({ vehicleId, fullVin: vin, cycleId, cycleNumber, cycleType: type, plate: plateParts.display, alias: aliasChoice.alias, openedAt, openedBusinessDate }), profile.fullName));
 
   try {
     await env.DB.batch(statements);

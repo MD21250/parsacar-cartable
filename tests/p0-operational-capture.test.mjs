@@ -58,6 +58,7 @@ function applyMigrations(raw) {
   for (const file of fs.readdirSync(drizzleDir).filter((name) => /^\d+.*\.sql$/.test(name)).sort()) {
     raw.exec(fs.readFileSync(path.join(drizzleDir, file), "utf8").replaceAll("--> statement-breakpoint", ";"));
   }
+  raw.exec(fs.readFileSync(path.join(drizzleDir, "pilot", "0003_pilot_operations_intake_and_quick_reports.sql"), "utf8"));
 }
 
 function database() {
@@ -104,6 +105,94 @@ function uploadForm(sourceKind, sourceKey, name = "synthetic-proof.pdf") {
   form.set("file", new Blob(["%PDF-1.4 synthetic evidence"], { type: "application/pdf" }), name);
   return form;
 }
+
+function operationFileForm(sourceKind, sourceKey, type = "audio/webm", name = "synthetic-audio.webm") {
+  const form = new FormData();
+  form.set("sourceKind", sourceKind);
+  form.set("sourceKey", sourceKey);
+  form.set("file", new Blob(["synthetic operation file"], { type }), name);
+  return form;
+}
+
+test("pilot operations v2 keeps plate optional, filters active vehicles, and persists scoped quick reports and R2 files", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-v2", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-finance-v2", "ROLE-FINANCE");
+
+  const intakeBody = {
+    name: "خودروی بدون پلاک مصنوعی",
+    fullVin: "1N6AD0EV9FN799991",
+    plate: "",
+    businessDate: "2026-09-01",
+    occurredAt: null,
+    timeProvided: false,
+    modelYear: 1404,
+    color: "سفید",
+    documents: ["vehicle_card", "other"],
+    otherDocumentNote: "رسید مصنوعی",
+    belongings: ["main_key", "spare_tire"],
+  };
+  const intake = await call(env, "synthetic-operations-v2", "/api/p0/vehicles", {
+    method: "POST", body: intakeBody, key: "pilot-v2-intake-one",
+  });
+  assert.equal(intake.status, 201);
+  assert.equal(intake.body.vehicle.plate, null);
+  assert.match(intake.body.vehicle.operationalReference, /^پذیرش-[0-9A-F]{8}$/);
+  assert.ok(intake.body.intakeKey);
+  assert.equal(env.raw.prepare("SELECT time_provided FROM p0_vehicle_intakes_v2 WHERE id=?").get(intake.body.intakeKey).time_provided, 0);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_vehicle_intake_items WHERE intake_id=?").get(intake.body.intakeKey).count, 4);
+
+  const duplicate = await call(env, "synthetic-operations-v2", "/api/p0/vehicles", {
+    method: "POST", body: intakeBody, key: "pilot-v2-intake-duplicate",
+  });
+  assert.equal(duplicate.status, 200);
+  assert.equal(duplicate.body.duplicateVinPrevented, true);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM vehicles").get().count, 1);
+
+  const intakeMedia = await call(env, "synthetic-operations-v2", "/api/p0/operation-files", {
+    method: "POST", key: "pilot-v2-intake-media", form: operationFileForm("vehicle_intake", intake.body.intakeKey, "video/mp4", "synthetic-intake.mp4"),
+  });
+  assert.equal(intakeMedia.status, 201);
+  assert.match(intakeMedia.body.file.sha256, /^[0-9a-f]{64}$/);
+
+  const report = await call(env, "synthetic-operations-v2", "/api/p0/quick-reports", {
+    method: "POST", key: "pilot-v2-report-one", body: {
+      businessDate: "2026-09-01", occurredAt: null, timeProvided: false, text: "گزارش سریع کاملاً مصنوعی",
+    },
+  });
+  assert.equal(report.status, 201);
+  assert.equal(report.body.report.status, "نیازمند تکمیل");
+  const reportKey = report.body.report.reportKey;
+  const audio = await call(env, "synthetic-operations-v2", "/api/p0/operation-files", {
+    method: "POST", key: "pilot-v2-report-audio", form: operationFileForm("quick_report", reportKey),
+  });
+  assert.equal(audio.status, 201);
+  assert.equal(env.FILES.objects.size, 2);
+
+  const link = await call(env, "synthetic-operations-v2", `/api/p0/quick-reports/${encodeURIComponent(reportKey)}/links`, {
+    method: "POST", key: "pilot-v2-report-link", body: { kind: "vehicle", entityKey: intake.body.vehicle.vehicleKey },
+  });
+  assert.equal(link.status, 200);
+  assert.equal(link.body.status, "تکمیل‌شده");
+
+  const persisted = await call(env, "synthetic-operations-v2", "/api/p0/quick-reports");
+  assert.equal(persisted.status, 200);
+  assert.equal(persisted.body.reports[0].status, "تکمیل‌شده");
+  assert.equal(persisted.body.reports[0].files.length, 1);
+
+  const forbidden = await call(env, "synthetic-finance-v2", "/api/p0/quick-reports");
+  assert.equal(forbidden.status, 403);
+
+  const workspace = await call(env, "synthetic-operations-v2", "/api/p0/workspace");
+  assert.equal(workspace.status, 200);
+  assert.equal(workspace.body.vehicles.length, 1);
+  const cycleKey = workspace.body.vehicles[0].cycles[0].cycleKey;
+  env.raw.prepare("UPDATE vehicle_ownership_cycles SET status='بسته',closed_on='2026-09-02' WHERE id=?").run(cycleKey);
+  const closedWorkspace = await call(env, "synthetic-operations-v2", "/api/p0/workspace");
+  assert.equal(closedWorkspace.body.vehicles.length, 0);
+  assert.equal(env.raw.prepare("PRAGMA foreign_key_check").all().length, 0);
+  env.raw.close();
+});
 
 test("P0 role handoff persists one scoped canonical workflow and denies unrelated roles", async () => {
   const env = database();
@@ -670,7 +759,7 @@ test("0042 replays safely and the user workflow contains no raw identifier entry
   const env = database();
   const migration = fs.readFileSync(path.join(drizzleDir, "0042_p0_operational_capture.sql"), "utf8");
   assert.doesNotThrow(() => env.raw.exec(migration));
-  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM authorization_capabilities WHERE id LIKE 'p0.%'").get().count, 16);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM authorization_capabilities WHERE id LIKE 'p0.%'").get().count, 23);
   assert.equal(env.raw.prepare("PRAGMA foreign_key_check").all().length, 0);
 
   const ui = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");

@@ -59,6 +59,29 @@ test("pilot UI is role-named, Persian, Jalali-aware, and contains no person-name
   assert.doesNotMatch(combined, /علیرضا|alireza/i);
   assert.doesNotMatch(workspace, /name=["'](?:vehicleId|cycleId|taskId|providerId)["']/i);
   assert.match(workspace, /PersianFileField/);
+  assert.match(workspace, /MediaRecorder/);
+  assert.match(workspace, /ثبت گزارش روزانه/);
+  assert.match(workspace, /optionalTime/);
+  assert.doesNotMatch(workspace, /نوع دوره مالکیت|شروع دوره مالکیت/);
+});
+
+test("pilot real config pins the existing durable D1 and R2 resources and quick-report start URL", () => {
+  const config = fs.readFileSync(path.join(root, "wrangler.pilot-real.jsonc"), "utf8");
+  const worker = fs.readFileSync(path.join(root, "worker", "index.ts"), "utf8");
+  assert.match(config, /7f843a3d-9fe3-4c4e-9038-ee599476c468/);
+  assert.match(config, /parsacar-operations-pilot-real-v1-files/g);
+  assert.match(config, /"RUNTIME_ENVIRONMENT": "pilot-real"/);
+  assert.match(worker, /start_url:\s*"\/operations-v18\?view=reports"/);
+});
+
+test("pilot v2 migration is additive, retry-safe, and keeps report and file rows soft-delete only", () => {
+  const sql = fs.readFileSync(path.join(root, "drizzle", "pilot", "0003_pilot_operations_intake_and_quick_reports.sql"), "utf8");
+  assert.doesNotMatch(sql, /\b(?:DROP|TRUNCATE|DELETE\s+FROM|ALTER\s+TABLE)\b/i);
+  for (const table of ["p0_vehicle_intakes_v2", "p0_vehicle_intake_items", "p0_quick_reports", "p0_quick_report_links", "p0_operation_files"]) {
+    assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}`));
+  }
+  assert.match(sql, /p0_quick_reports_no_delete/);
+  assert.match(sql, /p0_operation_files_no_delete/);
 });
 
 test("pilot safety migration is additive and records evidence lifecycle without destructive SQL", () => {
@@ -74,6 +97,7 @@ test("pilot safety migration is additive and records evidence lifecycle without 
 test("pilot baseline and reference authorization replay without historical or synthetic business rows", () => {
   const baseline = fs.readFileSync(path.join(root, "drizzle", "pilot", "0001_pilot_schema_baseline.sql"), "utf8");
   const authorization = fs.readFileSync(path.join(root, "drizzle", "pilot", "0002_pilot_operations_authorization.sql"), "utf8");
+  const enhancements = fs.readFileSync(path.join(root, "drizzle", "pilot", "0003_pilot_operations_intake_and_quick_reports.sql"), "utf8");
   assert.doesNotMatch(baseline, /\b(?:DROP|TRUNCATE|DELETE\s+FROM)\b/i);
   assert.doesNotMatch(baseline, /INSERT\s+INTO\s+(?:people|vehicles|auth_users|p0_work_orders)\b/i);
   const database = new DatabaseSync(":memory:");
@@ -81,12 +105,15 @@ test("pilot baseline and reference authorization replay without historical or sy
   database.exec(baseline);
   database.exec(authorization);
   database.exec(authorization);
+  database.exec(enhancements);
+  database.exec(enhancements);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_roles").get().count, 2);
-  assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_capabilities").get().count, 18);
-  assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_role_capabilities WHERE role_id='ROLE-OPERATIONS'").get().count, 17);
+  assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_capabilities").get().count, 25);
+  assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_role_capabilities WHERE role_id='ROLE-OPERATIONS'").get().count, 24);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_role_capabilities WHERE role_id='ROLE-TECH-ASSIGNED'").get().count, 5);
   for (const table of ["people", "auth_users", "auth_sessions", "vehicles", "vehicle_ownership_cycles",
-    "p0_work_orders", "p0_provider_work", "r1_g02_inventory_lots", "r1_g02_inventory_movement_effects"]) {
+    "p0_work_orders", "p0_provider_work", "p0_vehicle_intakes_v2", "p0_quick_reports", "p0_operation_files",
+    "r1_g02_inventory_lots", "r1_g02_inventory_movement_effects"]) {
     assert.equal(database.prepare(`SELECT COUNT(*) count FROM ${table}`).get().count, 0, table);
   }
   assert.equal(database.prepare("PRAGMA foreign_key_check").all().length, 0);

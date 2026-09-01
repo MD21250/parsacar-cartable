@@ -110,6 +110,22 @@ function legacyEnvironment(env: Env): Env {
   };
 }
 
+function pilotQuickReportManifest() {
+  return Response.json({
+    name: "ثبت سریع",
+    short_name: "ثبت سریع",
+    description: "ثبت گزارش روزانه و عملیات خودرو در پارساکار",
+    lang: "fa",
+    dir: "rtl",
+    start_url: "/operations-v18?view=reports",
+    scope: "/",
+    display: "standalone",
+    background_color: "#f3f5f5",
+    theme_color: "#f56a2a",
+    icons: [{ src: "/favicon.svg", sizes: "any", type: "image/svg+xml", purpose: "any maskable" }],
+  }, { headers: { "cache-control": "private, no-store", "content-type": "application/manifest+json; charset=utf-8" } });
+}
+
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
@@ -117,6 +133,10 @@ const worker = {
     if (compatibilityRedirect) return compatibilityRedirect;
     const pilotEnvironment = isPilotOperationsEnvironment(env);
     if (pilotEnvironment) {
+      if (url.pathname === "/manifest-v18.webmanifest" && ["GET", "HEAD"].includes(request.method)) {
+        const manifest = pilotQuickReportManifest();
+        return request.method === "HEAD" ? new Response(null, { status: manifest.status, headers: manifest.headers }) : manifest;
+      }
       const authResponse = await handlePilotAuth(request, env,
         (authRequest: Request) => parsacarWorker.fetch(authRequest, legacyEnvironment(env), ctx));
       if (authResponse) return authResponse;

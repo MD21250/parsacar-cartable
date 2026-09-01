@@ -1,13 +1,11 @@
 "use client";
 
 import Image from "next/image";
-import { useRouter } from "next/navigation";
 import { useState, useSyncExternalStore, type FormEvent } from "react";
 
 const subscribeHydration = () => () => {};
 
 export default function PasswordChangePage() {
-  const router = useRouter();
   const hydrated = useSyncExternalStore(subscribeHydration, () => true, () => false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -27,8 +25,7 @@ export default function PasswordChangePage() {
       });
       const payload = await response.json().catch(() => ({})) as { error?: string; landingPath?: string };
       if (!response.ok) throw new Error(payload?.error || "تغییر رمز کامل نشد");
-      router.replace(payload.landingPath || "/operations-v18");
-      router.refresh();
+      window.location.assign(payload.landingPath || "/operations-v18");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "تغییر رمز کامل نشد");
       setBusy(false);

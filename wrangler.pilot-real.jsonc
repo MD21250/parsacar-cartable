@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "parsacar-operations-pilot-real-v1",
+  "main": "dist/server/index.js",
+  "no_bundle": true,
+  "rules": [
+    { "type": "ESModule", "globs": ["**/*.js", "**/*.mjs"] }
+  ],
+  "compatibility_date": "2026-08-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "assets": {
+    "directory": "dist/client",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "parsacar-operations-pilot-real-v1-db",
+      "database_id": "7f843a3d-9fe3-4c4e-9038-ee599476c468",
+      "migrations_dir": "drizzle/pilot"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "parsacar-operations-pilot-real-v1-files"
+    },
+    {
+      "binding": "FILES",
+      "bucket_name": "parsacar-operations-pilot-real-v1-files"
+    }
+  ],
+  "vars": {
+    "RUNTIME_ENVIRONMENT": "pilot-real",
+    "PILOT_SCHEMA_VERSION": "pilot-operations-v2"
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  }
+}

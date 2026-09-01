@@ -2,6 +2,8 @@
 
 ## Operations real-pilot candidate
 
+- Add a Pilot-only Operations intake and quick-report upgrade: active-file auto-selection without user-facing cycle controls, optional plate/time, Tehran-safe Jalali dates, received-document and vehicle-belonging capture, private multi-media R2 persistence, MediaRecorder audio, later organization-scoped linking, active-vehicle API filtering, idempotent writes, and additive D1 storage without Production resource changes.
+- Make forced password change complete navigation into Operations and publish the Pilot-only install manifest as «ثبت سریع» with the daily-report landing page.
 - Add an isolated, role-named Operations runtime profile for permanent `pilot-real` and disposable `pilot-uat` resources, with a default-deny API/page boundary that excludes Finance, banking, Sepidar, user administration and settings.
 - Add a Persian mobile-first Operations experience with Jalali input/display adapters, Tehran time presentation, durable vehicle/cycle context, audited evidence replacement/soft deletion and idempotent operational writes.
 - Add versioned, additive pilot schema and authorization migrations, forced first-login password change, bounded account activation/cleanup, isolated browser UAT, D1 integrity checks and a fixed-resource data-protection/rollback contract.
