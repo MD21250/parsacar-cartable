@@ -24,6 +24,7 @@ type WorkspaceData = {
 };
 type Dossier = { vehicle: { vehicleKey: string; label: string; plate: string | null; plateType?: string | null; operationalReference?: string | null; vin?: string | null; status: string }; cycle: VehicleCycle; intake: Intake | null; tasks: Task[]; providerWork: ProviderWork[]; attachments: Attachment[]; timeline: Array<{ action: string; entityKind: string; recordedAt: string }>; currentStatus: string };
 type Tab = "actions" | "reports" | "vehicles" | "tasks" | "providers" | "dossier";
+type CaptureIconName = "home" | "car" | "task" | "provider" | "file" | "refresh" | "alert" | "check" | "menu" | "logout";
 
 const fa = new Intl.NumberFormat("fa-IR");
 const faDate = { format: (date: Date) => formatJalaliDateTime(date) };
@@ -38,10 +39,14 @@ const VEHICLE_COLOR_OPTIONS = [
   ["white", "سفید"], ["black", "مشکی"], ["charcoal", "نوک‌مدادی"], ["gray", "خاکستری"],
   ["silver", "نقره‌ای"], ["red", "قرمز"], ["orange", "نارنجی"], ["other", "سایر"],
 ] as const;
-const INTAKE_PHOTO_CATEGORIES = [
-  ["front", "نمای جلو"], ["rear", "نمای پشت"], ["driver_side", "سمت راننده"],
-  ["passenger_side", "سمت شاگرد"], ["engine_bay", "داخل موتور"],
-  ["front_cabin", "داخل کابین جلو"], ["rear_cabin", "داخل کابین عقب"],
+const INTAKE_PHOTO_GROUPS = [
+  ["exterior", "بیرون خودرو", [
+    ["front", "نمای جلو"], ["rear", "نمای پشت"], ["driver_side", "سمت راننده"],
+    ["passenger_side", "سمت شاگرد"], ["engine_bay", "داخل موتور"],
+  ]],
+  ["interior", "داخل خودرو", [
+    ["front_cabin", "داخل کابین جلو"], ["rear_cabin", "داخل کابین عقب"],
+  ]],
 ] as const;
 type IntakeMediaItem = { category: string; kind: "image" | "video"; file: File; durationSeconds: number | null };
 type OperationUpload = { file: File; mediaCategory?: string; durationSeconds?: number | null };
@@ -54,7 +59,7 @@ function contextHref(pathname: string, vehicleKey: string, cycleKey: string) {
   return query ? `${pathname}?${query}` : pathname;
 }
 
-function Icon({ name }: { name: "home" | "car" | "task" | "provider" | "file" | "refresh" | "alert" | "check" | "menu" | "logout" }) {
+function Icon({ name }: { name: CaptureIconName }) {
   const paths: Record<string, ReactNode> = {
     home: <><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/><path d="M9 20v-6h6v6"/></>,
     car: <><path d="m5 16-1 3m15-3 1 3M3 13l2-6h14l2 6v5H3z"/><circle cx="7" cy="16" r="1"/><circle cx="17" cy="16" r="1"/></>,
@@ -136,6 +141,15 @@ function Empty({ children }: { children: ReactNode }) {
 
 function Status({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "good" | "warning" | "danger" }) {
   return <span className={`capture-status ${tone}`}>{children}</span>;
+}
+
+function CollapsibleIntakeHeading({ title, summary, icon, open, onToggle }: {
+  title: string; summary: string; icon: CaptureIconName; open: boolean; onToggle: () => void;
+}) {
+  return <button type="button" className="collapsible-heading" aria-expanded={open} onClick={onToggle}>
+    <span className="collapsible-heading-copy"><span className="section-heading-icon"><Icon name={icon}/></span><span><b>{title}</b><small>{summary}</small></span></span>
+    <b aria-hidden="true">{open ? "−" : "+"}</b>
+  </button>;
 }
 
 function PersianFileField({ name, label, required = false, hint }: { name: string; label: string; required?: boolean; hint?: string }) {
@@ -448,6 +462,7 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
   const [error, setError] = useState("");
   const [media, setMedia] = useState<IntakeMediaItem[]>([]);
   const [audio, setAudio] = useState<File | null>(null);
+  const [description, setDescription] = useState("");
   const [vehicleType, setVehicleType] = useState("");
   const [selectedDocuments, setSelectedDocuments] = useState<Set<string>>(new Set());
   const [selectedBelongings, setSelectedBelongings] = useState<Set<string>>(new Set());
@@ -455,9 +470,10 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
   const [insuranceExpiry, setInsuranceExpiry] = useState("");
   const [inspectionExpiry, setInspectionExpiry] = useState("");
   const [fuelPin, setFuelPin] = useState("");
-  const [openSection, setOpenSection] = useState<"documents" | "belongings" | "media" | null>(null);
+  const [openSection, setOpenSection] = useState<"documents" | "belongings" | "media" | "description" | null>(null);
   const [openDocumentEditor, setOpenDocumentEditor] = useState<string | null>(null);
   const [openMediaGroup, setOpenMediaGroup] = useState<"photos" | "video" | null>(null);
+  const [openPhotoGroup, setOpenPhotoGroup] = useState<"exterior" | "interior" | null>(null);
   const [openMedia, setOpenMedia] = useState<string | null>(null);
   const submitSearch = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -492,9 +508,14 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
     if (checked && ["insurance", "fuel_card", "technical_inspection"].includes(code)) setOpenDocumentEditor(code);
     if (!checked && openDocumentEditor === code) setOpenDocumentEditor(null);
   };
+  const toggleDocumentFollowUp = (code: string) => setDocumentFollowUps((current) => {
+    const next = new Set(current);
+    if (next.has(code)) next.delete(code); else next.add(code);
+    return next;
+  });
   const setMediaItem = (next: IntakeMediaItem) => {
     setMedia((current) => [...current.filter((item) => item.category !== next.category), next]);
-    setOpenMedia(null); setOpenMediaGroup(null); setOpenSection(null);
+    setOpenMedia(null);
   };
   const removeMediaItem = (category: string) => setMedia((current) => current.filter((item) => item.category !== category));
   const create = async (event: FormEvent<HTMLFormElement>) => {
@@ -511,7 +532,7 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
       const plate = iranianPlateValue(iranianPlatePartsFromForm(form));
       const payload = await api<{ vehicle: VehicleOption; intakeKey: string }>("/api/p0/vehicles", command({
         fullVin: form.get("vin"), plate, vehicleType: form.get("vehicleType"), otherVehicleType: form.get("otherVehicleType"),
-        color: form.get("color"), modelYear: toLatinDigits(form.get("year")), description: form.get("description"), ...date,
+        color: form.get("color"), modelYear: toLatinDigits(form.get("year")), description, ...date,
         documents: [...selectedDocuments], belongings: [...selectedBelongings], documentFollowUps: [...documentFollowUps],
         insuranceExpiresOn: selectedDocuments.has("insurance") && insuranceExpiry ? jalaliDateToIsoDate(insuranceExpiry, "تاریخ پایان بیمه‌نامه") : null,
         fuelCardPin: selectedDocuments.has("fuel_card") ? fuelPin : null,
@@ -522,7 +543,7 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
         ...media.map((item) => ({ file: item.file, mediaCategory: item.category, durationSeconds: item.durationSeconds })),
         ...(audio ? [{ file: audio, mediaCategory: "intake_audio" }] : []),
       ]);
-      setMedia([]); setAudio(null); setSelectedDocuments(new Set()); setSelectedBelongings(new Set());
+      setMedia([]); setAudio(null); setDescription(""); setSelectedDocuments(new Set()); setSelectedBelongings(new Set());
       setDocumentFollowUps(new Set()); setFuelPin(""); setVehicleType("");
       onCreated(payload.vehicle);
     } catch (caught) {
@@ -545,7 +566,7 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
         {result?.length ? <div className="search-cards">{result.map((vehicle) => <button type="button" key={vehicle.vehicleKey} onClick={() => onCreated(vehicle)}><span className="list-icon"><Icon name="car"/></span><span><b>{vehicle.name || vehicle.label}</b><small>{vehicle.vin ? vehicle.vin.toUpperCase() : vehicle.currentStatus}</small></span><IranianPlateDisplay value={vehicle.plate}/></button>)}</div> : result ? <Empty>خودروی فعال و موجودی با این مشخصات پیدا نشد.</Empty> : null}
       </Panel>
       <Panel title="ورود خودروی جدید" subtitle="پرونده فعال به‌صورت خودکار ساخته و نگهداری می‌شود">
-        <form className="capture-form grid-form" onSubmit={create}>
+        <form className="capture-form grid-form intake-create-form" onSubmit={create}>
           <label><span>نوع خودرو</span><select name="vehicleType" required value={vehicleType} onChange={(event) => setVehicleType(event.target.value)}><option value="" disabled>انتخاب نوع خودرو</option>{VEHICLE_TYPE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
           {vehicleType === "other" ? <label><span>نوع خودرو (سایر)</span><input name="otherVehicleType" required maxLength={160} placeholder="نوع خودرو را بنویسید"/></label> : null}
           <label><span>شماره VIN (اختیاری)</span><input name="vin" minLength={17} maxLength={17} dir="ltr" placeholder="Ex: IRJC918S1AH002255" onInput={(event) => { event.currentTarget.value = event.currentTarget.value.toUpperCase().replace(/[^A-Z0-9]/g, ""); }}/></label>
@@ -553,11 +574,10 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
           <IranianPlateField/>
           <label><span>رنگ خودرو</span><select name="color" required defaultValue=""><option value="" disabled>انتخاب رنگ</option>{VEHICLE_COLOR_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
           <PersianDateTimeField name="openedAt" label="تاریخ ورود" initial={new Date()} optionalTime/>
-          <section className="collapsible-form-section wide">
-            <button type="button" className="collapsible-heading" aria-expanded={openSection === "documents"} onClick={() => setOpenSection(openSection === "documents" ? null : "documents")}><span><b>مدارک دریافتی</b><small>{selectedDocuments.size ? `${fa.format(selectedDocuments.size)} گزینه ثبت شده` : "انتخاب حداقل یک گزینه الزامی است"}</small></span><b aria-hidden="true">{openSection === "documents" ? "−" : "+"}</b></button>
-            {openSection === "documents" ? <div className="checklist-rows">{documents.map(([code,label]) => <article key={code} className="checklist-row">
-              <div className="checklist-row-main"><label><input type="checkbox" checked={selectedDocuments.has(code)} onChange={(event) => toggleDocument(code, event.target.checked)}/><span>{label}</span></label>{code !== "none" ? <label className="follow-up-choice"><input type="checkbox" checked={documentFollowUps.has(code)} onChange={(event) => setDocumentFollowUps((current) => { const next = new Set(current); if (event.target.checked) next.add(code); else next.delete(code); return next; })}/><span>+ پیگیری شود</span></label> : null}</div>
-              {documentFollowUps.has(code) ? <small className="follow-up-pending">پیگیری ثبت می‌شود</small> : null}
+          <section className="collapsible-form-section intake-form-card wide">
+            <CollapsibleIntakeHeading title="مدارک دریافتی" summary={selectedDocuments.size ? `${fa.format(selectedDocuments.size)} گزینه ثبت شده` : "انتخاب حداقل یک گزینه الزامی است"} icon="file" open={openSection === "documents"} onToggle={() => setOpenSection(openSection === "documents" ? null : "documents")}/>
+            {openSection === "documents" ? <div className="checklist-rows">{documents.map(([code,label]) => <article key={code} className={`checklist-row${selectedDocuments.has(code) ? " is-selected" : ""}`}>
+              <div className="checklist-row-main"><label><input type="checkbox" checked={selectedDocuments.has(code)} onChange={(event) => toggleDocument(code, event.target.checked)}/><span>{label}</span></label>{code !== "none" ? <button type="button" className={`follow-up-toggle${documentFollowUps.has(code) ? " is-active" : ""}`} aria-pressed={documentFollowUps.has(code)} onClick={() => toggleDocumentFollowUp(code)}>{documentFollowUps.has(code) ? "− پیگیری" : "+ پیگیری"}</button> : null}</div>
               {selectedDocuments.has(code) && ["insurance", "fuel_card", "technical_inspection"].includes(code) ? openDocumentEditor === code ? <div className="document-inline-editor">
                 {code === "insurance" ? <PersianDateTimeField name="insuranceExpiresOnEditor" label="تاریخ پایان بیمه‌نامه (در صورت معلوم بودن)" initial={new Date()} required={false} dateOnly startEmpty={!insuranceExpiry} onValueChange={setInsuranceExpiry} onConfirmed={() => setOpenDocumentEditor(null)}/> : null}
                 {code === "technical_inspection" ? <PersianDateTimeField name="technicalInspectionExpiresOnEditor" label="تاریخ پایان معاینه فنی" initial={new Date()} dateOnly startEmpty={!inspectionExpiry} onValueChange={setInspectionExpiry} onConfirmed={() => setOpenDocumentEditor(null)}/> : null}
@@ -565,21 +585,29 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
               </div> : <button type="button" className="document-summary" onClick={() => setOpenDocumentEditor(code)}>{code === "insurance" ? insuranceExpiry || "تاریخ ثبت نشده؛ برای ویرایش لمس کنید" : code === "technical_inspection" ? inspectionExpiry || "برای ثبت تاریخ لمس کنید" : fuelPin ? "رمز چهاررقمی ثبت شد؛ برای ویرایش لمس کنید" : "برای ثبت رمز لمس کنید"}</button> : null}
             </article>)}</div> : null}
           </section>
-          <section className="collapsible-form-section wide">
-            <button type="button" className="collapsible-heading" aria-expanded={openSection === "belongings"} onClick={() => setOpenSection(openSection === "belongings" ? null : "belongings")}><span><b>اقلام همراه خودرو</b><small>{selectedBelongings.size ? `${fa.format(selectedBelongings.size)} گزینه ثبت شده` : "انتخاب حداقل یک گزینه الزامی است"}</small></span><b aria-hidden="true">{openSection === "belongings" ? "−" : "+"}</b></button>
-            {openSection === "belongings" ? <div className="checklist-rows">{belongings.map(([code,label]) => <article key={code} className="checklist-row"><div className="checklist-row-main"><label><input type="checkbox" checked={selectedBelongings.has(code)} onChange={(event) => toggleExclusive(setSelectedBelongings, selectedBelongings, code, event.target.checked)}/><span>{label}</span></label></div></article>)}</div> : null}
+          <section className="collapsible-form-section intake-form-card wide">
+            <CollapsibleIntakeHeading title="اقلام همراه خودرو" summary={selectedBelongings.size ? `${fa.format(selectedBelongings.size)} گزینه ثبت شده` : "انتخاب حداقل یک گزینه الزامی است"} icon="car" open={openSection === "belongings"} onToggle={() => setOpenSection(openSection === "belongings" ? null : "belongings")}/>
+            {openSection === "belongings" ? <div className="checklist-rows">{belongings.map(([code,label]) => <article key={code} className={`checklist-row${selectedBelongings.has(code) ? " is-selected" : ""}`}><div className="checklist-row-main"><label><input type="checkbox" checked={selectedBelongings.has(code)} onChange={(event) => toggleExclusive(setSelectedBelongings, selectedBelongings, code, event.target.checked)}/><span>{label}</span></label></div></article>)}</div> : null}
           </section>
-          <section className="collapsible-form-section intake-media-accordion wide">
-            <button type="button" className="collapsible-heading" aria-expanded={openSection === "media"} onClick={() => setOpenSection(openSection === "media" ? null : "media")}><span><b>عکس و فیلم پذیرش</b><small>{media.length ? `${fa.format(media.length)} فایل انتخاب شده` : "حداقل یک عکس یا یک فیلم الزامی است"}</small></span><b aria-hidden="true">{openSection === "media" ? "−" : "+"}</b></button>
+          <section className="collapsible-form-section intake-form-card intake-media-accordion wide">
+            <CollapsibleIntakeHeading title="عکس و فیلم پذیرش" summary={media.length ? `${fa.format(media.length)} فایل انتخاب شده` : "حداقل یک عکس یا یک فیلم الزامی است"} icon="file" open={openSection === "media"} onToggle={() => setOpenSection(openSection === "media" ? null : "media")}/>
             {openSection === "media" ? <div className="nested-media">
-              <button type="button" className="collapsible-heading nested" aria-expanded={openMediaGroup === "photos"} onClick={() => { setOpenMediaGroup(openMediaGroup === "photos" ? null : "photos"); setOpenMedia(null); }}><span><b>عکس‌ها</b><small>{fa.format(media.filter((item) => item.kind === "image").length)} عکس</small></span><b>{openMediaGroup === "photos" ? "−" : "+"}</b></button>
-              {openMediaGroup === "photos" ? <div className="photo-categories">{INTAKE_PHOTO_CATEGORIES.map(([category, label]) => <IntakeMediaSection key={category} category={category} label={label} kind="image" open={openMedia === category} item={media.find((item) => item.category === category) || null} onToggle={() => setOpenMedia(openMedia === category ? null : category)} onSelect={setMediaItem} onRemove={() => removeMediaItem(category)} onError={setError}/>)}</div> : null}
-              <button type="button" className="collapsible-heading nested" aria-expanded={openMediaGroup === "video"} onClick={() => { const opening = openMediaGroup !== "video"; setOpenMediaGroup(opening ? "video" : null); setOpenMedia(opening ? "intake_video" : null); }}><span><b>فیلم پذیرش</b><small>{media.some((item) => item.kind === "video") ? "فیلم انتخاب شده" : "حداکثر ۹۰ ثانیه"}</small></span><b>{openMediaGroup === "video" ? "−" : "+"}</b></button>
+              <button type="button" className="collapsible-heading nested" aria-expanded={openMediaGroup === "photos"} onClick={() => { const opening = openMediaGroup !== "photos"; setOpenMediaGroup(opening ? "photos" : null); setOpenPhotoGroup(null); setOpenMedia(null); }}><span><b>تصاویر</b><small>{fa.format(media.filter((item) => item.kind === "image").length)} عکس</small></span><b>{openMediaGroup === "photos" ? "−" : "+"}</b></button>
+              {openMediaGroup === "photos" ? <div className="photo-groups">{INTAKE_PHOTO_GROUPS.map(([group, groupLabel, categories]) => <section className="photo-group" key={group}>
+                <button type="button" className="collapsible-heading media-level" aria-expanded={openPhotoGroup === group} onClick={() => { setOpenPhotoGroup(openPhotoGroup === group ? null : group); setOpenMedia(null); }}><span><b>{groupLabel}</b><small>{fa.format(media.filter((item) => categories.some(([category]) => item.category === category)).length)} تصویر</small></span><b>{openPhotoGroup === group ? "−" : "+"}</b></button>
+                {openPhotoGroup === group ? <div className="photo-categories">{categories.map(([category, label]) => <IntakeMediaSection key={category} category={category} label={label} kind="image" open={openMedia === category} item={media.find((item) => item.category === category) || null} onToggle={() => setOpenMedia(openMedia === category ? null : category)} onSelect={setMediaItem} onRemove={() => removeMediaItem(category)} onError={setError}/>)}</div> : null}
+              </section>)}</div> : null}
+              <button type="button" className="collapsible-heading nested" aria-expanded={openMediaGroup === "video"} onClick={() => { const opening = openMediaGroup !== "video"; setOpenMediaGroup(opening ? "video" : null); setOpenPhotoGroup(null); setOpenMedia(opening ? "intake_video" : null); }}><span><b>فیلم پذیرش</b><small>{media.some((item) => item.kind === "video") ? "فیلم انتخاب شده" : "حداکثر ۹۰ ثانیه"}</small></span><b>{openMediaGroup === "video" ? "−" : "+"}</b></button>
               {openMediaGroup === "video" ? <IntakeMediaSection category="intake_video" label="انتخاب یا ضبط فیلم" kind="video" open={openMedia === "intake_video"} item={media.find((item) => item.category === "intake_video") || null} onToggle={() => setOpenMedia(openMedia === "intake_video" ? null : "intake_video")} onSelect={setMediaItem} onRemove={() => removeMediaItem("intake_video")} onError={setError}/> : null}
             </div> : null}
           </section>
-          <label className="wide intake-description"><span>توضیحات</span><textarea name="description" rows={5} maxLength={3000} placeholder="توضیحات تکمیلی پذیرش"/><button type="button" className="speech-to-text" disabled title="به‌زودی فعال می‌شود">تبدیل گفتار به متن</button><small>به‌زودی فعال می‌شود</small></label>
-          <AudioRecorder file={audio} onChange={setAudio} label="ضبط صدای توضیحات (اختیاری)"/>
+          <section className="collapsible-form-section intake-form-card intake-description-card wide">
+            <CollapsibleIntakeHeading title="توضیحات" summary={description.trim() || audio ? "توضیحات ثبت شده" : "متن و صدای توضیحات اختیاری است"} icon="task" open={openSection === "description"} onToggle={() => setOpenSection(openSection === "description" ? null : "description")}/>
+            <div className="intake-description-body" hidden={openSection !== "description"}>
+              <label className="wide intake-description"><span>توضیحات</span><textarea name="description" rows={5} maxLength={3000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="توضیحات تکمیلی پذیرش"/><button type="button" className="speech-to-text" disabled title="به‌زودی فعال می‌شود">تبدیل گفتار به متن</button><small>به‌زودی فعال می‌شود</small></label>
+              <AudioRecorder file={audio} onChange={setAudio} label="ضبط صدای توضیحات (اختیاری)"/>
+            </div>
+          </section>
           {error ? <div className="wide form-error" role="alert">{error}</div> : null}
           <button className="primary wide sticky-submit" disabled={disabled}><Icon name="check"/> ثبت و انتخاب خودرو</button>
         </form>

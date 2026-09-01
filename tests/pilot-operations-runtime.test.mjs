@@ -72,6 +72,26 @@ test("pilot UI is role-named, Persian, Jalali-aware, and contains no person-name
   assert.doesNotMatch(workspace, /نوع دوره مالکیت|شروع دوره مالکیت/);
 });
 
+test("pilot intake UI separates cards, follow-ups, media branches, and plate placeholders", () => {
+  const workspace = fs.readFileSync(path.join(root, "app", "operational-capture", "workspace.tsx"), "utf8");
+  const plate = fs.readFileSync(path.join(root, "app", "operational-capture", "iranian-plate.tsx"), "utf8");
+  const css = fs.readFileSync(path.join(root, "app", "operational-capture", "operational-capture.css"), "utf8");
+
+  for (const title of ["مدارک دریافتی", "اقلام همراه خودرو", "عکس و فیلم پذیرش", "توضیحات"]) {
+    assert.match(workspace, new RegExp(`CollapsibleIntakeHeading title="${title}"`));
+  }
+  assert.match(workspace, /className=\{`follow-up-toggle/);
+  assert.match(workspace, /\? "− پیگیری" : "\+ پیگیری"/);
+  assert.doesNotMatch(workspace, /follow-up-choice|پیگیری ثبت می‌شود/);
+  for (const branch of ["تصاویر", "بیرون خودرو", "داخل خودرو", "فیلم پذیرش"]) assert.match(workspace, new RegExp(branch));
+  for (const placeholder of ["دو رقم", "سه رقم", "ایران"]) assert.match(plate, new RegExp(`placeholder="${placeholder}"`));
+  assert.match(plate, /<option value="">حرف<\/option>/);
+  assert.doesNotMatch(plate, /<label><span>(?:دو رقم|حرف|سه رقم)<\/span>/);
+  assert.match(css, /\.intake-form-card/);
+  assert.match(css, /input\[type="checkbox"\]:focus-visible/);
+  assert.match(css, /\.follow-up-toggle\.is-active/);
+});
+
 test("pilot real config pins the existing durable D1 and R2 resources and quick-report start URL", () => {
   const config = fs.readFileSync(path.join(root, "wrangler.pilot-real.jsonc"), "utf8");
   const worker = fs.readFileSync(path.join(root, "worker", "index.ts"), "utf8");

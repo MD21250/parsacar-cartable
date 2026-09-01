@@ -2,6 +2,7 @@
 
 ## Operations real-pilot candidate
 
+- Refine the mobile intake form with four visually distinct collapsible cards, compact inline document follow-up toggles, nested exterior/interior media accordions, neutral surfaces, restrained checkbox focus, and in-field Iranian plate placeholders.
 - Add current-cycle-only vehicle inventory and canonical VIN/segmented-plate/type search to Operations, reuse one shared Iranian plate component, persist extensible plate classifications, require explicit document/belonging receipt states, and create idempotent urgent insurance follow-ups inside the successful intake transaction.
 - Require a complete segmented Iranian plate and at least one intake photo or a video of no more than 90 seconds, keep VIN optional with an ordinary Operations follow-up, add controlled vehicle type/year/color inputs, conditional document metadata, the revised belongings checklist, intake notes, and real microphone audio without treating audio as visual intake evidence.
 - Add a Pilot-only Operations intake and quick-report upgrade: active-file auto-selection without user-facing cycle controls, optional entry time, Tehran-safe Jalali dates, received-document and vehicle-belonging capture, private multi-media R2 persistence, MediaRecorder audio, later organization-scoped linking, active-vehicle API filtering, idempotent writes, and additive D1 storage without Production resource changes.

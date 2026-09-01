@@ -56,10 +56,10 @@ export function IranianPlateField({ prefix = "plate", required = true, legend = 
     <legend>{legend}</legend>
     <div className="iranian-plate" dir="ltr">
       <span className="iran-mark" aria-hidden="true"><b>IR</b><small>ایران</small></span>
-      <label><span>دو رقم</span><input name={fieldName(prefix, "Serial")} required={required} inputMode="numeric" maxLength={2} pattern={numericPattern(2)} onInput={(event) => numericInput(event, 2)} aria-label="دو رقم پلاک"/></label>
-      <label><span>حرف</span><select name={fieldName(prefix, "Letter")} required={required} defaultValue=""><option value="">حرف</option>{IRANIAN_PLATE_LETTERS.map((letter) => <option key={letter} value={letter}>{letter}</option>)}</select></label>
-      <label><span>سه رقم</span><input name={fieldName(prefix, "Middle")} required={required} inputMode="numeric" maxLength={3} pattern={numericPattern(3)} onInput={(event) => numericInput(event, 3)} aria-label="سه رقم پلاک"/></label>
-      <label className="iran-code-field"><span>ایران</span><input name={fieldName(prefix, "IranCode")} required={required} inputMode="numeric" maxLength={2} pattern={numericPattern(2)} onInput={(event) => numericInput(event, 2)} aria-label="کد ایران"/></label>
+      <label><input name={fieldName(prefix, "Serial")} required={required} inputMode="numeric" maxLength={2} pattern={numericPattern(2)} placeholder="دو رقم" onInput={(event) => numericInput(event, 2)} aria-label="دو رقم پلاک"/></label>
+      <label><select name={fieldName(prefix, "Letter")} required={required} defaultValue="" aria-label="حرف پلاک"><option value="">حرف</option>{IRANIAN_PLATE_LETTERS.map((letter) => <option key={letter} value={letter}>{letter}</option>)}</select></label>
+      <label><input name={fieldName(prefix, "Middle")} required={required} inputMode="numeric" maxLength={3} pattern={numericPattern(3)} placeholder="سه رقم" onInput={(event) => numericInput(event, 3)} aria-label="سه رقم پلاک"/></label>
+      <label className="iran-code-field"><input name={fieldName(prefix, "IranCode")} required={required} inputMode="numeric" maxLength={2} pattern={numericPattern(2)} placeholder="ایران" onInput={(event) => numericInput(event, 2)} aria-label="کد ایران"/></label>
     </div>
   </fieldset>;
 }
