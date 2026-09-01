@@ -48,6 +48,21 @@ test("canonical intake creates immutable VIN asset, active cycle, temporal plate
   assert.equal(raw.prepare("SELECT COUNT(*) c FROM vehicle_plate_assignments WHERE vehicle_id='VEH-CANON-A' AND valid_to IS NULL").get().c,1);
 });
 
+test("canonical intake permits a pending VIN while retaining the required temporal plate identity", async () => {
+  const { raw, DB }=fullDb();
+  const result=await payload(await createOrReopenVehicleAsset({DB},profile,{
+    vehicleId:"VEH-PENDING-VIN",name:"پیکاپ تست بدون VIN",fullVin:"",plate:"11 ایران 111 ب 11",openedAt:"2026-09-01T08:00:00Z"
+  }));
+  assert.equal(result.status,201);
+  assert.equal(result.body.fullVin,null);
+  const identity=raw.prepare("SELECT full_vin,vin_last9,identity_status,confirmed_at FROM vehicle_asset_identities WHERE vehicle_id='VEH-PENDING-VIN'").get();
+  assert.equal(identity.full_vin,null);
+  assert.equal(identity.vin_last9,null);
+  assert.equal(identity.identity_status,"نیازمند تکمیل");
+  assert.equal(identity.confirmed_at,null);
+  assert.equal(raw.prepare("SELECT COUNT(*) c FROM vehicle_plate_assignments WHERE vehicle_id='VEH-PENDING-VIN'").get().c,1);
+});
+
 test("same VIN reopens the same asset as cycle 2 instead of creating another vehicle", async () => {
   const { raw, DB }=fullDb();
   const first=(await payload(await createOrReopenVehicleAsset({DB},profile,{ vehicleId:"VEH-RETURN",name:"پیکاپ برگشتی",fullVin:"JNKCP01D7PT100001",plate:"20 ایران 345 ل 73",openedAt:"2026-03-24T09:00:00Z" }))).body;

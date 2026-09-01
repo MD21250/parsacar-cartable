@@ -1,6 +1,5 @@
 import {
   chooseOperationalAlias,
-  normalizePlate,
   normalizeVin,
   parseIranianPlate,
   resolveVehicleReference,
@@ -60,7 +59,7 @@ function cycleType(value) {
 export async function createOrReopenVehicleAsset(env, profile, payload) {
   if (!canRegister(profile)) return jsonError("اجازه ثبت یا ورود مجدد خودرو ندارید", 403);
   const vin = normalizeVin(payload.fullVin);
-  if (!validFullVin(vin)) return jsonError("VIN کامل و معتبر ۱۷ کاراکتری الزامی است", 400);
+  if (vin && !validFullVin(vin)) return jsonError("VIN در صورت ثبت باید ۱۷ کاراکتر معتبر باشد", 400);
   const plateParts = parseIranianPlate(payload.plate);
   if (!plateParts) return jsonError("پلاک ایرانی کامل و قابل تشخیص الزامی است", 400);
   const openedAt = normalizeInstant(payload.openedAt || payload.entryDate);
@@ -72,7 +71,7 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
   const name = cleanText(payload.name, 160);
   if (!name) return jsonError("نام/شرح خودرو الزامی است", 400);
 
-  let vehicle = await findAssetByVin(env.DB, vin);
+  let vehicle = vin ? await findAssetByVin(env.DB, vin) : null;
   let isReopened = false;
   let vehicleId;
   if (vehicle) {
@@ -114,7 +113,8 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
     statements.push(env.DB.prepare(`INSERT INTO vehicle_asset_identities
       (vehicle_id,full_vin,vin_last9,identity_status,identity_source,confirmed_by_user_id,confirmed_by,confirmed_at)
       VALUES (?,?,?,?,?,?,?,?)`)
-      .bind(vehicleId, vin, vin.slice(-9), "تأییدشده", "canonical-intake-v21", profile.id, profile.fullName, now));
+      .bind(vehicleId, vin || null, vin ? vin.slice(-9) : null, vin ? "تأییدشده" : "نیازمند تکمیل",
+        "canonical-intake-v21", vin ? profile.id : null, vin ? profile.fullName : null, vin ? now : null));
   } else {
     statements.push(env.DB.prepare(`UPDATE vehicles SET name=?,plate=?,model_year=COALESCE(?,model_year),color=COALESCE(?,color),
       lifecycle_stage='ورود',status='ورود مجدد؛ چرخه جدید',status_tone='blue',current_location='داخل مجموعه',
@@ -137,8 +137,8 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
   statements.push(env.DB.prepare(`INSERT INTO audit_logs
     (actor,action,entity_type,entity_id,after_json,requires_approval,approved_by)
     VALUES (?,?,?,?,?,0,?)`)
-    .bind(profile.fullName, isReopened ? "بازگشایی خودرو در چرخه جدید" : "ایجاد Asset خودرو با VIN", "vehicle_ownership_cycle", cycleId,
-      JSON.stringify({ vehicleId, fullVin: vin, cycleId, cycleNumber, cycleType: type, plate: plateParts.display, alias: aliasChoice.alias, openedAt, openedBusinessDate }), profile.fullName));
+    .bind(profile.fullName, isReopened ? "بازگشایی خودرو در چرخه جدید" : "ایجاد Asset خودرو", "vehicle_ownership_cycle", cycleId,
+      JSON.stringify({ vehicleId, fullVin: vin || null, vinPending: !vin, cycleId, cycleNumber, cycleType: type, plate: plateParts.display, alias: aliasChoice.alias, openedAt, openedBusinessDate }), profile.fullName));
 
   try {
     await env.DB.batch(statements);
@@ -151,7 +151,7 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
     throw error;
   }
   vehicle = await env.DB.prepare("SELECT * FROM vehicles WHERE id=?").bind(vehicleId).first();
-  return Response.json({ vehicle, vehicleId, fullVin: vin, ownershipCycleId: cycleId, cycleNumber, operationalAlias: aliasChoice.alias, plate: plateParts.display, reopenedExistingAsset: isReopened }, { status: 201, headers: { "cache-control": "no-store" } });
+  return Response.json({ vehicle, vehicleId, fullVin: vin || null, ownershipCycleId: cycleId, cycleNumber, operationalAlias: aliasChoice.alias, plate: plateParts.display, reopenedExistingAsset: isReopened }, { status: 201, headers: { "cache-control": "no-store" } });
 }
 
 export async function changeVehiclePlate(env, profile, vehicleId, payload) {

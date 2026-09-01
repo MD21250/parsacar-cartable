@@ -25,6 +25,12 @@ function normalizePlateLetter(value) {
     .trim();
 }
 
+const IRANIAN_PRIVATE_PLATE_LETTERS = new Set(["ب", "ج", "د", "س", "ص", "ط", "ع", "ق", "ل", "م", "ن", "و", "ه", "ی"]);
+
+function validPlateLetter(value) {
+  return IRANIAN_PRIVATE_PLATE_LETTERS.has(value);
+}
+
 export function parseIranianPlate(value) {
   const raw = normalizeIdentityDigits(value)
     .replace(/[–—_]/g, "-")
@@ -37,6 +43,7 @@ export function parseIranianPlate(value) {
   if (match) {
     const [, iranCode, middleThree, letterRaw, serial] = match;
     const plateLetter = normalizePlateLetter(letterRaw);
+    if (!validPlateLetter(plateLetter)) return null;
     return {
       display: `${iranCode} ایران ${middleThree} ${plateLetter} ${serial}`,
       normalized: `${iranCode}ایران${middleThree}${plateLetter}${serial}`,
@@ -51,6 +58,7 @@ export function parseIranianPlate(value) {
   if (match) {
     const [, serial, letterRaw, middleThree, iranCode] = match;
     const plateLetter = normalizePlateLetter(letterRaw);
+    if (!validPlateLetter(plateLetter)) return null;
     return {
       display: `${iranCode} ایران ${middleThree} ${plateLetter} ${serial}`,
       normalized: `${iranCode}ایران${middleThree}${plateLetter}${serial}`,

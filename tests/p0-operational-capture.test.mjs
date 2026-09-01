@@ -58,7 +58,9 @@ function applyMigrations(raw) {
   for (const file of fs.readdirSync(drizzleDir).filter((name) => /^\d+.*\.sql$/.test(name)).sort()) {
     raw.exec(fs.readFileSync(path.join(drizzleDir, file), "utf8").replaceAll("--> statement-breakpoint", ";"));
   }
-  raw.exec(fs.readFileSync(path.join(drizzleDir, "pilot", "0003_pilot_operations_intake_and_quick_reports.sql"), "utf8"));
+  for (const file of fs.readdirSync(path.join(drizzleDir, "pilot")).filter((name) => /^000[34]_.*\.sql$/.test(name)).sort()) {
+    raw.exec(fs.readFileSync(path.join(drizzleDir, "pilot", file), "utf8"));
+  }
 }
 
 function database() {
@@ -106,51 +108,70 @@ function uploadForm(sourceKind, sourceKey, name = "synthetic-proof.pdf") {
   return form;
 }
 
-function operationFileForm(sourceKind, sourceKey, type = "audio/webm", name = "synthetic-audio.webm") {
+function syntheticMp4(durationSeconds = 30) {
+  const bytes = Buffer.alloc(40);
+  bytes.writeUInt32BE(40, 0);
+  bytes.write("mvhd", 4, "ascii");
+  bytes.writeUInt8(0, 8);
+  bytes.writeUInt32BE(1000, 20);
+  bytes.writeUInt32BE(durationSeconds * 1000, 24);
+  return bytes;
+}
+
+function operationFileForm(sourceKind, sourceKey, type = "audio/webm", name = "synthetic-audio.webm", options = {}) {
   const form = new FormData();
   form.set("sourceKind", sourceKind);
   form.set("sourceKey", sourceKey);
-  form.set("file", new Blob(["synthetic operation file"], { type }), name);
+  if (options.mediaCategory) form.set("mediaCategory", options.mediaCategory);
+  if (options.durationSeconds) form.set("durationSeconds", String(options.durationSeconds));
+  form.set("file", new Blob([type.startsWith("video/") ? syntheticMp4(options.encodedDurationSeconds || options.durationSeconds || 30) : "synthetic operation file"], { type }), name);
   return form;
 }
 
-test("pilot operations v2 keeps plate optional, filters active vehicles, and persists scoped quick reports and R2 files", async () => {
-  const env = database();
-  seedSubject(env.raw, "synthetic-operations-v2", "ROLE-OPERATIONS");
-  seedSubject(env.raw, "synthetic-finance-v2", "ROLE-FINANCE");
-
-  const intakeBody = {
-    name: "خودروی بدون پلاک مصنوعی",
-    fullVin: "1N6AD0EV9FN799991",
-    plate: "",
+function completeIntake(overrides = {}) {
+  return {
+    vehicleType: "nissan_pickup",
+    fullVin: "1N6AD0EV9FN700001",
+    plate: "12 ایران 345 ب 67",
     businessDate: "2026-09-01",
     occurredAt: null,
     timeProvided: false,
     modelYear: 1404,
-    color: "سفید",
+    color: "white",
+    documents: [],
+    belongings: [],
+    media: [{ kind: "image", category: "front", contentType: "image/jpeg", durationSeconds: null }],
+    ...overrides,
+  };
+}
+
+test("pilot operations v2 requires a plate, follows up a missing VIN, filters active vehicles, and persists scoped reports and R2 files", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-operations-v2", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-finance-v2", "ROLE-FINANCE");
+
+  const intakeBody = completeIntake({
+    fullVin: "",
+    plate: "12 ایران 345 ب 67",
     documents: ["vehicle_card", "other"],
     otherDocumentNote: "رسید مصنوعی",
     belongings: ["main_key", "spare_tire"],
-  };
+  });
   const intake = await call(env, "synthetic-operations-v2", "/api/p0/vehicles", {
     method: "POST", body: intakeBody, key: "pilot-v2-intake-one",
   });
   assert.equal(intake.status, 201);
-  assert.equal(intake.body.vehicle.plate, null);
-  assert.match(intake.body.vehicle.operationalReference, /^پذیرش-[0-9A-F]{8}$/);
+  assert.equal(intake.body.vehicle.plate, "12 ایران 345 ب 67");
+  assert.equal(intake.body.vehicle.vin, null);
   assert.ok(intake.body.intakeKey);
   assert.equal(env.raw.prepare("SELECT time_provided FROM p0_vehicle_intakes_v2 WHERE id=?").get(intake.body.intakeKey).time_provided, 0);
   assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_vehicle_intake_items WHERE intake_id=?").get(intake.body.intakeKey).count, 4);
 
-  const duplicate = await call(env, "synthetic-operations-v2", "/api/p0/vehicles", {
-    method: "POST", body: intakeBody, key: "pilot-v2-intake-duplicate",
-  });
-  assert.equal(duplicate.status, 200);
-  assert.equal(duplicate.body.duplicateVinPrevented, true);
   assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM vehicles").get().count, 1);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_work_orders WHERE title='تکمیل شماره VIN'").get().count, 1);
 
   const intakeMedia = await call(env, "synthetic-operations-v2", "/api/p0/operation-files", {
-    method: "POST", key: "pilot-v2-intake-media", form: operationFileForm("vehicle_intake", intake.body.intakeKey, "video/mp4", "synthetic-intake.mp4"),
+    method: "POST", key: "pilot-v2-intake-media", form: operationFileForm("vehicle_intake", intake.body.intakeKey, "video/mp4", "synthetic-intake.mp4", { mediaCategory: "intake_video", durationSeconds: 30 }),
   });
   assert.equal(intakeMedia.status, 201);
   assert.match(intakeMedia.body.file.sha256, /^[0-9a-f]{64}$/);
@@ -194,6 +215,93 @@ test("pilot operations v2 keeps plate optional, filters active vehicles, and per
   env.raw.close();
 });
 
+test("vehicle intake backend rejects incomplete plates, missing visual media, and audio-only media before mutation", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-intake-validation", "ROLE-OPERATIONS");
+  const cases = [
+    ["missing-plate", completeIntake({ plate: "" }), "P0_INVALID_PLATE"],
+    ["incomplete-plate", completeIntake({ plate: "12 ب 34 ایران 5" }), "P0_INVALID_PLATE"],
+    ["missing-media", completeIntake({ media: [] }), "P0_INTAKE_MEDIA_REQUIRED"],
+    ["audio-only", completeIntake({ media: [{ kind: "audio", category: "intake_audio", contentType: "audio/webm" }] }), "P0_INTAKE_MEDIA_REQUIRED"],
+    ["other-type-without-name", completeIntake({ vehicleType: "other", otherVehicleType: "" }), "P0_VALIDATION_ERROR"],
+  ];
+  for (const [key, body, code] of cases) {
+    const response = await call(env, "synthetic-intake-validation", "/api/p0/vehicles", { method: "POST", key, body });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error.code, code);
+  }
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM vehicles").get().count, 0);
+  env.raw.close();
+});
+
+test("vehicle intake accepts one photo, conditional documents, custom vehicle type, and selectable other color without exposing the fuel PIN", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-photo-intake", "ROLE-OPERATIONS");
+  const missingConditional = await call(env, "synthetic-photo-intake", "/api/p0/vehicles", {
+    method: "POST", key: "photo-conditional-missing", body: completeIntake({ documents: ["insurance"] }),
+  });
+  assert.equal(missingConditional.status, 400);
+  assert.equal(missingConditional.body.error.code, "P0_INSURANCE_EXPIRY_REQUIRED");
+
+  const pin = ["1", "2", "3", "4"].join("");
+  const created = await call(env, "synthetic-photo-intake", "/api/p0/vehicles", {
+    method: "POST", key: "photo-only-valid", body: completeIntake({
+      fullVin: "1N6AD0EV9FN700111", vehicleType: "other", otherVehicleType: "خودروی سفارشی مصنوعی", color: "other",
+      documents: ["insurance", "fuel_card", "technical_inspection"], insuranceExpiresOn: "2027-09-01",
+      fuelCardPin: pin, technicalInspectionExpiresOn: "2027-08-01",
+    }),
+  });
+  assert.equal(created.status, 201);
+  const detail = env.raw.prepare(`SELECT vehicle_type_code,vehicle_type_label,insurance_expires_on,
+    length(fuel_card_pin) AS pin_length,technical_inspection_expires_on FROM p0_vehicle_intake_details WHERE intake_id=?`).get(created.body.intakeKey);
+  assert.equal(detail.vehicle_type_code, "other");
+  assert.equal(detail.vehicle_type_label, "خودروی سفارشی مصنوعی");
+  assert.equal(detail.pin_length, 4);
+  const photoUpload = await call(env, "synthetic-photo-intake", "/api/p0/operation-files", {
+    method: "POST", key: "photo-only-upload", form: operationFileForm("vehicle_intake", created.body.intakeKey,
+      "image/jpeg", "synthetic-intake-photo.jpg", { mediaCategory: "front" }),
+  });
+  assert.equal(photoUpload.status, 201);
+  const recordedAudio = await call(env, "synthetic-photo-intake", "/api/p0/operation-files", {
+    method: "POST", key: "intake-recorded-audio", form: operationFileForm("vehicle_intake", created.body.intakeKey,
+      "audio/webm;codecs=opus", "synthetic-intake-audio.webm", { mediaCategory: "intake_audio" }),
+  });
+  assert.equal(recordedAudio.status, 201);
+  assert.equal(env.FILES.objects.size, 2);
+  const cycle = created.body.vehicle.cycles[0].cycleKey;
+  const dossier = await call(env, "synthetic-photo-intake", `/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(created.body.vehicle.vehicleKey)}&cycle=${encodeURIComponent(cycle)}`);
+  assert.equal(dossier.status, 200);
+  assert.equal(dossier.body.intake.vehicleType.code, "other");
+  assert.equal(dossier.body.intake.documents.find((item) => item.code === "fuel_card").note, "رمز ثبت شده: ••••");
+  assert.equal("fuelCardPin" in dossier.body.intake, false);
+  env.raw.close();
+});
+
+test("vehicle intake accepts one video without a photo and rejects an actual video longer than 90 seconds", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-video-intake", "ROLE-OPERATIONS");
+  const created = await call(env, "synthetic-video-intake", "/api/p0/vehicles", {
+    method: "POST", key: "video-only-valid", body: completeIntake({
+      fullVin: "1N6AD0EV9FN700222", plate: "22 ایران 456 ج 78",
+      media: [{ kind: "video", category: "intake_video", contentType: "video/mp4", durationSeconds: 30 }],
+    }),
+  });
+  assert.equal(created.status, 201);
+  const uploaded = await call(env, "synthetic-video-intake", "/api/p0/operation-files", {
+    method: "POST", key: "video-only-upload", form: operationFileForm("vehicle_intake", created.body.intakeKey,
+      "video/mp4", "synthetic-30-seconds.mp4", { mediaCategory: "intake_video", durationSeconds: 30 }),
+  });
+  assert.equal(uploaded.status, 201);
+  const rejected = await call(env, "synthetic-video-intake", "/api/p0/operation-files", {
+    method: "POST", key: "video-too-long-upload", form: operationFileForm("vehicle_intake", created.body.intakeKey,
+      "video/mp4", "synthetic-too-long.mp4", { mediaCategory: "intake_video", durationSeconds: 90, encodedDurationSeconds: 91 }),
+  });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.body.error.code, "P0_INTAKE_VIDEO_DURATION_INVALID");
+  assert.equal(env.FILES.objects.size, 1);
+  env.raw.close();
+});
+
 test("P0 role handoff persists one scoped canonical workflow and denies unrelated roles", async () => {
   const env = database();
   seedSubject(env.raw, "synthetic-management", "ROLE-MANAGEMENT");
@@ -202,15 +310,13 @@ test("P0 role handoff persists one scoped canonical workflow and denies unrelate
   seedSubject(env.raw, "synthetic-finance", "ROLE-FINANCE");
   seedSubject(env.raw, "synthetic-self", "ROLE-SELF-SERVICE");
 
-  const intakeBody = {
-    name: "خودروی کاملاً مصنوعی",
+  const intakeBody = completeIntake({
     fullVin: "1N6AD0EV9FN712345",
     plate: "12 ایران 345 ب 67",
     openedAt: "2026-08-30T08:00:00.000Z",
-    cycleType: "مالکیتی",
+    businessDate: "2026-08-30",
     modelYear: 1403,
-    color: "سفید",
-  };
+  });
   const intake = await call(env, "synthetic-operations", "/api/p0/vehicles", { method: "POST", body: intakeBody, key: "intake-one" });
   assert.equal(intake.status, 201);
   assert.equal(intake.body.created, true);
@@ -222,6 +328,12 @@ test("P0 role handoff persists one scoped canonical workflow and denies unrelate
   assert.equal(duplicate.body.vehicle.vehicleKey, vehicle.vehicleKey);
   assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM vehicles").get().count, 1);
   assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM vehicle_asset_identities WHERE full_vin=?").get(intakeBody.fullVin).count, 1);
+  const conflictingPlate = await call(env, "synthetic-operations", "/api/p0/vehicles", {
+    method: "POST", key: "intake-conflicting-plate", body: { ...intakeBody, plate: "22 ایران 456 ج 78" },
+  });
+  assert.equal(conflictingPlate.status, 409);
+  assert.equal(conflictingPlate.body.error.code, "P0_VEHICLE_IDENTITY_CONFLICT");
+  assert.equal(env.raw.prepare("SELECT COUNT(*) AS count FROM vehicles").get().count, 1);
 
   const provider = await call(env, "synthetic-operations", "/api/p0/providers", {
     method: "POST", key: "provider-one", body: { displayName: "ارائه‌دهنده کاملاً مصنوعی", mobile: "09000000000" },
@@ -326,10 +438,10 @@ test("Operations creates and reloads one scoped external provider job from the d
   seedSubject(env.raw, "synthetic-operations-provider", "ROLE-OPERATIONS");
   seedSubject(env.raw, "synthetic-technical-provider", "ROLE-TECH-ASSIGNED");
   const intake = await call(env, "synthetic-operations-provider", "/api/p0/vehicles", {
-    method: "POST", key: "provider-dossier-intake", body: {
-      name: "خودروی مصنوعی کار بیرونی", fullVin: "1HGCM82633A765432", plate: "33 ایران 456 ج 78",
-      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
-    },
+    method: "POST", key: "provider-dossier-intake", body: completeIntake({
+      fullVin: "1HGCM82633A765432", plate: "33 ایران 456 ج 78",
+      openedAt: "2026-08-30T08:00:00.000Z", businessDate: "2026-08-30",
+    }),
   });
   const vehicle = intake.body.vehicle;
   const cycle = vehicle.cycles[0];
@@ -398,10 +510,10 @@ test("Finance receives scoped P0 context and resolves one provider amount withou
   seedSubject(env.raw, "synthetic-operations-finance-bridge", "ROLE-OPERATIONS");
   seedSubject(env.raw, "synthetic-finance-bridge", "ROLE-FINANCE");
   const intake = await call(env, "synthetic-operations-finance-bridge", "/api/p0/vehicles", {
-    method: "POST", key: "finance-bridge-intake", body: {
-      name: "خودروی مصنوعی پل مالی", fullVin: "TESTPARSACAR00002", plate: "55 ایران 678 ه 90",
-      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
-    },
+    method: "POST", key: "finance-bridge-intake", body: completeIntake({
+      fullVin: "TESTPARSACAR00002", plate: "55 ایران 678 ه 90",
+      openedAt: "2026-08-30T08:00:00.000Z", businessDate: "2026-08-30",
+    }),
   });
   const vehicle = intake.body.vehicle;
   const cycle = vehicle.cycles[0];
@@ -478,10 +590,10 @@ test("Operations opens and advances one preserved provider job without financial
   seedSubject(env.raw, "synthetic-finance-lifecycle", "ROLE-FINANCE");
   seedSubject(env.raw, "synthetic-operations-outside", "ROLE-OPERATIONS", "vehicle", "outside-vehicle");
   const intake = await call(env, "synthetic-operations-lifecycle", "/api/p0/vehicles", {
-    method: "POST", key: "lifecycle-intake", body: {
-      name: "خودروی مصنوعی چرخه کار بیرونی", fullVin: "TESTPARSACAR00003", plate: "66 ایران 789 و 01",
-      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
-    },
+    method: "POST", key: "lifecycle-intake", body: completeIntake({
+      fullVin: "TESTPARSACAR00003", plate: "66 ایران 789 و 01",
+      openedAt: "2026-08-30T08:00:00.000Z", businessDate: "2026-08-30",
+    }),
   });
   const vehicle = intake.body.vehicle;
   const cycle = vehicle.cycles[0];
@@ -579,10 +691,10 @@ test("P0 provider amount rules fail closed, scope is isolated, and unpriced work
   seedSubject(env.raw, "synthetic-operations-a", "ROLE-OPERATIONS");
   seedSubject(env.raw, "synthetic-operations-b", "ROLE-OPERATIONS", "vehicle", "outside-vehicle");
   const intake = await call(env, "synthetic-operations-a", "/api/p0/vehicles", {
-    method: "POST", key: "scope-intake", body: {
-      name: "خودروی محدوده مصنوعی", fullVin: "JH4KA9650MC012345", plate: "22 ایران 456 ج 78",
-      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
-    },
+    method: "POST", key: "scope-intake", body: completeIntake({
+      fullVin: "JH4KA9650MC012345", plate: "22 ایران 456 ج 78",
+      openedAt: "2026-08-30T08:00:00.000Z", businessDate: "2026-08-30",
+    }),
   });
   const vehicle = intake.body.vehicle;
   const cycle = vehicle.cycles[0];
@@ -632,10 +744,10 @@ test("Operations can open pending tasks and review with a required return note",
   seedSubject(env.raw, "synthetic-operations-review", "ROLE-OPERATIONS");
   seedSubject(env.raw, "synthetic-technical-review", "ROLE-TECH-ASSIGNED");
   const intake = await call(env, "synthetic-operations-review", "/api/p0/vehicles", {
-    method: "POST", key: "review-intake", body: {
-      name: "خودروی مصنوعی بررسی", fullVin: "1HGCM82633A123456", plate: "44 ایران 567 د 89",
-      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
-    },
+    method: "POST", key: "review-intake", body: completeIntake({
+      fullVin: "1HGCM82633A123456", plate: "44 ایران 567 د 89",
+      openedAt: "2026-08-30T08:00:00.000Z", businessDate: "2026-08-30",
+    }),
   });
   const vehicle = intake.body.vehicle;
   const cycle = vehicle.cycles[0];
@@ -700,10 +812,10 @@ test("returned work can be resubmitted without replacing persisted evidence", as
   seedSubject(env.raw, "synthetic-operations-correction", "ROLE-OPERATIONS");
   seedSubject(env.raw, "synthetic-technical-correction", "ROLE-TECH-ASSIGNED");
   const intake = await call(env, "synthetic-operations-correction", "/api/p0/vehicles", {
-    method: "POST", key: "correction-intake", body: {
-      name: "خودروی مصنوعی اصلاح", fullVin: "1HGCM82633A654321", plate: "22 ایران 345 ب 67",
-      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
-    },
+    method: "POST", key: "correction-intake", body: completeIntake({
+      fullVin: "1HGCM82633A654321", plate: "22 ایران 345 ب 67",
+      openedAt: "2026-08-30T08:00:00.000Z", businessDate: "2026-08-30",
+    }),
   });
   const vehicle = intake.body.vehicle;
   const cycle = vehicle.cycles[0];
@@ -788,10 +900,10 @@ test("Operations replaces and soft-deletes evidence without deleting immutable D
   const env = database();
   seedSubject(env.raw, "synthetic-operations-evidence", "ROLE-OPERATIONS");
   const intake = await call(env, "synthetic-operations-evidence", "/api/p0/vehicles", {
-    method: "POST", key: "evidence-lifecycle-intake", body: {
-      name: "خودروی مصنوعی چرخه مدرک", fullVin: "1N4AL3AP8JC654321", plate: "44 ایران 456 د 78",
-      openedAt: "2026-08-30T08:00:00.000Z", cycleType: "مالکیتی",
-    },
+    method: "POST", key: "evidence-lifecycle-intake", body: completeIntake({
+      fullVin: "1N4AL3AP8JC654321", plate: "44 ایران 456 د 78",
+      openedAt: "2026-08-30T08:00:00.000Z", businessDate: "2026-08-30",
+    }),
   });
   const vehicle = intake.body.vehicle;
   const cycle = vehicle.cycles[0];

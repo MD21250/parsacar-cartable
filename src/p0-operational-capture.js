@@ -1,5 +1,5 @@
 import { createOrReopenVehicleAsset } from "./vehicle-intake-v21.js";
-import { normalizeVin, validFullVin } from "./vehicle-identity-v21.js";
+import { normalizeIdentityDigits, normalizeVin, parseIranianPlate, validFullVin } from "./vehicle-identity-v21.js";
 import { handlePilotOpsV2, intakeDetails, PilotOpsV2Error } from "./pilot-operations-v2.js";
 
 const PREFIX = "/api/p0";
@@ -502,16 +502,41 @@ async function findVinContext(db, vin, organizationId) {
   ].join(" "), organizationId, vin);
 }
 
+async function findVehicleContext(db, vehicleId, organizationId) {
+  return first(db, [
+    "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,vehicle.plate,vehicle.status AS vehicle_status,",
+    "identity.full_vin,cycle.id AS cycle_id,cycle.cycle_number,cycle.opened_on,cycle.closed_on,cycle.status AS cycle_status,",
+    "intake.id AS intake_id,intake.operational_reference",
+    "FROM vehicles vehicle JOIN vehicle_asset_identities identity ON identity.vehicle_id=vehicle.id",
+    "LEFT JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id AND cycle.closed_on IS NULL AND cycle.status='فعال'",
+    "LEFT JOIN p0_vehicle_intakes_v2 intake ON intake.vehicle_id=vehicle.id AND intake.ownership_cycle_id=cycle.id",
+    "AND intake.organization_id=? AND intake.deleted_at IS NULL WHERE vehicle.id=?",
+    "ORDER BY cycle.cycle_number DESC LIMIT 1",
+  ].join(" "), organizationId, vehicleId);
+}
+
 const INTAKE_DOCUMENTS = new Map([
   ["vehicle_card", "کارت خودرو"], ["green_title", "برگ سبز"], ["insurance", "بیمه‌نامه"],
   ["fuel_card", "کارت سوخت"], ["technical_inspection", "معاینه فنی"],
   ["contract", "وکالت‌نامه یا مبایعه‌نامه"], ["other", "سایر"],
 ]);
 const INTAKE_BELONGINGS = new Map([
-  ["main_key", "کلید اصلی"], ["spare_key", "کلید یدک"], ["remote", "ریموت"],
-  ["spare_tire", "زاپاس"], ["jack_tools", "جک و ابزار"], ["media_unit", "ضبط یا مانیتور"],
+  ["main_key", "کلید اصلی"], ["spare_key", "کلید یدک"], ["remote", "دزدگیر"],
+  ["spare_tire", "لاستیک زاپاس"], ["jack", "جک"], ["rod", "میله"], ["wheel_wrench", "آچار چرخ"],
   ["other", "سایر"],
 ]);
+const VEHICLE_TYPES = new Map([
+  ["nissan_pickup", "نیسان پیکاپ"], ["roniz", "رونیز"], ["zamyad_rich", "زامیاد ریچ"],
+  ["foton_tunland_automatic", "فوتون تونلند اتوماتیک"], ["kmc_t8", "KMC T8"], ["kmc_t9", "KMC T9"],
+  ["nissan_single_cab_4wd", "نیسان تک‌کابین دودیفرانسیل"], ["other", "سایر"],
+]);
+const VEHICLE_COLORS = new Map([
+  ["white", "سفید"], ["black", "مشکی"], ["charcoal", "نوک‌مدادی"], ["gray", "خاکستری"],
+  ["silver", "نقره‌ای"], ["red", "قرمز"], ["orange", "نارنجی"], ["other", "سایر"],
+]);
+const INTAKE_PHOTO_CATEGORIES = new Set(["front", "rear", "driver_side", "passenger_side", "engine_bay", "front_cabin", "rear_cabin"]);
+const INTAKE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"]);
+const INTAKE_VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);
 
 function businessDate(value) {
   const result = requireValue(value, "تاریخ ورود", 10);
@@ -530,84 +555,138 @@ function selectedIntakeItems(value, allowed, category, note) {
   });
 }
 
-async function createPlateFreeVehicle(env, actor, normalized, operationalReference) {
-  const vehicleId = `VEH-${crypto.randomUUID()}`;
-  const cycleId = `CYCLE-${crypto.randomUUID()}`;
-  const aliasId = `ALIAS-${crypto.randomUUID()}`;
-  const now = new Date().toISOString();
-  await env.DB.batch([
-    env.DB.prepare(`INSERT INTO vehicles
-      (id,name,plate,model_year,color,lifecycle_stage,status,status_tone,current_location,current_responsible,open_action,follow_up_at,sold,created_at,updated_at)
-      VALUES (?,?, '',?,?,'ورود','پرونده جدید','blue','داخل مجموعه','عملیات','تکمیل پذیرش و مدارک','بدون مهلت',0,?,?)`)
-      .bind(vehicleId, normalized.name, normalized.modelYear, normalized.color, now, now),
-    env.DB.prepare(`INSERT INTO vehicle_asset_identities
-      (vehicle_id,full_vin,vin_last9,identity_status,identity_source,confirmed_by_user_id,confirmed_by,confirmed_at)
-      VALUES (?,?,?,?,?,?,?,?)`).bind(vehicleId, normalized.fullVin, normalized.fullVin.slice(-9),
-        "تأییدشده", "pilot-operations-intake-v2", actor.subjectId, "عملیات", now),
-    env.DB.prepare(`INSERT INTO vehicle_ownership_cycles
-      (id,vehicle_id,cycle_number,cycle_type,opened_on,status,notes,created_by_user_id,created_by)
-      VALUES (?,?,1,'مالکیتی',?,'فعال','ایجاد خودکار در پذیرش عملیات',?,'عملیات')`)
-      .bind(cycleId, vehicleId, normalized.businessDate, actor.subjectId),
-    env.DB.prepare(`INSERT INTO vehicle_operational_aliases
-      (id,vehicle_id,ownership_cycle_id,plate_assignment_id,alias,alias_kind,valid_from,status,created_by_user_id,created_by)
-      VALUES (?,?,?,NULL,?,'شناسه موقت',?,'فعال',?,'عملیات')`)
-      .bind(aliasId, vehicleId, cycleId, operationalReference, normalized.businessDate, actor.subjectId),
-  ]);
-  return findVinContext(env.DB, normalized.fullVin, actor.organizationId);
+function optionalBusinessDate(value, code, label) {
+  const raw = cleanText(value, 10);
+  if (!raw) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw) || Number.isNaN(Date.parse(`${raw}T12:00:00Z`))) {
+    throw new P0Error(code, 400, `${label} معتبر نیست`);
+  }
+  return raw;
+}
+
+function intakeMediaManifest(value) {
+  const media = Array.isArray(value) ? value : [];
+  const normalized = media.map((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new P0Error("P0_INTAKE_MEDIA_INVALID", 400, "مشخصات فایل پذیرش معتبر نیست");
+    }
+    const kind = cleanText(item.kind, 20);
+    const contentType = cleanText(item.contentType, 80).toLowerCase();
+    const category = cleanText(item.category, 40);
+    if (kind === "audio") return { kind, contentType, category: "intake_audio", durationSeconds: null };
+    if (kind === "image") {
+      if (!INTAKE_IMAGE_TYPES.has(contentType) || !INTAKE_PHOTO_CATEGORIES.has(category)) {
+        throw new P0Error("P0_INTAKE_MEDIA_INVALID", 400, "نوع یا دسته عکس پذیرش معتبر نیست");
+      }
+      return { kind, contentType, category, durationSeconds: null };
+    }
+    if (kind === "video") {
+      const durationSeconds = Number(item.durationSeconds);
+      if (!INTAKE_VIDEO_TYPES.has(contentType) || category !== "intake_video" || !Number.isFinite(durationSeconds)
+        || durationSeconds <= 0 || durationSeconds > 90) {
+        throw new P0Error("P0_INTAKE_VIDEO_DURATION_INVALID", 400, "فیلم پذیرش باید حداکثر ۹۰ ثانیه باشد");
+      }
+      return { kind, contentType, category, durationSeconds };
+    }
+    throw new P0Error("P0_INTAKE_MEDIA_INVALID", 400, "نوع فایل پذیرش معتبر نیست");
+  });
+  if (!normalized.some((item) => item.kind === "image" || item.kind === "video")) {
+    throw new P0Error("P0_INTAKE_MEDIA_REQUIRED", 400, "حداقل یک عکس یا یک فیلم پذیرش الزامی است");
+  }
+  return normalized;
 }
 
 async function createVehicle(request, env, actor) {
   requireCapability(actor, "p0.vehicle.intake");
   const body = await bodyJson(request);
   const fullVin = normalizeVin(body.fullVin);
-  if (!validFullVin(fullVin)) throw new P0Error("P0_INVALID_VIN", 400, "VIN کامل و معتبر ۱۷ کاراکتری الزامی است");
+  if (fullVin && !validFullVin(fullVin)) throw new P0Error("P0_INVALID_VIN", 400, "VIN در صورت ثبت باید ۱۷ کاراکتر معتبر باشد");
+  const plate = parseIranianPlate(body.plate);
+  if (!plate) throw new P0Error("P0_INVALID_PLATE", 400, "پلاک ایران باید کامل و معتبر ثبت شود");
+  const vehicleTypeCode = cleanText(body.vehicleType, 40);
+  const baseVehicleTypeLabel = VEHICLE_TYPES.get(vehicleTypeCode);
+  if (!baseVehicleTypeLabel) throw new P0Error("P0_VEHICLE_TYPE_INVALID", 400, "نوع خودرو معتبر نیست");
+  const vehicleTypeLabel = vehicleTypeCode === "other"
+    ? requireValue(body.otherVehicleType, "نوع خودرو در گزینه سایر", 160)
+    : baseVehicleTypeLabel;
+  const colorCode = cleanText(body.color, 40);
+  const colorLabel = VEHICLE_COLORS.get(colorCode);
+  if (!colorLabel) throw new P0Error("P0_VEHICLE_COLOR_INVALID", 400, "رنگ خودرو معتبر نیست");
+  const modelYearText = normalizeIdentityDigits(body.modelYear).trim();
+  if (!/^\d{4}$/.test(modelYearText)) throw new P0Error("P0_MODEL_YEAR_INVALID", 400, "سال تولید باید عدد صحیح چهاررقمی باشد");
+  const modelYear = Number(modelYearText);
   const commandType = "p0.vehicle.find_or_create";
   const key = idempotencyKey(request);
   const legacyOccurredAt = cleanText(body.occurredAt || body.openedAt, 50) || null;
   const timeProvided = body.timeProvided == null ? Boolean(legacyOccurredAt) : Boolean(body.timeProvided);
+  const documents = selectedIntakeItems(body.documents, INTAKE_DOCUMENTS, "document", body.otherDocumentNote);
+  const documentCodes = new Set(documents.map((item) => item.code));
+  const insuranceExpiresOn = optionalBusinessDate(body.insuranceExpiresOn, "P0_INSURANCE_EXPIRY_INVALID", "تاریخ پایان بیمه‌نامه");
+  const technicalInspectionExpiresOn = optionalBusinessDate(body.technicalInspectionExpiresOn, "P0_TECHNICAL_INSPECTION_EXPIRY_INVALID", "تاریخ پایان معاینه فنی");
+  const fuelCardPin = normalizeIdentityDigits(body.fuelCardPin).trim();
+  if (documentCodes.has("insurance") !== Boolean(insuranceExpiresOn)) {
+    throw new P0Error("P0_INSURANCE_EXPIRY_REQUIRED", 400, "برای بیمه‌نامه انتخاب‌شده، تاریخ پایان الزامی است");
+  }
+  if (documentCodes.has("technical_inspection") !== Boolean(technicalInspectionExpiresOn)) {
+    throw new P0Error("P0_TECHNICAL_INSPECTION_EXPIRY_REQUIRED", 400, "برای معاینه فنی انتخاب‌شده، تاریخ پایان الزامی است");
+  }
+  if (documentCodes.has("fuel_card") && !/^\d{4}$/.test(fuelCardPin)) {
+    throw new P0Error("P0_FUEL_CARD_PIN_INVALID", 400, "رمز کارت سوخت باید چهاررقمی باشد");
+  }
+  if (!documentCodes.has("fuel_card") && fuelCardPin) {
+    throw new P0Error("P0_FUEL_CARD_PIN_INVALID", 400, "رمز کارت سوخت فقط همراه انتخاب کارت سوخت ثبت می‌شود");
+  }
+  const media = intakeMediaManifest(body.media);
   const normalized = {
-    fullVin,
-    name: requireValue(body.name, "نام خودرو", 160),
-    plate: cleanText(body.plate, 100) || null,
+    fullVin: fullVin || null,
+    name: vehicleTypeLabel,
+    vehicleTypeCode,
+    vehicleTypeLabel,
+    plate: plate.display,
     businessDate: businessDate(body.businessDate || (legacyOccurredAt ? new Date(legacyOccurredAt).toISOString().slice(0, 10) : null)),
     occurredAt: timeProvided ? instant(legacyOccurredAt, "ساعت ورود") : null,
     timeProvided,
     cycleType: "مالکیتی",
-    modelYear: Number(body.modelYear) || null,
-    color: cleanText(body.color, 60) || null,
-    documents: selectedIntakeItems(body.documents, INTAKE_DOCUMENTS, "document", body.otherDocumentNote),
+    modelYear,
+    color: colorLabel,
+    colorCode,
+    description: cleanText(body.description, 3000) || null,
+    documents,
     belongings: selectedIntakeItems(body.belongings, INTAKE_BELONGINGS, "belonging", body.otherBelongingNote),
+    insuranceExpiresOn,
+    fuelCardPin: documentCodes.has("fuel_card") ? fuelCardPin : null,
+    technicalInspectionExpiresOn,
+    media,
   };
   const fingerprint = await objectHash(normalized);
   const existingReceipt = await loadReceipt(env.DB, actor, commandType, key, fingerprint);
   const replay = completedResult(existingReceipt);
   if (replay) return noStore({ ...replay, replayed: true });
 
-  let context = await findVinContext(env.DB, fullVin, actor.organizationId);
+  let context = fullVin ? await findVinContext(env.DB, fullVin, actor.organizationId) : null;
+  if (context?.vehicle_id) {
+    const currentPlate = parseIranianPlate(context.plate);
+    if (!currentPlate || currentPlate.normalized !== plate.normalized) {
+      throw new P0Error("P0_VEHICLE_IDENTITY_CONFLICT", 409, "VIN و پلاک به یک خودروی فعال اشاره نمی‌کنند؛ بررسی دستی لازم است");
+    }
+  }
   let created = false;
   if (!context?.cycle_id) {
     if (context?.vehicle_id) {
       throw new P0Error("P0_ACTIVE_CONTEXT_REQUIRED", 409, "این خودرو سابقه دارد اما پرونده فعال ندارد؛ بازگشایی باید از مسیر کنترل‌شده انجام شود");
     }
-    const temporaryHash = (await sha256(`${actor.organizationId}:${fullVin}`)).slice(0, 8).toUpperCase();
-    const operationalReference = `پذیرش-${temporaryHash}`;
-    if (normalized.plate) {
-      const canonicalInput = {
-        ...normalized,
-        openedAt: normalized.occurredAt || `${normalized.businessDate}T12:00:00+03:30`,
-        businessDate: normalized.businessDate,
-      };
-      const response = await createOrReopenVehicleAsset(env, {
-        id: actor.subjectId, fullName: "عملیات", canRegisterVehicle: true, canOperate: true,
-      }, canonicalInput);
-      const payload = await response.json();
-      if (!response.ok) throw new P0Error(payload?.code || "P0_VEHICLE_INTAKE_FAILED", response.status, payload?.error || "ثبت خودرو کامل نشد");
-      created = true;
-      context = await findVinContext(env.DB, fullVin, actor.organizationId);
-    } else {
-      context = await createPlateFreeVehicle(env, actor, normalized, operationalReference);
-      created = true;
-    }
+    const canonicalInput = {
+      ...normalized,
+      openedAt: normalized.occurredAt || `${normalized.businessDate}T12:00:00+03:30`,
+      businessDate: normalized.businessDate,
+    };
+    const response = await createOrReopenVehicleAsset(env, {
+      id: actor.subjectId, fullName: "عملیات", canRegisterVehicle: true, canOperate: true,
+    }, canonicalInput);
+    const payload = await response.json();
+    if (!response.ok) throw new P0Error(payload?.code || "P0_VEHICLE_INTAKE_FAILED", response.status, payload?.error || "ثبت خودرو کامل نشد");
+    created = true;
+    context = await findVehicleContext(env.DB, payload.vehicleId, actor.organizationId);
   }
   if (!context?.vehicle_id || !context?.cycle_id) {
     throw new P0Error("P0_OWNERSHIP_CYCLE_REQUIRED", 409, "خودرو پیدا شد اما چرخه فعال ندارد؛ ایجاد چرخه باید از مسیر کنترل‌شده انجام شود");
@@ -615,10 +694,10 @@ async function createVehicle(request, env, actor) {
   if (!hasObjectScope(actor, String(context.vehicle_id), String(context.cycle_id))) {
     throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "خودروی پیدا‌شده خارج از محدوده دسترسی شماست");
   }
-  const generatedReference = `پذیرش-${(await sha256(`${actor.organizationId}:${fullVin}`)).slice(0, 8).toUpperCase()}`;
+  const generatedReference = `پذیرش-${(await sha256(`${actor.organizationId}:${context.vehicle_id}`)).slice(0, 8).toUpperCase()}`;
   const intakeId = context.intake_id || await stableId("P0-INTAKE", `${actor.organizationId}:${context.vehicle_id}:${context.cycle_id}`);
   const operationalReference = cleanText(context.operational_reference, 100) || generatedReference;
-  const result = { vehicle: vehicleOption({ ...context, operational_reference: operationalReference }, true), intakeKey: intakeId, created, duplicateVinPrevented: !created };
+  const result = { vehicle: vehicleOption({ ...context, operational_reference: operationalReference }, true), intakeKey: intakeId, created, duplicateVinPrevented: Boolean(fullVin) && !created };
   const receiptId = existingReceipt?.id || await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
   if (!existingReceipt) {
     const statements = [
@@ -638,13 +717,30 @@ async function createVehicle(request, env, actor) {
           VALUES (?,?,?,?,?,?,?,?)`).bind(itemId, intakeId, actor.organizationId, item.category,
             item.code, item.label, item.note, actor.subjectId));
       }
+      statements.push(env.DB.prepare(`INSERT INTO p0_vehicle_intake_details
+        (intake_id,organization_id,vehicle_type_code,vehicle_type_label,description,insurance_expires_on,
+         fuel_card_pin,technical_inspection_expires_on,created_by_subject_id)
+        VALUES (?,?,?,?,?,?,?,?,?)`).bind(intakeId, actor.organizationId, normalized.vehicleTypeCode,
+          normalized.vehicleTypeLabel, normalized.description, normalized.insuranceExpiresOn,
+          normalized.fuelCardPin, normalized.technicalInspectionExpiresOn, actor.subjectId));
+      if (!fullVin) {
+        const followUpId = await stableId("P0-WORK", `${intakeId}:complete-vin`);
+        statements.push(env.DB.prepare(`INSERT INTO p0_work_orders
+          (id,organization_id,vehicle_id,ownership_cycle_id,title,description,assignee_subject_id,due_at,
+           priority,status,created_by_subject_id)
+          VALUES (?,?,?,?,?,?,?,?,?,'واگذار شده',?)`).bind(followUpId, actor.organizationId,
+            context.vehicle_id, context.cycle_id, "تکمیل شماره VIN",
+            "VIN هنگام پذیرش ثبت نشده است؛ شماره کامل را از خودرو یا مدارک تکمیل کنید.", actor.subjectId,
+            new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), "مهم", actor.subjectId));
+      }
     }
     statements.push(
       auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:vehicle`), actor,
         created ? "vehicle_created" : "duplicate_vin_resolved", "vehicle", String(context.vehicle_id),
         String(context.vehicle_id), String(context.cycle_id), fingerprint, {
-          created, duplicateVinPrevented: !created, intakeKey: intakeId, operationalReference,
-          plateProvided: Boolean(normalized.plate), timeProvided: normalized.timeProvided,
+          created, duplicateVinPrevented: Boolean(fullVin) && !created, intakeKey: intakeId, operationalReference,
+          plateProvided: true, timeProvided: normalized.timeProvided, vinFollowUpCreated: !fullVin,
+          visualMediaCount: normalized.media.filter((item) => item.kind === "image" || item.kind === "video").length,
         }),
       receiptComplete(env.DB, receiptId, "vehicle", String(context.vehicle_id), result),
     );

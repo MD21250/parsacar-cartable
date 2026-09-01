@@ -981,7 +981,9 @@ Preserve originals when evidentiary/legal value requires them; display optimized
 
 Pages load metadata/thumbnails first. Full image loads on demand. Video loads/streams on play.
 
-2–3 minute vehicle intake/condition video is supported as a product use case without putting video blobs in D1.
+Vehicle intake requires at least one photo or one video. A photo alone or a video alone is sufficient; audio evidence does not satisfy this gate. Intake video is limited to 90 seconds and the limit is enforced by both the client and the server. Binary media remains in R2 rather than D1.
+
+For the current intake workflow, the Iranian plate is complete and mandatory. VIN may be temporarily unavailable at intake only when the identity row is explicitly marked as needing completion and an ordinary Operations work-order follow-up is created; this does not redefine the stable vehicle-identity model or create a separate tracking system.
 
 ---
 

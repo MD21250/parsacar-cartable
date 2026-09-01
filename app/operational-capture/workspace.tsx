@@ -12,7 +12,7 @@ type Task = { taskKey: string; title: string; description: string; status: strin
 type ProviderWork = { providerWorkKey: string; provider: string; title: string; description: string; status: string; performedAt: string; referredAt: string; expectedCompletionAt: string | null; recordedAt: string; amountState: "known" | "unpriced"; financialReview: string; amountRial?: number | null; reportedAmountRial?: number | null; completionReport?: string | null; vehicleKey: string; cycleKey: string; vehicleLabel: string; cycleLabel: string };
 type Attachment = { attachmentKey: string; fileName: string; contentType: string; sizeBytes: number; sha256: string; sourceKind: string; createdAt: string; downloadHref: string; lifecycleState?: "active" | "replaced" | "deleted" };
 type QuickReport = { reportKey: string; businessDate: string; occurredAt: string | null; timeProvided: boolean; text: string; status: string; createdAt: string; links: Array<{ kind: string; entityKey: string; vehicleKey?: string | null }>; files: Array<{ fileKey: string; fileName: string; contentType: string; sizeBytes: number; downloadHref: string }> };
-type Intake = { intakeKey: string; operationalReference: string; businessDate: string; occurredAt: string | null; timeProvided: boolean; documents: Array<{ code: string; label: string; note?: string | null }>; belongings: Array<{ code: string; label: string; note?: string | null }>; files: Array<{ fileKey: string; fileName: string; contentType: string; sizeBytes: number; downloadHref: string }> };
+type Intake = { intakeKey: string; operationalReference: string; businessDate: string; occurredAt: string | null; timeProvided: boolean; vehicleType?: { code: string; label: string } | null; description?: string | null; documents: Array<{ code: string; label: string; note?: string | null }>; belongings: Array<{ code: string; label: string; note?: string | null }>; files: Array<{ fileKey: string; fileName: string; contentType: string; sizeBytes: number; downloadHref: string }> };
 type WorkspaceData = {
   role: { id: string; label: string };
   permissions: { intake: boolean; createWorkOrder: boolean; progressAssignedWork: boolean; reviewWork: boolean; recordProviderWork: boolean; recordKnownAmount: boolean; financialReview: boolean; createProvider: boolean; manageEvidence: boolean; quickReports: boolean };
@@ -28,6 +28,23 @@ const fa = new Intl.NumberFormat("fa-IR");
 const faDate = { format: (date: Date) => formatJalaliDateTime(date) };
 const futureDate = (hours: number) => new Date(Date.now() + hours * 3_600_000);
 const PROVIDER_DIALOG_HISTORY_KEY = "p0ProviderDialog";
+const VEHICLE_TYPE_OPTIONS = [
+  ["nissan_pickup", "نیسان پیکاپ"], ["roniz", "رونیز"], ["zamyad_rich", "زامیاد ریچ"],
+  ["foton_tunland_automatic", "فوتون تونلند اتوماتیک"], ["kmc_t8", "KMC T8"], ["kmc_t9", "KMC T9"],
+  ["nissan_single_cab_4wd", "نیسان تک‌کابین دودیفرانسیل"], ["other", "سایر"],
+] as const;
+const VEHICLE_COLOR_OPTIONS = [
+  ["white", "سفید"], ["black", "مشکی"], ["charcoal", "نوک‌مدادی"], ["gray", "خاکستری"],
+  ["silver", "نقره‌ای"], ["red", "قرمز"], ["orange", "نارنجی"], ["other", "سایر"],
+] as const;
+const PLATE_LETTERS = ["ب", "ج", "د", "س", "ص", "ط", "ع", "ق", "ل", "م", "ن", "و", "ه", "ی"] as const;
+const INTAKE_PHOTO_CATEGORIES = [
+  ["front", "نمای جلو"], ["rear", "نمای پشت"], ["driver_side", "سمت راننده"],
+  ["passenger_side", "سمت شاگرد"], ["engine_bay", "داخل موتور"],
+  ["front_cabin", "داخل کابین جلو"], ["rear_cabin", "داخل کابین عقب"],
+] as const;
+type IntakeMediaItem = { category: string; kind: "image" | "video"; file: File; durationSeconds: number | null };
+type OperationUpload = { file: File; mediaCategory?: string; durationSeconds?: number | null };
 
 function contextHref(pathname: string, vehicleKey: string, cycleKey: string) {
   const params = new URLSearchParams();
@@ -96,12 +113,15 @@ function optionalTehranDate(value: FormDataEntryValue | null, label: string) {
   };
 }
 
-async function uploadOperationFiles(sourceKind: "vehicle_intake" | "quick_report", sourceKey: string, files: File[]) {
-  for (const file of files) {
+async function uploadOperationFiles(sourceKind: "vehicle_intake" | "quick_report", sourceKey: string, files: Array<File | OperationUpload>) {
+  for (const entry of files) {
+    const upload = entry instanceof File ? { file: entry } : entry;
     const body = new FormData();
     body.set("sourceKind", sourceKind);
     body.set("sourceKey", sourceKey);
-    body.set("file", file);
+    body.set("file", upload.file);
+    if (upload.mediaCategory) body.set("mediaCategory", upload.mediaCategory);
+    if (upload.durationSeconds) body.set("durationSeconds", String(upload.durationSeconds));
     await api("/api/p0/operation-files", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, body });
   }
 }
@@ -130,7 +150,84 @@ function MultiFileField({ name, label, accept, files, onChange, hint }: { name: 
   return <div className="multi-file-field wide"><span>{label}</span><input ref={input} name={name} type="file" multiple accept={accept} onChange={(event) => choose(event.target.files)}/><button type="button" className="secondary" onClick={() => input.current?.click()}>انتخاب از دوربین یا گالری</button>{hint ? <small>{hint}</small> : null}{files.length ? <div className="file-preview-grid">{files.map((file, index) => { const previewable = file.type.startsWith("image/") || file.type.startsWith("video/"); const url = previewable ? URL.createObjectURL(file) : ""; return <article key={`${file.name}:${file.lastModified}:${index}`}>{file.type.startsWith("image/") ? <Image src={url} alt="پیش‌نمایش فایل" width={96} height={96} unoptimized/> : file.type.startsWith("video/") ? <video src={url} muted/> : <span className="list-icon"><Icon name="file"/></span>}<b>{file.name}</b><button type="button" className="danger" onClick={() => onChange(files.filter((_, itemIndex) => itemIndex !== index))}>حذف</button></article>; })}</div> : null}</div>;
 }
 
-function AudioRecorder({ file, onChange }: { file: File | null; onChange: (file: File | null) => void }) {
+function LocalMediaPreview({ file, kind, label }: { file: File; kind: "image" | "video"; label: string }) {
+  const url = useMemo(() => URL.createObjectURL(file), [file]);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  return kind === "image"
+    ? <Image src={url} alt={`پیش‌نمایش ${label}`} width={320} height={180} unoptimized/>
+    : <video src={url} controls preload="metadata" aria-label={`پیش‌نمایش ${label}`}/>;
+}
+
+function readVideoDuration(file: File) {
+  return new Promise<number>((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.onloadedmetadata = () => {
+      const duration = video.duration;
+      URL.revokeObjectURL(url);
+      if (!Number.isFinite(duration) || duration <= 0) reject(new Error("مدت فیلم قابل بررسی نیست"));
+      else resolve(duration);
+    };
+    video.onerror = () => { URL.revokeObjectURL(url); reject(new Error("فیلم انتخاب‌شده قابل خواندن نیست")); };
+    video.src = url;
+  });
+}
+
+function IntakeMediaSection({ category, label, kind, open, item, onToggle, onSelect, onRemove, onError }: {
+  category: string; label: string; kind: "image" | "video"; open: boolean; item: IntakeMediaItem | null;
+  onToggle: () => void; onSelect: (item: IntakeMediaItem) => void; onRemove: () => void; onError: (message: string) => void;
+}) {
+  const camera = useRef<HTMLInputElement>(null);
+  const gallery = useRef<HTMLInputElement>(null);
+  const accept = kind === "image" ? "image/jpeg,image/png,image/webp,image/heic,image/heif" : "video/mp4,video/webm,video/quicktime";
+  const select = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      if (kind === "image" && !file.type.startsWith("image/")) throw new Error("یک فایل تصویری معتبر انتخاب کنید");
+      if (kind === "video" && !file.type.startsWith("video/")) throw new Error("یک فایل ویدئویی معتبر انتخاب کنید");
+      const durationSeconds = kind === "video" ? await readVideoDuration(file) : null;
+      if (durationSeconds && durationSeconds > 90) throw new Error("فیلم پذیرش نباید بیشتر از ۹۰ ثانیه باشد");
+      onError("");
+      onSelect({ category, kind, file, durationSeconds });
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : "فایل انتخاب‌شده معتبر نیست");
+    }
+  };
+  return <article className={`intake-media-section${open ? " is-open" : ""}`}>
+    <button type="button" className="intake-media-heading" onClick={onToggle} aria-expanded={open}>
+      <span>{label}</span><small>{item ? "فایل انتخاب شده" : kind === "video" ? "حداکثر ۹۰ ثانیه" : "اختیاری"}</small><b aria-hidden="true">{open ? "−" : "+"}</b>
+    </button>
+    {open ? <div className="intake-media-body">
+      <input ref={camera} type="file" accept={accept} capture="environment" onChange={(event) => void select(event.target.files?.[0])}/>
+      <input ref={gallery} type="file" accept={accept} onChange={(event) => void select(event.target.files?.[0])}/>
+      <div className="intake-media-actions">
+        <button type="button" className="secondary" onClick={() => camera.current?.click()}>{kind === "image" ? "دوربین" : "ضبط فیلم"}</button>
+        <button type="button" className="secondary" onClick={() => gallery.current?.click()}>انتخاب از Gallery</button>
+        {item ? <button type="button" className="danger" onClick={onRemove}>حذف</button> : null}
+      </div>
+      {item ? <div className="intake-media-preview"><LocalMediaPreview file={item.file} kind={item.kind} label={label}/><span><b>{item.file.name}</b>{item.durationSeconds ? <small>{fa.format(Math.ceil(item.durationSeconds))} ثانیه</small> : null}</span><button type="button" className="secondary" onClick={() => gallery.current?.click()}>جایگزینی</button></div> : null}
+    </div> : null}
+  </article>;
+}
+
+function IranianPlateField() {
+  const digits = (event: FormEvent<HTMLInputElement>, length: number) => {
+    event.currentTarget.value = event.currentTarget.value.replace(/[^0-9۰-۹٠-٩]/g, "").slice(0, length);
+  };
+  return <fieldset className="iranian-plate-field wide">
+    <legend>پلاک ایران</legend>
+    <div className="iranian-plate">
+      <label><span>دو رقم</span><input name="plateSerial" required inputMode="numeric" maxLength={2} pattern="[0-9۰-۹٠-٩]{2}" onInput={(event) => digits(event, 2)} aria-label="دو رقم پلاک"/></label>
+      <label><span>حرف</span><select name="plateLetter" required defaultValue=""><option value="" disabled>حرف</option>{PLATE_LETTERS.map((letter) => <option key={letter} value={letter}>{letter}</option>)}</select></label>
+      <label><span>سه رقم</span><input name="plateMiddle" required inputMode="numeric" maxLength={3} pattern="[0-9۰-۹٠-٩]{3}" onInput={(event) => digits(event, 3)} aria-label="سه رقم پلاک"/></label>
+      <span className="iran-mark"><b>IR</b><small>ایران</small></span>
+      <label><span>کد ایران</span><input name="plateIranCode" required inputMode="numeric" maxLength={2} pattern="[0-9۰-۹٠-٩]{2}" onInput={(event) => digits(event, 2)} aria-label="کد ایران"/></label>
+    </div>
+  </fieldset>;
+}
+
+function AudioRecorder({ file, onChange, label = "گزارش صوتی (اختیاری)" }: { file: File | null; onChange: (file: File | null) => void; label?: string }) {
   const recorder = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const chunks = useRef<Blob[]>([]);
@@ -156,7 +253,7 @@ function AudioRecorder({ file, onChange }: { file: File | null; onChange: (file:
   };
   const stop = () => { if (recorder.current?.state === "recording") recorder.current.stop(); setRecording(false); };
   const audioUrl = file ? URL.createObjectURL(file) : "";
-  return <div className="audio-recorder wide"><span>گزارش صوتی (اختیاری)</span><div><button type="button" className={recording ? "danger" : "secondary"} onClick={recording ? stop : start}>{recording ? "توقف ضبط" : file ? "ضبط مجدد" : "شروع ضبط"}</button><b>{recording ? `زمان ضبط ${fa.format(seconds)} ثانیه` : file ? file.name : "ضبطی انجام نشده است"}</b>{file ? <button type="button" className="danger" onClick={() => onChange(null)}>حذف</button> : null}</div>{file ? <audio controls src={audioUrl}/> : null}{error ? <small role="alert">{error}</small> : null}</div>;
+  return <div className="audio-recorder wide"><span>{label}</span><div><button type="button" className={recording ? "danger" : "secondary"} onClick={recording ? stop : start}>{recording ? "توقف ضبط" : file ? "ضبط مجدد" : "شروع ضبط"}</button><b>{recording ? `زمان ضبط ${fa.format(seconds)} ثانیه` : file ? file.name : "ضبطی انجام نشده است"}</b>{file ? <button type="button" className="danger" onClick={() => onChange(null)}>حذف</button> : null}</div>{file ? <audio controls src={audioUrl}/> : null}{error ? <small role="alert">{error}</small> : null}</div>;
 }
 
 export function OperationalCaptureWorkspace() {
@@ -360,12 +457,85 @@ function VehicleIntake({ disabled, onCreated }: { disabled: boolean; onCreated: 
   const [result, setResult] = useState<VehicleOption[]>([]);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState("");
-  const [media, setMedia] = useState<File[]>([]);
+  const [media, setMedia] = useState<IntakeMediaItem[]>([]);
+  const [audio, setAudio] = useState<File | null>(null);
+  const [vehicleType, setVehicleType] = useState("");
+  const [selectedDocuments, setSelectedDocuments] = useState<Set<string>>(new Set());
+  const [openMedia, setOpenMedia] = useState<string | null>("front");
   const submitSearch = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const form = new FormData(event.currentTarget); setSearching(true); try { const payload = await api<{ vehicles: VehicleOption[] }>(`/api/p0/vehicles/search?q=${encodeURIComponent(String(form.get("query") || ""))}`); setResult(payload.vehicles); } finally { setSearching(false); } };
-  const create = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const form = new FormData(event.currentTarget); const date = optionalTehranDate(form.get("openedAt"), "تاریخ ورود"); setError(""); try { const payload = await api<{ vehicle: VehicleOption; intakeKey: string }>("/api/p0/vehicles", command({ fullVin: form.get("vin"), plate: form.get("plate"), name: form.get("name"), color: form.get("color"), modelYear: toLatinDigits(form.get("year")), ...date, documents: form.getAll("documents"), belongings: form.getAll("belongings"), otherDocumentNote: form.get("otherDocumentNote"), otherBelongingNote: form.get("otherBelongingNote") })); await uploadOperationFiles("vehicle_intake", payload.intakeKey, media); setMedia([]); onCreated(payload.vehicle); } catch (caught) { setError(caught instanceof Error ? caught.message : "ثبت خودرو کامل نشد"); } };
-  const documents = [["vehicle_card","کارت خودرو"],["green_title","برگ سبز"],["insurance","بیمه‌نامه"],["fuel_card","کارت سوخت"],["technical_inspection","معاینه فنی"],["contract","وکالت‌نامه یا مبایعه‌نامه"],["other","سایر"]];
-  const belongings = [["main_key","کلید اصلی"],["spare_key","کلید یدک"],["remote","ریموت"],["spare_tire","زاپاس"],["jack_tools","جک و ابزار"],["media_unit","ضبط یا مانیتور"],["other","سایر"]];
-  return <div className="screen-stack"><div className="page-title"><span>پذیرش کنترل‌شده</span><h1>یافتن یا ورود خودرو</h1><p>ابتدا VIN یا پلاک را جست‌وجو کنید؛ VIN تکراری هرگز خودرو جدیدی نمی‌سازد.</p></div><div className="two-column intake-layout"><Panel title="جست‌وجوی خودرو" subtitle="با VIN کامل، پلاک یا نام خودرو"><form className="capture-form" onSubmit={submitSearch}><label className="wide"><span>VIN، پلاک یا نام</span><input name="query" placeholder="مثلاً پلاک ۱۲ ایران…" required/></label><button className="secondary" disabled={searching}>{searching ? "در حال جست‌وجو…" : "جست‌وجو"}</button></form>{result.length ? <div className="search-cards">{result.map((vehicle) => <button type="button" key={vehicle.vehicleKey} onClick={() => onCreated(vehicle)}><span className="list-icon"><Icon name="car"/></span><span><b>{vehicle.label}</b><small>{vehicle.currentStatus}</small></span><Status tone="good">انتخاب</Status></button>)}</div> : null}</Panel><Panel title="ورود خودروی جدید" subtitle="پرونده فعال به‌صورت خودکار ساخته و نگهداری می‌شود"><form className="capture-form grid-form" onSubmit={create}><label className="wide"><span>نام و مدل خودرو</span><input name="name" required placeholder="مثلاً تویوتا راو۴ سفید"/></label><label><span>VIN کامل</span><input name="vin" required minLength={17} maxLength={17} dir="ltr" placeholder="۱۷ کاراکتر"/></label><label><span>پلاک (اختیاری)</span><input name="plate" placeholder="بعداً هم قابل ثبت است"/><small>بدون پلاک، شناسه پذیرش موقت ساخته می‌شود.</small></label><label><span>سال مدل</span><input name="year" inputMode="numeric" placeholder="۱۴۰۳"/></label><label><span>رنگ</span><input name="color" placeholder="سفید"/></label><PersianDateTimeField name="openedAt" label="تاریخ ورود" initial={new Date()} optionalTime/><fieldset className="checklist wide"><legend>مدارک دریافتی</legend>{documents.map(([code,label]) => <label key={code}><input type="checkbox" name="documents" value={code}/><span>{label}</span></label>)}<label className="wide"><span>توضیح سایر مدارک</span><input name="otherDocumentNote"/></label></fieldset><fieldset className="checklist wide"><legend>اقلام همراه خودرو</legend>{belongings.map(([code,label]) => <label key={code}><input type="checkbox" name="belongings" value={code}/><span>{label}</span></label>)}<label className="wide"><span>توضیح سایر اقلام</span><input name="otherBelongingNote"/></label></fieldset><MultiFileField name="intakeMedia" label="عکس یا فیلم پذیرش (اختیاری)" accept="image/jpeg,image/png,image/webp,image/heic,video/mp4,video/webm,video/quicktime" files={media} onChange={setMedia} hint="امکان انتخاب هم‌زمان چند فایل، پیش‌نمایش و حذف پیش از ثبت."/>{error ? <div className="wide" role="alert">{error}</div> : null}<button className="primary wide sticky-submit" disabled={disabled}><Icon name="check"/> ثبت و انتخاب خودرو</button></form></Panel></div></div>;
+  const documents = [["vehicle_card","کارت خودرو"],["green_title","برگ سبز"],["insurance","بیمه‌نامه"],["fuel_card","کارت سوخت"],["technical_inspection","معاینه فنی"],["contract","وکالت‌نامه یا مبایعه‌نامه"],["other","سایر"]] as const;
+  const belongings = [["main_key","کلید اصلی"],["spare_key","کلید یدک"],["remote","دزدگیر"],["spare_tire","لاستیک زاپاس"],["jack","جک"],["rod","میله"],["wheel_wrench","آچار چرخ"],["other","سایر"]] as const;
+  const toggleDocument = (code: string, checked: boolean) => setSelectedDocuments((current) => {
+    const next = new Set(current);
+    if (checked) next.add(code); else next.delete(code);
+    return next;
+  });
+  const setMediaItem = (next: IntakeMediaItem) => setMedia((current) => [...current.filter((item) => item.category !== next.category), next]);
+  const removeMediaItem = (category: string) => setMedia((current) => current.filter((item) => item.category !== category));
+  const create = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const date = optionalTehranDate(form.get("openedAt"), "تاریخ ورود");
+    setError("");
+    try {
+      if (!media.length) throw new Error("حداقل یک عکس یا یک فیلم پذیرش الزامی است");
+      const plate = `${form.get("plateSerial")} ${form.get("plateLetter")} ${form.get("plateMiddle")} ایران ${form.get("plateIranCode")}`;
+      const payload = await api<{ vehicle: VehicleOption; intakeKey: string }>("/api/p0/vehicles", command({
+        fullVin: form.get("vin"), plate, vehicleType: form.get("vehicleType"), otherVehicleType: form.get("otherVehicleType"),
+        color: form.get("color"), modelYear: toLatinDigits(form.get("year")), description: form.get("description"), ...date,
+        documents: form.getAll("documents"), belongings: form.getAll("belongings"),
+        insuranceExpiresOn: selectedDocuments.has("insurance") ? jalaliDateToIsoDate(form.get("insuranceExpiresOn"), "تاریخ پایان بیمه‌نامه") : null,
+        fuelCardPin: selectedDocuments.has("fuel_card") ? form.get("fuelCardPin") : null,
+        technicalInspectionExpiresOn: selectedDocuments.has("technical_inspection") ? jalaliDateToIsoDate(form.get("technicalInspectionExpiresOn"), "تاریخ پایان معاینه فنی") : null,
+        otherDocumentNote: form.get("otherDocumentNote"), otherBelongingNote: form.get("otherBelongingNote"),
+        media: media.map((item) => ({ kind: item.kind, category: item.category, contentType: item.file.type, durationSeconds: item.durationSeconds })),
+      }));
+      await uploadOperationFiles("vehicle_intake", payload.intakeKey, [
+        ...media.map((item) => ({ file: item.file, mediaCategory: item.category, durationSeconds: item.durationSeconds })),
+        ...(audio ? [{ file: audio, mediaCategory: "intake_audio" }] : []),
+      ]);
+      setMedia([]); setAudio(null); setSelectedDocuments(new Set()); setVehicleType("");
+      onCreated(payload.vehicle);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "ثبت خودرو کامل نشد");
+    }
+  };
+  return <div className="screen-stack">
+    <div className="page-title"><span>پذیرش کنترل‌شده</span><h1>یافتن یا ورود خودرو</h1><p>ابتدا VIN یا پلاک را جست‌وجو کنید؛ VIN تکراری هرگز خودرو جدیدی نمی‌سازد.</p></div>
+    <div className="two-column intake-layout">
+      <Panel title="جست‌وجوی خودرو" subtitle="با VIN کامل، پلاک یا نام خودرو">
+        <form className="capture-form" onSubmit={submitSearch}><label className="wide"><span>VIN، پلاک یا نام</span><input name="query" placeholder="مثلاً پلاک ۱۲ ایران…" required/></label><button className="secondary" disabled={searching}>{searching ? "در حال جست‌وجو…" : "جست‌وجو"}</button></form>
+        {result.length ? <div className="search-cards">{result.map((vehicle) => <button type="button" key={vehicle.vehicleKey} onClick={() => onCreated(vehicle)}><span className="list-icon"><Icon name="car"/></span><span><b>{vehicle.label}</b><small>{vehicle.currentStatus}</small></span><Status tone="good">انتخاب</Status></button>)}</div> : null}
+      </Panel>
+      <Panel title="ورود خودروی جدید" subtitle="پرونده فعال به‌صورت خودکار ساخته و نگهداری می‌شود">
+        <form className="capture-form grid-form" onSubmit={create}>
+          <label><span>نوع خودرو</span><select name="vehicleType" required value={vehicleType} onChange={(event) => setVehicleType(event.target.value)}><option value="" disabled>انتخاب نوع خودرو</option>{VEHICLE_TYPE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
+          {vehicleType === "other" ? <label><span>نوع خودرو (سایر)</span><input name="otherVehicleType" required maxLength={160} placeholder="نوع خودرو را بنویسید"/></label> : null}
+          <label><span>شماره VIN (اختیاری)</span><input name="vin" minLength={17} maxLength={17} dir="ltr" placeholder="۱۷ کاراکتر؛ در صورت خالی بودن پیگیری می‌شود"/></label>
+          <label><span>سال تولید</span><input name="year" required inputMode="numeric" pattern="[0-9۰-۹٠-٩]{4}" maxLength={4} onInput={(event) => { event.currentTarget.value = event.currentTarget.value.replace(/[^0-9۰-۹٠-٩]/g, "").slice(0, 4); }} placeholder="۱۴۰۳"/></label>
+          <IranianPlateField/>
+          <label><span>رنگ خودرو</span><select name="color" required defaultValue=""><option value="" disabled>انتخاب رنگ</option>{VEHICLE_COLOR_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
+          <PersianDateTimeField name="openedAt" label="تاریخ ورود" initial={new Date()} optionalTime/>
+          <fieldset className="checklist wide"><legend>مدارک دریافتی</legend>
+            {documents.map(([code,label]) => <label key={code}><input type="checkbox" name="documents" value={code} checked={selectedDocuments.has(code)} onChange={(event) => toggleDocument(code, event.target.checked)}/><span>{label}</span></label>)}
+            {selectedDocuments.has("insurance") ? <PersianDateTimeField name="insuranceExpiresOn" label="تاریخ پایان بیمه‌نامه" initial={new Date()} dateOnly/> : null}
+            {selectedDocuments.has("fuel_card") ? <label className="wide"><span>رمز چهاررقمی کارت سوخت</span><input name="fuelCardPin" type="password" required inputMode="numeric" pattern="[0-9۰-۹٠-٩]{4}" maxLength={4} autoComplete="off" onInput={(event) => { event.currentTarget.value = event.currentTarget.value.replace(/[^0-9۰-۹٠-٩]/g, "").slice(0, 4); }}/></label> : null}
+            {selectedDocuments.has("technical_inspection") ? <PersianDateTimeField name="technicalInspectionExpiresOn" label="تاریخ پایان معاینه فنی" initial={new Date()} dateOnly/> : null}
+            <label className="wide"><span>توضیح سایر مدارک</span><input name="otherDocumentNote"/></label>
+          </fieldset>
+          <fieldset className="checklist wide"><legend>اقلام همراه خودرو</legend>{belongings.map(([code,label]) => <label key={code}><input type="checkbox" name="belongings" value={code}/><span>{label}</span></label>)}<label className="wide"><span>توضیح سایر اقلام</span><input name="otherBelongingNote"/></label></fieldset>
+          <section className="intake-media-accordion wide" aria-labelledby="intake-media-title"><header><h3 id="intake-media-title">عکس یا فیلم پذیرش</h3><p>حداقل یک عکس یا یک فیلم الزامی است؛ همه نماها اجباری نیستند.</p></header>
+            {INTAKE_PHOTO_CATEGORIES.map(([category, label]) => <IntakeMediaSection key={category} category={category} label={label} kind="image" open={openMedia === category} item={media.find((item) => item.category === category) || null} onToggle={() => setOpenMedia(openMedia === category ? null : category)} onSelect={setMediaItem} onRemove={() => removeMediaItem(category)} onError={setError}/>)}
+            <IntakeMediaSection category="intake_video" label="فیلم پذیرش" kind="video" open={openMedia === "intake_video"} item={media.find((item) => item.category === "intake_video") || null} onToggle={() => setOpenMedia(openMedia === "intake_video" ? null : "intake_video")} onSelect={setMediaItem} onRemove={() => removeMediaItem("intake_video")} onError={setError}/>
+          </section>
+          <label className="wide intake-description"><span>توضیحات</span><textarea name="description" rows={5} maxLength={3000} placeholder="توضیحات تکمیلی پذیرش"/><button type="button" className="speech-to-text" disabled title="به‌زودی فعال می‌شود">تبدیل گفتار به متن</button><small>به‌زودی فعال می‌شود</small></label>
+          <AudioRecorder file={audio} onChange={setAudio} label="ضبط صدای توضیحات (اختیاری)"/>
+          {error ? <div className="wide form-error" role="alert">{error}</div> : null}
+          <button className="primary wide sticky-submit" disabled={disabled}><Icon name="check"/> ثبت و انتخاب خودرو</button>
+        </form>
+      </Panel>
+    </div>
+  </div>;
 }
 
 function TaskDesk({ data, disabled, vehicle, cycle, focusedTaskKey, run, refresh }: { data: WorkspaceData; disabled: boolean; vehicle: VehicleOption | null; cycle: VehicleCycle | null; focusedTaskKey: string; run: (work: () => Promise<void>) => Promise<void>; refresh: (message?: string) => Promise<void> }) {
@@ -518,7 +688,7 @@ function VehicleDossier({ dossier, loading, onOpenTask, canIntake, canRecordProv
     <header className="dossier-hero"><span className="hero-car"><Icon name="car"/></span><div><small>پرونده عملیاتی خودرو</small><h1>{dossier.vehicle.label}</h1><p>{dossier.currentStatus}</p></div><Status tone={dossier.cycle.closedOn ? "neutral" : "good"}>{dossier.cycle.status}</Status></header>
     <section className="dossier-facts"><span><small>پلاک یا شناسه پذیرش</small><b>{dossier.vehicle.plate || dossier.intake?.operationalReference || dossier.vehicle.operationalReference || "ثبت نشده"}</b></span>{"vin" in dossier.vehicle ? <span><small>VIN</small><b dir="ltr">{dossier.vehicle.vin || "نیازمند تکمیل"}</b></span> : null}<span><small>تاریخ ورود</small><b>{formatJalaliDateTime(`${dossier.intake?.businessDate || dossier.cycle.openedOn}T12:00:00+03:30`).split(" ").slice(0, 3).join(" ")}</b></span><span><small>وضعیت جاری</small><b>{dossier.currentStatus}</b></span></section>
     {!dossier.vehicle.plate && canIntake ? <Panel title="ثبت پلاک خودرو" subtitle="این خودرو با شناسه پذیرش ثبت شده و پلاک را می‌توانید اکنون اضافه کنید"><form className="capture-form" onSubmit={(event) => run(() => assignPlate(event))}><label className="wide"><span>پلاک کامل</span><input name="plate" required placeholder="۱۲ ایران ۳۴۵ ب ۶۷"/></label><button className="primary" disabled={disabled}>ثبت پلاک</button></form></Panel> : null}
-    {dossier.intake ? <Panel title="اطلاعات پذیرش" subtitle="مدارک و اقلام ثبت‌شده در زمان ورود"><div className="intake-summary"><section><h3>مدارک دریافتی</h3>{dossier.intake.documents.length ? <ul>{dossier.intake.documents.map((item) => <li key={item.code}>{item.label}{item.note ? ` — ${item.note}` : ""}</li>)}</ul> : <p>مدرکی انتخاب نشده است.</p>}</section><section><h3>اقلام همراه خودرو</h3>{dossier.intake.belongings.length ? <ul>{dossier.intake.belongings.map((item) => <li key={item.code}>{item.label}{item.note ? ` — ${item.note}` : ""}</li>)}</ul> : <p>قلمی انتخاب نشده است.</p>}</section></div></Panel> : null}
+    {dossier.intake ? <Panel title="اطلاعات پذیرش" subtitle="مدارک و اقلام ثبت‌شده در زمان ورود"><div className="intake-summary">{dossier.intake.vehicleType || dossier.intake.description ? <section className="wide"><h3>{dossier.intake.vehicleType?.label || "توضیحات پذیرش"}</h3><p>{dossier.intake.description || "توضیح تکمیلی ثبت نشده است."}</p></section> : null}<section><h3>مدارک دریافتی</h3>{dossier.intake.documents.length ? <ul>{dossier.intake.documents.map((item) => <li key={item.code}>{item.label}{item.note ? ` — ${item.note}` : ""}</li>)}</ul> : <p>مدرکی انتخاب نشده است.</p>}</section><section><h3>اقلام همراه خودرو</h3>{dossier.intake.belongings.length ? <ul>{dossier.intake.belongings.map((item) => <li key={item.code}>{item.label}{item.note ? ` — ${item.note}` : ""}</li>)}</ul> : <p>قلمی انتخاب نشده است.</p>}</section></div></Panel> : null}
     <div className="dashboard-grid">
       <Panel title="دستورکارها" subtitle="برای مشاهده نتیجه و اقدام، دستورکار را باز کنید">{dossier.tasks.length ? <TaskList tasks={dossier.tasks} onOpen={onOpenTask}/> : <Empty>دستورکاری ثبت نشده است.</Empty>}</Panel>
       <Panel title="کارهای ارائه‌دهندگان" subtitle="برای مشاهده جزئیات و به‌روزرسانی وضعیت، کارت را باز کنید" action={canRecordProviderWork ? <button type="button" className="secondary" onClick={onRecordProviderWork}>ثبت کار بیرونی</button> : null}>{dossier.providerWork.length ? <ProviderList items={dossier.providerWork} financial={dossier.providerWork.some((item) => "amountRial" in item)} onOpen={canRecordProviderWork ? openProvider : undefined}/> : <Empty>کار بیرونی ثبت نشده است.</Empty>}</Panel>

@@ -2,7 +2,8 @@
 
 ## Operations real-pilot candidate
 
-- Add a Pilot-only Operations intake and quick-report upgrade: active-file auto-selection without user-facing cycle controls, optional plate/time, Tehran-safe Jalali dates, received-document and vehicle-belonging capture, private multi-media R2 persistence, MediaRecorder audio, later organization-scoped linking, active-vehicle API filtering, idempotent writes, and additive D1 storage without Production resource changes.
+- Require a complete segmented Iranian plate and at least one intake photo or a video of no more than 90 seconds, keep VIN optional with an ordinary Operations follow-up, add controlled vehicle type/year/color inputs, conditional document metadata, the revised belongings checklist, intake notes, and real microphone audio without treating audio as visual intake evidence.
+- Add a Pilot-only Operations intake and quick-report upgrade: active-file auto-selection without user-facing cycle controls, optional entry time, Tehran-safe Jalali dates, received-document and vehicle-belonging capture, private multi-media R2 persistence, MediaRecorder audio, later organization-scoped linking, active-vehicle API filtering, idempotent writes, and additive D1 storage without Production resource changes.
 - Make forced password change complete navigation into Operations and publish the Pilot-only install manifest as «ثبت سریع» with the daily-report landing page.
 - Add an isolated, role-named Operations runtime profile for permanent `pilot-real` and disposable `pilot-uat` resources, with a default-deny API/page boundary that excludes Finance, banking, Sepidar, user administration and settings.
 - Add a Persian mobile-first Operations experience with Jalali input/display adapters, Tehran time presentation, durable vehicle/cycle context, audited evidence replacement/soft deletion and idempotent operational writes.

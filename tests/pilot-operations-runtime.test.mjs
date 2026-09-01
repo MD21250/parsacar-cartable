@@ -60,6 +60,13 @@ test("pilot UI is role-named, Persian, Jalali-aware, and contains no person-name
   assert.doesNotMatch(workspace, /name=["'](?:vehicleId|cycleId|taskId|providerId)["']/i);
   assert.match(workspace, /PersianFileField/);
   assert.match(workspace, /MediaRecorder/);
+  assert.match(workspace, /حداقل یک عکس یا یک فیلم الزامی است/);
+  assert.match(workspace, /name="fuelCardPin" type="password"/);
+  assert.match(workspace, /vehicleType === "other"/);
+  assert.match(workspace, /\["other", "سایر"\]/);
+  assert.match(workspace, /تبدیل گفتار به متن/);
+  assert.match(workspace, /className="speech-to-text" disabled title="به‌زودی فعال می‌شود"/);
+  assert.doesNotMatch(workspace, /ضبط یا مانیتور|>ریموت</);
   assert.match(workspace, /ثبت گزارش روزانه/);
   assert.match(workspace, /optionalTime/);
   assert.doesNotMatch(workspace, /نوع دوره مالکیت|شروع دوره مالکیت/);
@@ -84,6 +91,14 @@ test("pilot v2 migration is additive, retry-safe, and keeps report and file rows
   assert.match(sql, /p0_operation_files_no_delete/);
 });
 
+test("pilot intake requirements migration is additive, retry-safe, and protects private intake details", () => {
+  const sql = fs.readFileSync(path.join(root, "drizzle", "pilot", "0004_pilot_vehicle_intake_requirements.sql"), "utf8");
+  assert.doesNotMatch(sql, /\b(?:DROP|TRUNCATE|DELETE\s+FROM|ALTER\s+TABLE)\b/i);
+  assert.match(sql, /CREATE TABLE IF NOT EXISTS p0_vehicle_intake_details/);
+  assert.match(sql, /p0_vehicle_intake_details_no_delete/);
+  assert.match(sql, /fuel_card_pin/);
+});
+
 test("pilot safety migration is additive and records evidence lifecycle without destructive SQL", () => {
   const sql = fs.readFileSync(path.join(root, "drizzle", "0044_pilot_operations_data_safety.sql"), "utf8");
   assert.doesNotMatch(sql, /\b(?:DROP|TRUNCATE|DELETE\s+FROM|ALTER\s+TABLE[^;]+RENAME)\b/i);
@@ -98,6 +113,7 @@ test("pilot baseline and reference authorization replay without historical or sy
   const baseline = fs.readFileSync(path.join(root, "drizzle", "pilot", "0001_pilot_schema_baseline.sql"), "utf8");
   const authorization = fs.readFileSync(path.join(root, "drizzle", "pilot", "0002_pilot_operations_authorization.sql"), "utf8");
   const enhancements = fs.readFileSync(path.join(root, "drizzle", "pilot", "0003_pilot_operations_intake_and_quick_reports.sql"), "utf8");
+  const intakeRequirements = fs.readFileSync(path.join(root, "drizzle", "pilot", "0004_pilot_vehicle_intake_requirements.sql"), "utf8");
   assert.doesNotMatch(baseline, /\b(?:DROP|TRUNCATE|DELETE\s+FROM)\b/i);
   assert.doesNotMatch(baseline, /INSERT\s+INTO\s+(?:people|vehicles|auth_users|p0_work_orders)\b/i);
   const database = new DatabaseSync(":memory:");
@@ -107,12 +123,14 @@ test("pilot baseline and reference authorization replay without historical or sy
   database.exec(authorization);
   database.exec(enhancements);
   database.exec(enhancements);
+  database.exec(intakeRequirements);
+  database.exec(intakeRequirements);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_roles").get().count, 2);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_capabilities").get().count, 25);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_role_capabilities WHERE role_id='ROLE-OPERATIONS'").get().count, 24);
   assert.equal(database.prepare("SELECT COUNT(*) count FROM authorization_role_capabilities WHERE role_id='ROLE-TECH-ASSIGNED'").get().count, 5);
   for (const table of ["people", "auth_users", "auth_sessions", "vehicles", "vehicle_ownership_cycles",
-    "p0_work_orders", "p0_provider_work", "p0_vehicle_intakes_v2", "p0_quick_reports", "p0_operation_files",
+    "p0_work_orders", "p0_provider_work", "p0_vehicle_intakes_v2", "p0_vehicle_intake_details", "p0_quick_reports", "p0_operation_files",
     "r1_g02_inventory_lots", "r1_g02_inventory_movement_effects"]) {
     assert.equal(database.prepare(`SELECT COUNT(*) count FROM ${table}`).get().count, 0, table);
   }
