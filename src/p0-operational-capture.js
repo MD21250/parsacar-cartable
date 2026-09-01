@@ -350,7 +350,7 @@ async function providerChoices(db, actor) {
   return result.map((row) => ({ providerKey: String(row.id), label: String(row.display_name), group: String(row.entity_group) }));
 }
 
-function publicTask(row) {
+function publicTask(row, { includeAssigneeKey = false } = {}) {
   return {
     taskKey: String(row.id),
     title: String(row.title),
@@ -363,6 +363,7 @@ function publicTask(row) {
     vehicleLabel: vehicleLabel(row),
     cycleLabel: cycleLabel(row),
     assignee: String(row.assignee_name || ""),
+    ...(includeAssigneeKey ? { assigneeKey: String(row.assignee_subject_id) } : {}),
     latestUpdateKey: row.latest_update_id ? String(row.latest_update_id) : null,
     progress: row.progress_percent == null ? null : Number(row.progress_percent),
     result: row.result_text == null ? null : String(row.result_text),
@@ -373,7 +374,7 @@ function publicTask(row) {
   };
 }
 
-async function workOrders(db, actor, { vehicleId = null, cycleId = null } = {}) {
+async function workOrders(db, actor, { vehicleId = null, cycleId = null, includeAssigneeKey = false } = {}) {
   if (!actor.capabilities.has("p0.work_order.read") && !actor.capabilities.has("p0.work_order.assigned.read")) return [];
   const result = await all(db, [
     "SELECT work_order.*,person.full_name AS assignee_name,vehicle.name AS vehicle_name,vehicle.plate,",
@@ -397,7 +398,7 @@ async function workOrders(db, actor, { vehicleId = null, cycleId = null } = {}) 
     return actor.roleId === "ROLE-TECH-ASSIGNED"
       ? String(row.assignee_subject_id) === actor.subjectId
       : hasObjectScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id));
-  }).map(publicTask);
+  }).map((row) => publicTask(row, { includeAssigneeKey }));
 }
 
 function providerCompletionReport(row) {
@@ -493,7 +494,13 @@ function publicAttachment(row) {
 }
 
 async function actionCenter(db, actor) {
-  const tasks = await workOrders(db, actor);
+  const internalTasks = await workOrders(db, actor, { includeAssigneeKey: true });
+  const withoutAssigneeKey = (task) => {
+    const publicValue = { ...task };
+    delete publicValue.assigneeKey;
+    return publicValue;
+  };
+  const tasks = internalTasks.map(withoutAssigneeKey);
   const nowMs = Date.parse(actor.now);
   const providerWork = actor.capabilities.has("p0.provider_work.read") ? await providerWorkRows(db, actor) : [];
   const pendingReviews = tasks.filter((task) => task.status === "منتظر بررسی");
@@ -504,7 +511,9 @@ async function actionCenter(db, actor) {
     actionVehicles.set(item.vehicleKey, { vehicleKey: item.vehicleKey, label: item.vehicleLabel, cycleKey: item.cycleKey, cycleLabel: item.cycleLabel });
   }
   return {
-    myTasks: actor.roleId === "ROLE-TECH-ASSIGNED" ? tasks : tasks.filter((task) => task.assignee === actor.subjectId),
+    myTasks: (actor.roleId === "ROLE-TECH-ASSIGNED"
+      ? internalTasks
+      : internalTasks.filter((task) => task.assigneeKey === actor.subjectId)).map(withoutAssigneeKey),
     tasks,
     overdue,
     pendingReviews: actor.capabilities.has("p0.work_order.review") ? pendingReviews : [],
@@ -518,6 +527,9 @@ async function workspacePayload(db, actor) {
   return {
     contractVersion: "p0-operational-capture-v1",
     role: { id: actor.roleId, label: actor.roleLabel },
+    draftScope: {
+      scopeKey: await stableId("P0-DRAFT-SCOPE", `${actor.organizationId}:${actor.subjectId}`),
+    },
     permissions: {
       intake: actor.capabilities.has("p0.vehicle.intake"),
       createWorkOrder: actor.capabilities.has("p0.work_order.create"),
@@ -574,6 +586,16 @@ function auditInsertIgnore(db, id, actor, action, entityKind, entityId, vehicleI
      request_fingerprint,detail_json,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
     .bind(id, actor.organizationId, actor.subjectId, action, entityKind, entityId,
       vehicleId || null, cycleId || null, fingerprint, JSON.stringify(detail), new Date().toISOString());
+}
+
+async function followUpAuditInsert(db, receiptId, actor, transition, taskId, vehicleId, cycleId, fingerprint, detail) {
+  const action = transition === "created" ? "follow_up_created"
+    : transition === "reopened" ? "follow_up_reopened" : "follow_up_closed";
+  return auditInsert(db, await stableId("P0-AUDIT", `${receiptId}:${action}:${taskId}`), actor,
+    action, "work_order", taskId, vehicleId, cycleId, fingerprint, {
+      source: "vehicle_intake",
+      ...detail,
+    });
 }
 
 function completedResult(receipt) {
@@ -889,6 +911,10 @@ async function createVehicle(request, env, actor) {
             context.vehicle_id, context.cycle_id, "تکمیل شماره VIN",
             "VIN هنگام پذیرش ثبت نشده است؛ شماره کامل را از خودرو یا مدارک تکمیل کنید.", actor.subjectId,
             new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), "مهم", actor.subjectId));
+        statements.push(await followUpAuditInsert(env.DB, receiptId, actor, "created", followUpId,
+          String(context.vehicle_id), String(context.cycle_id), fingerprint, {
+            title: "تکمیل شماره VIN", automatic: true,
+          }));
       }
       for (const code of normalized.documentFollowUps) {
         const label = INTAKE_DOCUMENTS.get(code);
@@ -904,6 +930,12 @@ async function createVehicle(request, env, actor) {
               : `${label} هنگام پذیرش برای پیگیری علامت‌گذاری شده است؛ نتیجه را در همین پرونده ثبت کنید.`,
             actor.subjectId, new Date(Date.now() + (insurance ? 4 : 24) * 60 * 60 * 1000).toISOString(),
             insurance ? "فوری" : "مهم", actor.subjectId));
+        statements.push(await followUpAuditInsert(env.DB, receiptId, actor, "created", followUpId,
+          String(context.vehicle_id), String(context.cycle_id), fingerprint, {
+            title: insurance ? "اقدام فوری" : `پیگیری ${label}`,
+            documentCode: code,
+            automatic: insurance && !requestedDocumentFollowUps.includes(code),
+          }));
       }
     }
     statements.push(
@@ -1570,6 +1602,7 @@ async function downloadEvidence(request, env, actor, attachmentId) {
 
 const BUSINESS_TIMELINE_ACTIONS = new Set([
   "vehicle_created", "duplicate_vin_resolved", "vehicle_intake_updated", "vehicle_archived",
+  "follow_up_created", "follow_up_reopened", "follow_up_closed",
   "work_order_assigned", "work_order_progress_recorded", "work_order_accepted", "work_order_rejected",
   "provider_work_recorded", "provider_work_started", "provider_work_completed", "provider_work_amount_resolved",
 ]);
@@ -1645,6 +1678,7 @@ async function vehicleWorkspace(env, actor, vehicleId, cycleId) {
     "SELECT action,entity_kind,entity_id,recorded_at,detail_json FROM p0_audit_events",
     "WHERE organization_id=? AND vehicle_id=? AND ownership_cycle_id=?",
     `AND action IN ('vehicle_created','duplicate_vin_resolved','vehicle_intake_updated','vehicle_archived',
+      'follow_up_created','follow_up_reopened','follow_up_closed',
       'work_order_assigned','work_order_progress_recorded','work_order_accepted','work_order_rejected',
       'provider_work_recorded','provider_work_started','provider_work_completed','provider_work_amount_resolved',
       'operation_file_available')`,
@@ -2052,9 +2086,17 @@ async function updateIntake(request, env, actor, intakeId) {
 
   const dueAt = (hours) => new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
   for (const [code, taskId] of followUpTaskIds) {
+    const previousStatus = workOrderStatuses.get(taskId) || null;
+    const wasClosed = previousStatus && ["لغو شده", "تأیید شده"].includes(previousStatus);
+    const label = INTAKE_DOCUMENTS.get(code);
+    const insurance = code === "insurance";
+    const title = insurance ? "اقدام فوری" : `پیگیری ${label}`;
+    const auditDetail = {
+      title,
+      documentCode: code,
+      automatic: insurance && !requestedDocumentFollowUps.includes(code),
+    };
     if (documentFollowUps.includes(code)) {
-      const label = INTAKE_DOCUMENTS.get(code);
-      const insurance = code === "insurance";
       statements.push(env.DB.prepare(`INSERT INTO p0_work_orders
         (id,organization_id,vehicle_id,ownership_cycle_id,title,description,assignee_subject_id,due_at,
          priority,status,created_by_subject_id,updated_at)
@@ -2068,13 +2110,25 @@ async function updateIntake(request, env, actor, intakeId) {
             ? "بیمه‌نامه دریافت نشده یا تاریخ پایان آن هنگام پذیرش ثبت نشده است؛ فوراً پیگیری و تکمیل شود."
             : `${label} هنگام پذیرش برای پیگیری علامت‌گذاری شده است؛ نتیجه را در همین پرونده ثبت کنید.`,
           actor.subjectId, dueAt(insurance ? 4 : 24), insurance ? "فوری" : "مهم", actor.subjectId, now));
+      if (!previousStatus || wasClosed) {
+        statements.push(await followUpAuditInsert(env.DB, receiptId, actor,
+          wasClosed ? "reopened" : "created", taskId, String(intake.vehicle_id),
+          String(intake.ownership_cycle_id), requestFingerprint, auditDetail));
+      }
     } else {
       statements.push(env.DB.prepare(`UPDATE p0_work_orders SET status='لغو شده',updated_at=?
         WHERE id=? AND organization_id=? AND status NOT IN ('تأیید شده','لغو شده')`)
         .bind(now, taskId, actor.organizationId));
+      if (previousStatus && !wasClosed) {
+        statements.push(await followUpAuditInsert(env.DB, receiptId, actor, "closed", taskId,
+          String(intake.vehicle_id), String(intake.ownership_cycle_id), requestFingerprint, auditDetail));
+      }
     }
   }
   const vinTaskId = await stableId("P0-WORK", `${intakeId}:complete-vin`);
+  const previousVinStatus = workOrderStatuses.get(vinTaskId) || null;
+  const vinWasClosed = previousVinStatus && ["لغو شده", "تأیید شده"].includes(previousVinStatus);
+  const vinAuditDetail = { title: "تکمیل شماره VIN", automatic: true };
   if (!fullVin) {
     statements.push(env.DB.prepare(`INSERT INTO p0_work_orders
       (id,organization_id,vehicle_id,ownership_cycle_id,title,description,assignee_subject_id,due_at,
@@ -2085,10 +2139,19 @@ async function updateIntake(request, env, actor, intakeId) {
       .bind(vinTaskId, actor.organizationId, intake.vehicle_id, intake.ownership_cycle_id, "تکمیل شماره VIN",
         "VIN هنگام پذیرش ثبت نشده است؛ شماره کامل را از خودرو یا مدارک تکمیل کنید.", actor.subjectId,
         dueAt(24), "مهم", actor.subjectId, now));
+    if (!previousVinStatus || vinWasClosed) {
+      statements.push(await followUpAuditInsert(env.DB, receiptId, actor,
+        vinWasClosed ? "reopened" : "created", vinTaskId, String(intake.vehicle_id),
+        String(intake.ownership_cycle_id), requestFingerprint, vinAuditDetail));
+    }
   } else {
     statements.push(env.DB.prepare(`UPDATE p0_work_orders SET status='لغو شده',updated_at=?
       WHERE id=? AND organization_id=? AND status NOT IN ('تأیید شده','لغو شده')`)
       .bind(now, vinTaskId, actor.organizationId));
+    if (previousVinStatus && !vinWasClosed) {
+      statements.push(await followUpAuditInsert(env.DB, receiptId, actor, "closed", vinTaskId,
+        String(intake.vehicle_id), String(intake.ownership_cycle_id), requestFingerprint, vinAuditDetail));
+    }
   }
   statements.push(
     auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:intake-update`), actor, "vehicle_intake_updated",

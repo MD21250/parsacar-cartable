@@ -44,11 +44,15 @@ test("optional-time editing and IndexedDB draft restoration preserve the user's 
 
   assert.match(workspace, /setSubmissionKey\(draftCandidate\.submissionKey\)/);
   assert.match(workspace, /setMedia\(\(draftCandidate\.media as IntakeMediaItem\[\]\)\.map/);
-  assert.match(workspace, /\["preparing", "uploading", "verifying"\]\.includes\(item\.status\) \? \{ \.\.\.item, status: "queued"/);
+  assert.match(workspace, /status: item\.stageKey && item\.previewFile \? "verifying" : "queued"/);
+  assert.match(workspace, /preparationStatus: item\.previewFile \? "ready" : "pending"/);
   assert.match(workspace, /setAudio\(draftCandidate\.audio \|\| null\)/);
   assert.match(workspace, /if \(draftCandidate\.serverResult\) setServerResult/);
   assert.match(workspace, /draftCandidate\.fields\[element\.name\]/);
-  assert.match(intakeDraft, /version: 1/);
+  assert.match(intakeDraft, /version: 2/);
+  assert.match(intakeDraft, /scopeKey: string/);
+  assert.match(intakeDraft, /\$\{LEGACY_UNSCOPED_KEY\}:\$\{encodeURIComponent\(scopeKey\)\}/);
+  assert.match(intakeDraft, /draft\.scopeKey !== scope\.scopeKey/);
   assert.match(intakeDraft, /media: DraftMediaItem\[\]/);
   assert.match(intakeDraft, /file: File/);
   assert.match(intakeDraft, /previewFile\?: File/);
@@ -57,7 +61,7 @@ test("optional-time editing and IndexedDB draft restoration preserve the user's 
   const intakeStart = workspace.indexOf("function VehicleIntake");
   const finalizeIndex = workspace.indexOf('"/api/p0/operation-files/finalize"', intakeStart);
   const finalizedIndex = workspace.indexOf("finalized.current = true", intakeStart);
-  const deleteIndex = workspace.indexOf("await deleteIntakeDraft()", finalizedIndex);
+  const deleteIndex = workspace.indexOf("await deleteIntakeDraft(draftScope)", finalizedIndex);
   assert.ok(finalizeIndex > intakeStart && finalizedIndex > finalizeIndex && deleteIndex > finalizedIndex,
     "the persisted draft must be deleted only after server creation and required media finalization complete");
 });

@@ -2,6 +2,7 @@
 
 ## Operations real-pilot candidate
 
+- Scope offline intake drafts to the authenticated organization/user, start original media transfer concurrently with bounded preview preparation, add safe staged-file cleanup and atomic near-cap media replacement, correct personal task counts, and project deduplicated follow-up lifecycle events without a database migration.
 - Redesign the Pilot intake and current-cycle workspace with a light token-driven tabbed dossier, measured immediate media uploads and derived previews, full-cycle edit/archive guards, one-minute Tehran entry time, distinguishable active inventory, an unscoped action center, and compact business-event timelines without a database migration.
 - Separate new-vehicle intake from canonical current-cycle search, add IndexedDB draft recovery and verified upload progress/retry, compact active inventory, a current-cycle dossier media gallery/chooser/edit/archive path, and a centralized charcoal/orange Operations palette without a database migration.
 - Refine the mobile intake form with four visually distinct collapsible cards, compact inline document follow-up toggles, nested exterior/interior media accordions, neutral surfaces, restrained checkbox focus, and in-field Iranian plate placeholders.

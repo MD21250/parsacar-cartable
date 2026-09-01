@@ -19,10 +19,17 @@ export type DraftMediaItem = {
   fileKey?: string;
   downloadHref?: string;
   previewFile?: File;
+  preparationStatus?: "pending" | "ready" | "failed";
+  preparationError?: string;
+  networkInFlight?: boolean;
+  derivativeInFlight?: boolean;
 };
 
+export type IntakeDraftScope = { scopeKey: string };
+
 export type IntakeDraft = {
-  version: 1;
+  version: 2;
+  scopeKey: string;
   savedAt: string;
   submissionKey: string;
   fields: Record<string, string>;
@@ -41,7 +48,13 @@ export type IntakeDraft = {
 
 const DATABASE = "parsacar-operations";
 const STORE = "intake-drafts";
-const KEY = "current-new-intake";
+const LEGACY_UNSCOPED_KEY = "current-new-intake";
+
+function storageKey(scope: IntakeDraftScope) {
+  const scopeKey = String(scope?.scopeKey || "").trim();
+  if (!scopeKey) throw new Error("محدوده امن پیش‌نویس در دسترس نیست");
+  return `${LEGACY_UNSCOPED_KEY}:${encodeURIComponent(scopeKey)}`;
+}
 
 function database() {
   return new Promise<IDBDatabase>((resolve, reject) => {
@@ -69,14 +82,17 @@ async function transaction<T>(mode: IDBTransactionMode, work: (store: IDBObjectS
   }
 }
 
-export async function loadIntakeDraft() {
-  return transaction<IntakeDraft | undefined>("readonly", (store) => store.get(KEY));
+export async function loadIntakeDraft(scope: IntakeDraftScope) {
+  const draft = await transaction<IntakeDraft | undefined>("readonly", (store) => store.get(storageKey(scope)));
+  if (!draft || draft.version !== 2 || draft.scopeKey !== scope.scopeKey) return undefined;
+  return draft;
 }
 
-export async function saveIntakeDraft(draft: IntakeDraft) {
-  await transaction<IDBValidKey>("readwrite", (store) => store.put(draft, KEY));
+export async function saveIntakeDraft(scope: IntakeDraftScope, draft: IntakeDraft) {
+  if (draft.scopeKey !== scope.scopeKey) throw new Error("مالک پیش‌نویس با حساب فعال هم‌خوان نیست");
+  await transaction<IDBValidKey>("readwrite", (store) => store.put(draft, storageKey(scope)));
 }
 
-export async function deleteIntakeDraft() {
-  await transaction<undefined>("readwrite", (store) => store.delete(KEY));
+export async function deleteIntakeDraft(scope: IntakeDraftScope) {
+  await transaction<undefined>("readwrite", (store) => store.delete(storageKey(scope)));
 }

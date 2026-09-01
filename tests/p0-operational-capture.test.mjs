@@ -66,6 +66,10 @@ class MemoryR2 {
       truncated: false,
     };
   }
+  async delete(key) {
+    this.objects.delete(key);
+    this.drafts.delete(key);
+  }
   totalObjects() { return this.objects.size + this.drafts.size; }
 }
 
@@ -1106,6 +1110,210 @@ test("legacy archive route cannot mutate an active vehicle owned by another orga
   assert.equal(env.raw.prepare("SELECT status FROM vehicle_ownership_cycles WHERE id=?").get(cycleKey).status, "فعال");
   assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_audit_events WHERE entity_id=? AND action='vehicle_archived'")
     .get(vehicleKey).count, 0);
+  env.raw.close();
+});
+
+test("workspace scopes offline drafts opaquely and computes my tasks from assignee identity without disclosing it", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-my-task-owner", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-other-operator", "ROLE-OPERATIONS");
+  const created = await call(env, "synthetic-my-task-owner", "/api/p0/vehicles", {
+    method: "POST", key: "my-task-intake", body: completeIntake({
+      fullVin: "", plate: "91 ب 191 ایران 91", documents: ["none"], belongings: ["none"],
+    }),
+  });
+  assert.equal(created.status, 201);
+
+  const ownerWorkspace = await call(env, "synthetic-my-task-owner", "/api/p0/workspace");
+  assert.equal(ownerWorkspace.status, 200);
+  assert.ok(ownerWorkspace.body.actionCenter.myTasks.length >= 2);
+  assert.ok(ownerWorkspace.body.actionCenter.myTasks.every((task) => task.vehicleKey === created.body.vehicle.vehicleKey));
+  assert.doesNotMatch(JSON.stringify(ownerWorkspace.body.actionCenter), /assigneeKey/);
+  assert.match(ownerWorkspace.body.draftScope.scopeKey, /^P0-DRAFT-SCOPE-[0-9a-f]{32}$/);
+  assert.doesNotMatch(ownerWorkspace.body.draftScope.scopeKey, /synthetic-my-task-owner|synthetic-org/);
+
+  const otherWorkspace = await call(env, "synthetic-other-operator", "/api/p0/workspace");
+  assert.notEqual(otherWorkspace.body.draftScope.scopeKey, ownerWorkspace.body.draftScope.scopeKey);
+  assert.equal(otherWorkspace.body.actionCenter.myTasks.length, 0);
+  env.raw.close();
+});
+
+test("intake follow-up lifecycle emits deduplicated created, closed, and reopened business events", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-follow-up-events", "ROLE-OPERATIONS");
+  const created = await call(env, "synthetic-follow-up-events", "/api/p0/vehicles", {
+    method: "POST", key: "follow-up-events-intake", body: completeIntake({
+      fullVin: "", plate: "92 ج 292 ایران 92", documents: ["none"], belongings: ["none"],
+      documentFollowUps: ["vehicle_card"],
+    }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_audit_events WHERE action='follow_up_created'").get().count, 3);
+
+  const closed = await call(env, "synthetic-follow-up-events",
+    `/api/p0/vehicle-intakes/${encodeURIComponent(created.body.intakeKey)}`, {
+      method: "POST", key: "follow-up-events-close", body: {
+        fullVin: "1N6AD0EV9FN700992", documentFollowUps: [],
+      },
+    });
+  assert.equal(closed.status, 200);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_audit_events WHERE action='follow_up_closed'").get().count, 2);
+
+  const insuranceTask = env.raw.prepare("SELECT id FROM p0_work_orders WHERE vehicle_id=? AND title='اقدام فوری'")
+    .get(created.body.vehicle.vehicleKey);
+  env.raw.prepare("UPDATE p0_work_orders SET status='تأیید شده' WHERE id=?").run(insuranceTask.id);
+  const reopened = await call(env, "synthetic-follow-up-events",
+    `/api/p0/vehicle-intakes/${encodeURIComponent(created.body.intakeKey)}`, {
+      method: "POST", key: "follow-up-events-reopen", body: { documentFollowUps: [] },
+    });
+  assert.equal(reopened.status, 200);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_audit_events WHERE action='follow_up_reopened'").get().count, 1);
+  const replayed = await call(env, "synthetic-follow-up-events",
+    `/api/p0/vehicle-intakes/${encodeURIComponent(created.body.intakeKey)}`, {
+      method: "POST", key: "follow-up-events-reopen", body: { documentFollowUps: [] },
+    });
+  assert.equal(replayed.status, 200);
+  assert.equal(replayed.body.replayed, true);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_audit_events WHERE action='follow_up_reopened'").get().count, 1);
+
+  const dossier = await call(env, "synthetic-follow-up-events",
+    `/api/p0/vehicle-workspace?vehicle=${encodeURIComponent(created.body.vehicle.vehicleKey)}&cycle=${encodeURIComponent(created.body.vehicle.cycles[0].cycleKey)}`);
+  assert.equal(dossier.status, 200);
+  const lifecycleActions = dossier.body.timeline.map((item) => item.action).filter((action) => action.startsWith("follow_up_"));
+  assert.ok(lifecycleActions.includes("follow_up_created"));
+  assert.ok(lifecycleActions.includes("follow_up_closed"));
+  assert.ok(lifecycleActions.includes("follow_up_reopened"));
+  env.raw.close();
+});
+
+test("staged draft cleanup is actor-scoped, idempotent, and cannot delete a confirmed original", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-draft-owner", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-draft-other", "ROLE-OPERATIONS");
+  const submissionKey = "synthetic-cleanup-submission";
+  const uploadKey = "synthetic-cleanup-photo";
+  await stageVisualFixture(env, "synthetic-draft-owner", submissionKey, uploadKey);
+  assert.equal(env.FILES.drafts.size, 2);
+
+  const otherActor = await call(env, "synthetic-draft-other", "/api/p0/operation-files/stage/discard", {
+    method: "POST", key: "cleanup-other-actor", body: { submissionKey, uploadKey, reason: "synthetic actor-scope check" },
+  });
+  assert.equal(otherActor.status, 200);
+  assert.equal(otherActor.body.deletedObjects, 0);
+  assert.equal(env.FILES.drafts.size, 2);
+
+  const discarded = await call(env, "synthetic-draft-owner", "/api/p0/operation-files/stage/discard", {
+    method: "POST", key: "cleanup-owner", body: { submissionKey, uploadKey, reason: "synthetic explicit discard" },
+  });
+  assert.equal(discarded.status, 200);
+  assert.equal(discarded.body.deletedObjects, 2);
+  assert.equal(env.FILES.drafts.size, 0);
+  const replay = await call(env, "synthetic-draft-owner", "/api/p0/operation-files/stage/discard", {
+    method: "POST", key: "cleanup-owner", body: { submissionKey, uploadKey, reason: "synthetic repeated discard path" },
+  });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.replayed, true);
+  assert.equal(env.FILES.drafts.size, 0);
+
+  const created = await call(env, "synthetic-draft-owner", "/api/p0/vehicles", {
+    method: "POST", key: "cleanup-confirmed-intake", body: completeIntake({
+      fullVin: "1N6AD0EV9FN700993", plate: "93 د 393 ایران 93",
+    }),
+  });
+  const confirmedSubmission = "synthetic-confirmed-submission";
+  const confirmedUpload = "synthetic-confirmed-photo";
+  await stageVisualFixture(env, "synthetic-draft-owner", confirmedSubmission, confirmedUpload);
+  const finalized = await call(env, "synthetic-draft-owner", "/api/p0/operation-files/finalize", {
+    method: "POST", key: "cleanup-confirmed-finalize", body: {
+      submissionKey: confirmedSubmission, uploadKey: confirmedUpload, sourceKey: created.body.intakeKey,
+    },
+  });
+  assert.equal(finalized.status, 201);
+  const objectsBeforeDeniedCleanup = env.FILES.drafts.size;
+  const denied = await call(env, "synthetic-draft-owner", "/api/p0/operation-files/stage/discard", {
+    method: "POST", key: "cleanup-confirmed-denied", body: {
+      submissionKey: confirmedSubmission, uploadKey: confirmedUpload, reason: "must not delete confirmed media",
+    },
+  });
+  assert.equal(denied.status, 409);
+  assert.equal(denied.body.error.code, "P0_STAGED_FILE_ALREADY_CONFIRMED");
+  assert.equal(env.FILES.drafts.size, objectsBeforeDeniedCleanup);
+  env.raw.close();
+});
+
+test("video staging derives duration server-side and replacement capacity subtracts only same-intake same-category files", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-replacement-cap", "ROLE-OPERATIONS");
+  const created = await call(env, "synthetic-replacement-cap", "/api/p0/vehicles", {
+    method: "POST", key: "replacement-cap-intake", body: completeIntake({
+      fullVin: "1N6AD0EV9FN700994", plate: "94 س 494 ایران 94",
+    }),
+  });
+  assert.equal(created.status, 201);
+
+  const videoStage = await call(env, "synthetic-replacement-cap", "/api/p0/operation-files/stage", {
+    method: "PUT", form: stagedOperationFileForm("server-duration-submission", "server-duration-video",
+      "video/mp4", "server-duration.mp4", { mediaCategory: "intake_video" }),
+  });
+  assert.equal(videoStage.status, 201);
+  assert.equal(videoStage.body.draftFile.durationSeconds, 30);
+
+  const categories = ["front", "rear", "driver_side", "passenger_side", "engine_bay"];
+  const finalizedFiles = [];
+  for (const [index, category] of categories.entries()) {
+    const submissionKey = `replacement-existing-submission-${index}`;
+    const uploadKey = `replacement-existing-upload-${index}`;
+    await stageVisualFixture(env, "synthetic-replacement-cap", submissionKey, uploadKey, { category, variant: index });
+    const finalized = await call(env, "synthetic-replacement-cap", "/api/p0/operation-files/finalize", {
+      method: "POST", key: `replacement-existing-finalize-${index}`, body: {
+        submissionKey, uploadKey, sourceKey: created.body.intakeKey,
+      },
+    });
+    assert.equal(finalized.status, 201);
+    finalizedFiles.push(finalized.body.file);
+  }
+  env.raw.prepare("UPDATE p0_operation_files SET size_bytes=? WHERE source_id=?")
+    .run(50 * 1024 * 1024, created.body.intakeKey);
+
+  const replacementSubmission = "replacement-new-submission";
+  const replacementUpload = "replacement-new-upload";
+  await stageVisualFixture(env, "synthetic-replacement-cap", replacementSubmission, replacementUpload, { category: "front", variant: 9 });
+  const replacement = await call(env, "synthetic-replacement-cap", "/api/p0/operation-files/finalize", {
+    method: "POST", key: "replacement-new-finalize", body: {
+      submissionKey: replacementSubmission,
+      uploadKey: replacementUpload,
+      sourceKey: created.body.intakeKey,
+      replaceFileKeys: [finalizedFiles[0].fileKey],
+    },
+  });
+  assert.equal(replacement.status, 201);
+  assert.deepEqual(replacement.body.replacedFileKeys, [finalizedFiles[0].fileKey]);
+  assert.ok(env.raw.prepare("SELECT deleted_at FROM p0_operation_files WHERE id=?")
+    .get(finalizedFiles[0].fileKey).deleted_at);
+  const totalAfterAtomicReplacement = env.raw.prepare(`SELECT SUM(size_bytes) total FROM p0_operation_files
+    WHERE source_id=? AND deleted_at IS NULL`).get(created.body.intakeKey).total;
+  assert.ok(totalAfterAtomicReplacement <= 250 * 1024 * 1024);
+
+  const wrongCategory = await stageVisualFixture(env, "synthetic-replacement-cap", "replacement-wrong-submission",
+    "replacement-wrong-upload", { category: "rear", variant: 10 });
+  const deniedWrongCategory = await call(env, "synthetic-replacement-cap", "/api/p0/operation-files/finalize", {
+    method: "POST", key: "replacement-wrong-finalize", body: {
+      submissionKey: "replacement-wrong-submission", uploadKey: wrongCategory.uploadKey,
+      sourceKey: created.body.intakeKey, replaceFileKeys: [finalizedFiles[0].fileKey],
+    },
+  });
+  assert.equal(deniedWrongCategory.status, 409);
+  assert.equal(deniedWrongCategory.body.error.code, "P0_REPLACEMENT_FILES_INVALID");
+
+  const removedOld = await call(env, "synthetic-replacement-cap",
+    `/api/p0/operation-files/${encodeURIComponent(finalizedFiles[0].fileKey)}/delete`, {
+      method: "POST", key: "replacement-old-soft-delete", body: { reason: "synthetic confirmed replacement" },
+  });
+  assert.equal(removedOld.status, 200);
+  assert.equal(removedOld.body.replayed, true);
+  const activeTotal = env.raw.prepare(`SELECT SUM(size_bytes) total FROM p0_operation_files
+    WHERE source_id=? AND deleted_at IS NULL`).get(created.body.intakeKey).total;
+  assert.ok(activeTotal <= 250 * 1024 * 1024);
   env.raw.close();
 });
 
