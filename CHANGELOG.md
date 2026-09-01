@@ -2,6 +2,7 @@
 
 ## Operations real-pilot candidate
 
+- Redesign the Pilot intake and current-cycle workspace with a light token-driven tabbed dossier, measured immediate media uploads and derived previews, full-cycle edit/archive guards, one-minute Tehran entry time, distinguishable active inventory, an unscoped action center, and compact business-event timelines without a database migration.
 - Separate new-vehicle intake from canonical current-cycle search, add IndexedDB draft recovery and verified upload progress/retry, compact active inventory, a current-cycle dossier media gallery/chooser/edit/archive path, and a centralized charcoal/orange Operations palette without a database migration.
 - Refine the mobile intake form with four visually distinct collapsible cards, compact inline document follow-up toggles, nested exterior/interior media accordions, neutral surfaces, restrained checkbox focus, and in-field Iranian plate placeholders.
 - Add current-cycle-only vehicle inventory and canonical VIN/segmented-plate/type search to Operations, reuse one shared Iranian plate component, persist extensible plate classifications, require explicit document/belonging receipt states, and create idempotent urgent insurance follow-ups inside the successful intake transaction.

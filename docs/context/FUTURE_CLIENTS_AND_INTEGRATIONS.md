@@ -70,8 +70,14 @@ Notification delivery باید retry-safe، idempotent و دارای status با
 - MIME/size validation
 - integrity verification
 - permission-safe download
+- upload progress از Byteهای واقعی انتقال، همراه سرعت/ETA و مرحله جداگانه verification/final-link
+- Original محفوظ در R2 و Preview مشتق‌شده قابل‌بازتولید (Thumbnail WebP برای عکس و Poster برای فیلم)
+- خواندن Thumbnail/Poster برای Grid و دریافت Original فقط On-demand؛ Video delivery با `Range Request` و بدون Preload فایل کامل
+- linkage نهایی اتمیک به `vehicle/cycle/intake` و retry idempotent بدون فایل/رویداد تکراری
 
 Android آینده باید Camera/File را به همین Service متصل کند، نه Storage جدا.
+
+انتقال شبکه در `100%` فقط Byte transfer را ثابت می‌کند. Client فقط پس از تأیید Object در R2، ثبت Metadata و اتصال D1 به Canonical owner می‌تواند وضعیت «تأیید شد» نشان دهد. Variantهای مشتق‌شده با کلید deterministic و Metadata والد ساخته می‌شوند تا Backfill آنها Additive و قابل تکرار باشد و اصل فایل بازنویسی یا حذف نشود.
 
 ## 6. Offline/retry readiness
 
@@ -82,6 +88,7 @@ Full offline sync فعلاً Deferred است، ولی Write API باید برا�
 - deterministic conflict behavior
 - explicit event timestamp vs created_at
 - retry-safe server semantics
+- پیش‌نویس و Upload صف‌شده باید در Device پایدار بماند و Resume با همان submission/idempotency key انجام شود
 
 این آماده‌سازی از Duplicate هزینه/Task/Bank allocation در Client آینده جلوگیری می‌کند.
 

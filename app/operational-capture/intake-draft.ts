@@ -1,4 +1,4 @@
-export type DraftUploadStatus = "queued" | "uploading" | "verifying" | "confirmed" | "failed";
+export type DraftUploadStatus = "preparing" | "queued" | "uploading" | "verifying" | "staged" | "confirmed" | "failed";
 
 export type DraftMediaItem = {
   localId: string;
@@ -9,9 +9,16 @@ export type DraftMediaItem = {
   durationSeconds: number | null;
   status: DraftUploadStatus;
   progress: number;
+  loadedBytes?: number;
+  totalBytes?: number;
+  bytesPerSecond?: number | null;
+  etaSeconds?: number | null;
+  queueReason?: "offline" | "concurrency" | null;
   error?: string;
+  stageKey?: string;
   fileKey?: string;
   downloadHref?: string;
+  previewFile?: File;
 };
 
 export type IntakeDraft = {

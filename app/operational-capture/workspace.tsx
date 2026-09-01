@@ -5,17 +5,22 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { formatJalaliDateTime, jalaliDateTimeToIso, jalaliDateToIsoDate, PersianDateTimeField, toLatinDigits } from "./persian-date";
-import { IranianPlateField, iranianPlatePartsFromForm, iranianPlateValue } from "./iranian-plate";
+import { IranianPlateField, iranianPlatePartsFromForm, iranianPlateValue, parseIranianPlateParts } from "./iranian-plate";
 import { deleteIntakeDraft, loadIntakeDraft, saveIntakeDraft, type DraftMediaItem, type IntakeDraft } from "./intake-draft";
+import {
+  createImageThumbnail, createVideoPoster, INTAKE_PHOTO_MAX_BYTES, INTAKE_TOTAL_MAX_BYTES,
+  INTAKE_VIDEO_MAX_BYTES, INTAKE_VIDEO_MAX_SECONDS, stageIntakeFile, type IntakeUploadProgress,
+} from "./intake-media";
 
 type VehicleCycle = { cycleKey: string; label: string; number: number; status: string; openedOn: string; closedOn: string | null };
-type VehicleOption = { vehicleKey: string; name?: string; label: string; plate: string | null; plateType?: string | null; operationalReference?: string | null; vin?: string | null; currentStatus: string; cycles: VehicleCycle[]; openActionCount?: number; urgentActionCount?: number; thumbnailHref?: string | null };
+type VehicleOption = { vehicleKey: string; name?: string; label: string; plate: string | null; plateType?: string | null; operationalReference?: string | null; vin?: string | null; modelYear?: number | null; color?: string | null; colorCode?: string | null; currentStatus: string; cycles: VehicleCycle[]; openActionCount?: number; urgentActionCount?: number; thumbnailHref?: string | null };
 type Task = { taskKey: string; title: string; description: string; status: string; priority: string; dueAt: string; vehicleKey: string; cycleKey: string; vehicleLabel: string; cycleLabel: string; assignee: string; latestUpdateKey: string | null; progress: number | null; result: string | null; performedAt: string | null; reviewDecision: string | null; reviewNote: string | null; evidenceCount: number };
 type ProviderWork = { providerWorkKey: string; provider: string; title: string; description: string; status: string; performedAt: string; referredAt: string; expectedCompletionAt: string | null; recordedAt: string; amountState: "known" | "unpriced"; financialReview: string; amountRial?: number | null; reportedAmountRial?: number | null; completionReport?: string | null; vehicleKey: string; cycleKey: string; vehicleLabel: string; cycleLabel: string };
 type Attachment = { attachmentKey: string; fileName: string; contentType: string; sizeBytes: number; sha256: string; sourceKind: string; createdAt: string; downloadHref: string; lifecycleState?: "active" | "replaced" | "deleted" };
 type QuickReport = { reportKey: string; businessDate: string; occurredAt: string | null; timeProvided: boolean; text: string; status: string; createdAt: string; links: Array<{ kind: string; entityKey: string; vehicleKey?: string | null }>; files: Array<{ fileKey: string; fileName: string; contentType: string; sizeBytes: number; downloadHref: string }> };
-type IntakeFile = { fileKey: string; fileName: string; contentType: string; sizeBytes: number; createdAt?: string; downloadHref: string; mediaCategory?: string | null; durationSeconds?: number | null; verified?: boolean };
-type Intake = { intakeKey: string; operationalReference: string; businessDate: string; occurredAt: string | null; timeProvided: boolean; vehicleType?: { code: string; label: string } | null; description?: string | null; documents: Array<{ code: string; label: string; note?: string | null }>; belongings: Array<{ code: string; label: string; note?: string | null }>; files: IntakeFile[] };
+type IntakeFile = { fileKey: string; fileName: string; contentType: string; sizeBytes: number; createdAt?: string; downloadHref: string; thumbnailHref?: string | null; posterHref?: string | null; mediaCategory?: string | null; durationSeconds?: number | null; verified?: boolean };
+type IntakeItem = { code: string; label: string; note?: string | null };
+type Intake = { intakeKey: string; operationalReference: string; businessDate: string; occurredAt: string | null; timeProvided: boolean; vehicleType?: { code: string; label: string } | null; description?: string | null; insuranceExpiresOn?: string | null; technicalInspectionExpiresOn?: string | null; fuelCardPinSet?: boolean; documentFollowUps?: string[]; documents: IntakeItem[]; belongings: IntakeItem[]; files: IntakeFile[] };
 type WorkspaceData = {
   role: { id: string; label: string };
   permissions: { intake: boolean; createWorkOrder: boolean; progressAssignedWork: boolean; reviewWork: boolean; recordProviderWork: boolean; recordKnownAmount: boolean; financialReview: boolean; createProvider: boolean; manageEvidence: boolean; quickReports: boolean; archiveVehicle: boolean };
@@ -24,8 +29,9 @@ type WorkspaceData = {
   providers: Array<{ providerKey: string; label: string; group: string }>;
   actionCenter: { myTasks: Task[]; tasks: Task[]; overdue: Task[]; pendingReviews: Task[]; blockedWork: ProviderWork[]; vehiclesRequiringAction: Array<{ vehicleKey: string; label: string; cycleKey: string; cycleLabel: string }> };
 };
-type Dossier = { vehicle: { vehicleKey: string; label: string; plate: string | null; plateType?: string | null; operationalReference?: string | null; vin?: string | null; status: string }; cycle: VehicleCycle; intake: Intake | null; tasks: Task[]; providerWork: ProviderWork[]; attachments: Attachment[]; timeline: Array<{ action: string; entityKind: string; recordedAt: string }>; currentStatus: string };
-type Tab = "actions" | "reports" | "vehicles" | "search" | "tasks" | "providers" | "dossier";
+type DossierTimelineItem = { action: string; entityKind: string; recordedAt: string; detail?: { photoCount?: number; videoCount?: number; files?: Array<{ fileName?: string; mediaCategory?: string }> } | null };
+type Dossier = { vehicle: { vehicleKey: string; label: string; plate: string | null; plateType?: string | null; operationalReference?: string | null; vin?: string | null; modelYear?: number | null; color?: string | null; colorCode?: string | null; status: string }; cycle: VehicleCycle; intake: Intake | null; tasks: Task[]; providerWork: ProviderWork[]; attachments: Attachment[]; timeline: DossierTimelineItem[]; currentStatus: string };
+type Tab = "actions" | "reports" | "vehicles" | "inventory" | "search" | "tasks" | "providers" | "dossier";
 type SearchBy = "vin" | "plate" | "vehicle_type";
 type SearchState = { by: SearchBy; vin: string; vehicleType: string; plate: { serial: string; letter: string; middle: string; iranCode: string }; result: VehicleOption[] | null; error: string };
 type CaptureIconName = "home" | "car" | "search" | "task" | "provider" | "file" | "refresh" | "alert" | "check" | "menu" | "logout";
@@ -54,7 +60,7 @@ const INTAKE_PHOTO_GROUPS: ReadonlyArray<readonly [PhotoGroupKey, string, Readon
   ]],
 ];
 type IntakeMediaItem = DraftMediaItem & { kind: "image" | "video" };
-type OperationUpload = { file: File; mediaCategory?: string; durationSeconds?: number | null };
+type OperationUpload = { file: File; mediaCategory?: string; durationSeconds?: number | null; submissionKey?: string; idempotencyKey?: string };
 
 function contextHref(pathname: string, vehicleKey: string, cycleKey: string) {
   const params = new URLSearchParams();
@@ -122,6 +128,12 @@ function compactPlate(value: string | null) {
   return value.replace(/\s+/g, " ").trim();
 }
 
+function vehicleColorSwatch(code?: string | null, label?: string | null) {
+  const colors: Record<string, string> = { white: "#f7f7f4", black: "#242424", charcoal: "#4c5053", gray: "#85898b", silver: "#bcc1c4", red: "#ba3630", orange: "#e96b2c" };
+  const labels: Record<string, string> = { سفید: "white", مشکی: "black", "نوک‌مدادی": "charcoal", خاکستری: "gray", "نقره‌ای": "silver", قرمز: "red", نارنجی: "orange" };
+  return colors[String(code || "")] || colors[labels[String(label || "")]] || "#d7d5cf";
+}
+
 function daysPresent(openedOn: string) {
   const start = new Date(`${openedOn.slice(0, 10)}T00:00:00+03:30`).getTime();
   return Number.isFinite(start) ? Math.max(1, Math.floor((Date.now() - start) / 86_400_000) + 1) : 1;
@@ -134,6 +146,29 @@ function mediaCategoryLabel(category?: string | null) {
     intake_video: "فیلم پذیرش", intake_audio: "صدای توضیحات",
   };
   return category ? labels[category] || "فایل پذیرش" : "فایل پذیرش";
+}
+
+function formatFileBytes(value: number) {
+  if (value >= 1024 * 1024) return `${fa.format(Math.round(value / 1024 / 1024 * 10) / 10)} مگابایت`;
+  return `${fa.format(Math.max(1, Math.round(value / 1024)))} کیلوبایت`;
+}
+
+function formatUploadSpeed(value?: number | null) {
+  if (!value || value <= 0) return "در حال محاسبه سرعت…";
+  return value >= 1024 * 1024
+    ? `${fa.format(Math.round(value / 1024 / 1024 * 10) / 10)} مگابایت بر ثانیه`
+    : `${fa.format(Math.max(1, Math.round(value / 1024)))} کیلوبایت بر ثانیه`;
+}
+
+function uploadStatusLabel(item: IntakeMediaItem | null, kind: "image" | "video") {
+  if (!item) return kind === "video" ? "حداکثر ۵۰ مگابایت و ۹۰ ثانیه" : "حداکثر ۱۵ مگابایت";
+  if (item.status === "preparing") return "در حال آماده‌سازی";
+  if (item.status === "uploading") return `در حال آپلود — ${fa.format(item.progress)}٪`;
+  if (item.status === "verifying") return "در حال تأیید";
+  if (item.status === "staged") return "آپلود شد؛ آماده اتصال به پذیرش";
+  if (item.status === "confirmed") return "آپلود کامل و تأیید شد ✓";
+  if (item.status === "failed") return "ناموفق — تلاش مجدد";
+  return item.queueReason === "offline" ? "در صف ارسال — آفلاین" : "در صف ارسال — محدودیت هم‌زمانی";
 }
 
 function optionalTehranDate(value: FormDataEntryValue | null, label: string) {
@@ -156,41 +191,9 @@ async function uploadOperationFiles(sourceKind: "vehicle_intake" | "quick_report
     body.set("file", upload.file);
     if (upload.mediaCategory) body.set("mediaCategory", upload.mediaCategory);
     if (upload.durationSeconds) body.set("durationSeconds", String(upload.durationSeconds));
-    await api("/api/p0/operation-files", { method: "POST", headers: { "idempotency-key": crypto.randomUUID() }, body });
+    if (upload.submissionKey) body.set("submissionKey", upload.submissionKey);
+    await api("/api/p0/operation-files", { method: "POST", headers: { "idempotency-key": upload.idempotencyKey || crypto.randomUUID() }, body });
   }
-}
-
-function uploadIntakeFile(sourceKey: string, item: DraftMediaItem, onProgress: (progress: number) => void) {
-  return new Promise<{ file: IntakeFile }>((resolve, reject) => {
-    const body = new FormData();
-    body.set("sourceKind", "vehicle_intake");
-    body.set("sourceKey", sourceKey);
-    body.set("file", item.file);
-    body.set("mediaCategory", item.category);
-    if (item.durationSeconds) body.set("durationSeconds", String(item.durationSeconds));
-    const request = new XMLHttpRequest();
-    request.open("POST", "/api/p0/operation-files");
-    request.withCredentials = true;
-    request.setRequestHeader("idempotency-key", item.idempotencyKey);
-    request.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
-    };
-    request.onerror = () => reject(new Error("ارتباط هنگام آپلود قطع شد"));
-    request.ontimeout = () => reject(new Error("زمان آپلود به پایان رسید"));
-    request.onload = () => {
-      try {
-        const payload = JSON.parse(request.responseText || "null") as { file?: IntakeFile; error?: { message?: string } };
-        if (request.status < 200 || request.status >= 300 || !payload?.file?.fileKey) {
-          reject(new Error(payload?.error?.message || "تأیید پایدار فایل کامل نشد"));
-          return;
-        }
-        resolve({ file: payload.file });
-      } catch {
-        reject(new Error("پاسخ تأیید فایل قابل بررسی نیست"));
-      }
-    };
-    request.send(body);
-  });
 }
 
 function Panel({ title, subtitle, children, action }: { title: string; subtitle?: string; children: ReactNode; action?: ReactNode }) {
@@ -226,12 +229,13 @@ function MultiFileField({ name, label, accept, files, onChange, hint }: { name: 
   return <div className="multi-file-field wide"><span>{label}</span><input ref={input} name={name} type="file" multiple accept={accept} onChange={(event) => choose(event.target.files)}/><button type="button" className="secondary" onClick={() => input.current?.click()}>انتخاب از دوربین یا گالری</button>{hint ? <small>{hint}</small> : null}{files.length ? <div className="file-preview-grid">{files.map((file, index) => { const previewable = file.type.startsWith("image/") || file.type.startsWith("video/"); const url = previewable ? URL.createObjectURL(file) : ""; return <article key={`${file.name}:${file.lastModified}:${index}`}>{file.type.startsWith("image/") ? <Image src={url} alt="پیش‌نمایش فایل" width={96} height={96} unoptimized/> : file.type.startsWith("video/") ? <video src={url} muted/> : <span className="list-icon"><Icon name="file"/></span>}<b>{file.name}</b><button type="button" className="danger" onClick={() => onChange(files.filter((_, itemIndex) => itemIndex !== index))}>حذف</button></article>; })}</div> : null}</div>;
 }
 
-function LocalMediaPreview({ file, kind, label }: { file: File; kind: "image" | "video"; label: string }) {
-  const url = useMemo(() => URL.createObjectURL(file), [file]);
+function LocalMediaPreview({ file, previewFile, kind, label }: { file: File; previewFile?: File; kind: "image" | "video"; label: string }) {
+  const displayedFile = previewFile || file;
+  const url = useMemo(() => URL.createObjectURL(displayedFile), [displayedFile]);
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
-  return kind === "image"
+  return kind === "image" || previewFile
     ? <Image src={url} alt={`پیش‌نمایش ${label}`} width={320} height={180} unoptimized/>
-    : <video src={url} controls preload="metadata" aria-label={`پیش‌نمایش ${label}`}/>;
+    : <video src={url} controls preload="none" aria-label={`پیش‌نمایش ${label}`}/>;
 }
 
 function readVideoDuration(file: File) {
@@ -250,44 +254,53 @@ function readVideoDuration(file: File) {
   });
 }
 
-function IntakeMediaSection({ category, label, kind, open, item, onToggle, onSelect, onRemove, onError }: {
+function IntakeMediaSection({ category, label, kind, open, item, totalBytes, onToggle, onSelect, onRemove, onError }: {
   category: string; label: string; kind: "image" | "video"; open: boolean; item: IntakeMediaItem | null;
+  totalBytes: number;
   onToggle: () => void; onSelect: (item: IntakeMediaItem) => void; onRemove: () => void; onError: (message: string) => void;
 }) {
   const camera = useRef<HTMLInputElement>(null);
   const gallery = useRef<HTMLInputElement>(null);
-  const accept = kind === "image" ? "image/jpeg,image/png,image/webp,image/heic,image/heif" : "video/mp4,video/webm,video/quicktime";
+  const accept = kind === "image" ? "image/jpeg,image/png,image/webp" : "video/mp4,video/webm,video/quicktime";
   const select = async (file: File | undefined) => {
     if (!file) return;
+    const localId = crypto.randomUUID();
+    const uploadKey = crypto.randomUUID();
+    const base: IntakeMediaItem = { localId, idempotencyKey: uploadKey, category, kind, file, durationSeconds: null, status: "preparing", progress: 0, loadedBytes: 0, totalBytes: file.size };
     try {
       if (kind === "image" && !file.type.startsWith("image/")) throw new Error("یک فایل تصویری معتبر انتخاب کنید");
       if (kind === "video" && !file.type.startsWith("video/")) throw new Error("یک فایل ویدئویی معتبر انتخاب کنید");
+      const perFileLimit = kind === "image" ? INTAKE_PHOTO_MAX_BYTES : INTAKE_VIDEO_MAX_BYTES;
+      if (file.size < 1 || file.size > perFileLimit) throw new Error(kind === "image" ? "حجم عکس نباید بیشتر از ۱۵ مگابایت باشد" : "حجم فیلم نباید بیشتر از ۵۰ مگابایت باشد");
+      const replacingBytes = item?.file.size || 0;
+      if (totalBytes - replacingBytes + file.size > INTAKE_TOTAL_MAX_BYTES) throw new Error("مجموع رسانه‌های پذیرش نباید بیشتر از ۲۵۰ مگابایت باشد");
+      onSelect(base);
       const durationSeconds = kind === "video" ? await readVideoDuration(file) : null;
-      if (durationSeconds && durationSeconds > 90) throw new Error("فیلم پذیرش نباید بیشتر از ۹۰ ثانیه باشد");
+      if (durationSeconds && durationSeconds > INTAKE_VIDEO_MAX_SECONDS) throw new Error("فیلم پذیرش نباید بیشتر از ۹۰ ثانیه باشد");
+      const previewFile = kind === "image" ? await createImageThumbnail(file) : await createVideoPoster(file);
       onError("");
-      onSelect({ localId: crypto.randomUUID(), idempotencyKey: crypto.randomUUID(), category, kind, file, durationSeconds, status: "queued", progress: 0 });
+      onSelect({ ...base, durationSeconds, previewFile, status: "queued", queueReason: navigator.onLine ? "concurrency" : "offline" });
     } catch (caught) {
+      onRemove();
       onError(caught instanceof Error ? caught.message : "فایل انتخاب‌شده معتبر نیست");
     }
   };
-  const statusLabel = item?.status === "uploading" ? `در حال آپلود — ${fa.format(item.progress)}٪`
-    : item?.status === "verifying" ? "در حال بررسی"
-      : item?.status === "confirmed" ? "آپلود کامل و تأیید شد ✓"
-        : item?.status === "failed" ? "ناموفق — تلاش مجدد" : item ? "در صف ارسال" : kind === "video" ? "حداکثر ۹۰ ثانیه" : "اختیاری";
+  const statusLabel = uploadStatusLabel(item, kind);
+  const locked = Boolean(item && ["preparing", "uploading", "verifying"].includes(item.status));
   return <article className={`intake-media-section${open ? " is-open" : ""}${item ? " is-complete" : ""}`}>
     <button type="button" className="intake-media-heading" onClick={onToggle} aria-expanded={open}>
       <span>{label}</span><small>{statusLabel}</small><b aria-hidden="true">{open ? "−" : item ? "✓" : "+"}</b>
     </button>
     {open ? <div className="intake-media-body">
       <strong className="media-destination">ثبت {kind === "image" ? "عکس" : "فیلم"} برای: {label}</strong>
-      <input ref={camera} type="file" accept={accept} capture="environment" onChange={(event) => void select(event.target.files?.[0])}/>
-      <input ref={gallery} type="file" accept={accept} onChange={(event) => void select(event.target.files?.[0])}/>
+      <input ref={camera} type="file" accept={accept} capture="environment" disabled={locked} onChange={(event) => void select(event.target.files?.[0])}/>
+      <input ref={gallery} type="file" accept={accept} disabled={locked} onChange={(event) => void select(event.target.files?.[0])}/>
       <div className="intake-media-actions">
-        <button type="button" className="secondary" onClick={() => camera.current?.click()}>+ گرفتن {kind === "image" ? `عکس ${label}` : "فیلم پذیرش"}</button>
-        <button type="button" className="secondary" onClick={() => gallery.current?.click()}>انتخاب از Gallery</button>
-        {item ? <button type="button" className="danger" onClick={onRemove}>حذف</button> : null}
+        <button type="button" className="secondary" disabled={locked} onClick={() => camera.current?.click()}>+ گرفتن {kind === "image" ? `عکس ${label}` : "فیلم پذیرش"}</button>
+        <button type="button" className="secondary" disabled={locked} onClick={() => gallery.current?.click()}>انتخاب از Gallery</button>
+        {item ? <button type="button" className="danger" disabled={locked} onClick={onRemove}>حذف</button> : null}
       </div>
-      {item ? <><div className="intake-media-preview"><LocalMediaPreview file={item.file} kind={item.kind} label={label}/><span><b>{item.file.name}</b>{item.durationSeconds ? <small>{fa.format(Math.ceil(item.durationSeconds))} ثانیه</small> : null}<small>{statusLabel}</small></span><button type="button" className="secondary" onClick={() => gallery.current?.click()}>جایگزینی</button></div>{item.status === "uploading" ? <progress value={item.progress} max="100">{item.progress}%</progress> : null}</> : null}
+      {item ? <><div className="intake-media-preview"><LocalMediaPreview file={item.file} previewFile={item.previewFile} kind={item.kind} label={label}/><span><b>{label}</b><small>{formatFileBytes(item.file.size)}{item.durationSeconds ? ` · ${fa.format(Math.ceil(item.durationSeconds))} ثانیه` : ""}</small><small>{statusLabel}</small></span><button type="button" className="secondary" disabled={locked} onClick={() => gallery.current?.click()}>جایگزینی</button></div>{["uploading", "verifying"].includes(item.status) ? <div className="measured-upload"><progress value={item.progress} max="100">{item.progress}%</progress><b>{formatFileBytes(item.loadedBytes || 0)} از {formatFileBytes(item.totalBytes || item.file.size)} — {fa.format(item.progress)}٪</b><small>{formatUploadSpeed(item.bytesPerSecond)} • {item.etaSeconds == null ? "در حال محاسبه زمان…" : `حدود ${fa.format(Math.max(1, Math.ceil(item.etaSeconds)))} ثانیه باقی‌مانده`}</small></div> : null}</> : null}
     </div> : null}
   </article>;
 }
@@ -335,6 +348,7 @@ export function OperationalCaptureWorkspace() {
   const [searchState, setSearchState] = useState<SearchState>({ by: "vin", vin: "", vehicleType: "", plate: { serial: "", letter: "", middle: "", iranCode: "" }, result: null, error: "" });
   const [dossierReturnTab, setDossierReturnTab] = useState<Tab>("actions");
   const [intakeSession, setIntakeSession] = useState(0);
+  const [isOnline, setIsOnline] = useState(true);
 
   const selectedVehicle = useMemo(() => data?.vehicles.find((vehicle) => vehicle.vehicleKey === vehicleKey) || null, [data, vehicleKey]);
   const selectedCycle = useMemo(() => selectedVehicle?.cycles.find((cycle) => cycle.cycleKey === cycleKey) || selectedVehicle?.cycles[0] || null, [selectedVehicle, cycleKey]);
@@ -382,6 +396,13 @@ export function OperationalCaptureWorkspace() {
       if (active) setMessage({ text: error.message, error: true });
     });
     return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    const update = () => setIsOnline(navigator.onLine);
+    update();
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => { window.removeEventListener("online", update); window.removeEventListener("offline", update); };
   }, []);
   useEffect(() => {
     let active = true;
@@ -461,11 +482,22 @@ export function OperationalCaptureWorkspace() {
     { key: "actions", label: "مرکز اقدام", icon: "home" },
     ...(data.permissions.quickReports ? [{ key: "reports" as const, label: "ثبت گزارش روزانه", icon: "file" as const }] : []),
     ...(data.permissions.intake ? [{ key: "vehicles" as const, label: "پذیرش خودروی جدید", icon: "car" as const }] : []),
+    ...(data.role.id !== "ROLE-FINANCE" ? [{ key: "inventory" as const, label: "خودروهای موجود", icon: "car" as const }] : []),
     ...(data.role.id !== "ROLE-FINANCE" ? [{ key: "search" as const, label: "جست‌وجوی خودرو", icon: "search" as const }] : []),
     ...(data.permissions.createWorkOrder || data.permissions.progressAssignedWork || data.permissions.reviewWork ? [{ key: "tasks" as const, label: "دستورکارها", icon: "task" as const }] : []),
     ...(data.permissions.recordProviderWork || data.permissions.financialReview ? [{ key: "providers" as const, label: data.permissions.financialReview ? "بررسی کار بیرونی" : "کار بیرونی", icon: "provider" as const }] : []),
     ...(data.role.id !== "ROLE-FINANCE" ? [{ key: "dossier" as const, label: "پرونده خودرو", icon: "file" as const }] : []),
   ];
+  const topbarMeta: Record<Tab, { title: string; count?: number }> = {
+    actions: { title: "مرکز اقدام", count: data.actionCenter.vehiclesRequiringAction.length },
+    reports: { title: "ثبت گزارش روزانه" },
+    vehicles: { title: "پذیرش خودروی جدید" },
+    inventory: { title: "خودروهای موجود", count: data.vehicles.length },
+    search: { title: "جست‌وجوی خودرو", count: data.vehicles.length },
+    tasks: { title: "دستورکارها", count: data.actionCenter.tasks.length },
+    providers: { title: data.permissions.financialReview ? "بررسی کار بیرونی" : "کار بیرونی", count: data.actionCenter.blockedWork.length },
+    dossier: { title: dossier?.intake?.vehicleType?.label || dossier?.vehicle.label || "پرونده خودرو" },
+  };
 
   return <div className="capture-shell">
     <aside className={mobileOpen ? "capture-sidebar is-open" : "capture-sidebar"}>
@@ -476,17 +508,18 @@ export function OperationalCaptureWorkspace() {
     {mobileOpen ? <button type="button" className="capture-backdrop" aria-label="بستن منو" onClick={() => setMobileOpen(false)}/> : null}
 
     <div className="capture-content">
-      <header className="capture-topbar"><button type="button" className="mobile-menu" onClick={() => setMobileOpen(true)} aria-label="باز کردن منو"><Icon name="menu"/></button><div><small>فضای کاری</small><b>{data.role.label}</b></div>{data.role.id !== "ROLE-OPERATIONS" ? <button type="button" className="refresh-button" onClick={() => run(() => refresh("اطلاعات به‌روز شد"))} disabled={busy}><Icon name="refresh"/> به‌روزرسانی</button> : null}</header>
+      <header className="capture-topbar"><button type="button" className="mobile-menu" onClick={() => setMobileOpen(true)} aria-label="باز کردن منو"><Icon name="menu"/></button><div><small>{topbarMeta[tab].count == null ? data.role.label : `${fa.format(topbarMeta[tab].count)} مورد`}</small><b>{topbarMeta[tab].title}</b></div><Status tone={isOnline ? "neutral" : "danger"}>{isOnline ? "همگام" : "آفلاین"}</Status>{data.role.id !== "ROLE-OPERATIONS" ? <button type="button" className="refresh-button" onClick={() => run(() => refresh("اطلاعات به‌روز شد"))} disabled={busy}><Icon name="refresh"/> به‌روزرسانی</button> : null}</header>
 
-      {data.role.id !== "ROLE-FINANCE" && data.vehicles.length && !["vehicles", "search", "dossier"].includes(tab) ? <section className="vehicle-context"><span className="context-car"><Icon name="car"/></span><label><small>خودروی انتخاب‌شده</small><select aria-label="انتخاب خودرو" value={vehicleKey} onChange={(event) => { const next = data.vehicles.find((vehicle) => vehicle.vehicleKey === event.target.value); setVehicleKey(event.target.value); setCycleKey(next?.cycles.find((cycle) => cycle.status === "فعال")?.cycleKey || next?.cycles[0]?.cycleKey || ""); }}><option value="">یک خودرو انتخاب کنید</option>{data.vehicles.map((vehicle) => <option value={vehicle.vehicleKey} key={vehicle.vehicleKey}>{vehicle.label}</option>)}</select></label>{data.role.id !== "ROLE-OPERATIONS" ? <label><small>پرونده فعال</small><select aria-label="انتخاب پرونده فعال" value={selectedCycle?.cycleKey || ""} onChange={(event) => setCycleKey(event.target.value)}>{selectedVehicle?.cycles.map((cycle) => <option value={cycle.cycleKey} key={cycle.cycleKey}>{cycle.label}</option>)}</select></label> : null}<span className="context-state"><small>وضعیت جاری</small><b>{dossier?.currentStatus || selectedVehicle?.currentStatus || "در حال بررسی"}</b></span><button type="button" onClick={() => openDossier(vehicleKey, selectedCycle?.cycleKey || cycleKey, tab)}>باز کردن پرونده</button><a className="parts-route" href={contextHref("/r1-g02-v1", vehicleKey, selectedCycle?.cycleKey || cycleKey)}>دریافت، نصب و برگشت قطعه</a></section> : null}
+      {data.role.id !== "ROLE-FINANCE" && data.vehicles.length && ["tasks", "providers"].includes(tab) ? <section className="vehicle-context"><span className="context-car"><Icon name="car"/></span><label><small>فیلتر خودرو</small><select aria-label="فیلتر خودرو" value={vehicleKey} onChange={(event) => { const next = data.vehicles.find((vehicle) => vehicle.vehicleKey === event.target.value); setVehicleKey(event.target.value); setCycleKey(next?.cycles.find((cycle) => cycle.status === "فعال")?.cycleKey || next?.cycles[0]?.cycleKey || ""); }}><option value="">همه خودروها</option>{data.vehicles.map((vehicle) => <option value={vehicle.vehicleKey} key={vehicle.vehicleKey}>{vehicle.label}</option>)}</select></label>{data.role.id !== "ROLE-OPERATIONS" ? <label><small>پرونده فعال</small><select aria-label="انتخاب پرونده فعال" value={selectedCycle?.cycleKey || ""} onChange={(event) => setCycleKey(event.target.value)}>{selectedVehicle?.cycles.map((cycle) => <option value={cycle.cycleKey} key={cycle.cycleKey}>{cycle.label}</option>)}</select></label> : null}<span className="context-state"><small>وضعیت جاری</small><b>{dossier?.currentStatus || selectedVehicle?.currentStatus || "همه خودروها"}</b></span><button type="button" onClick={() => openDossier(vehicleKey, selectedCycle?.cycleKey || cycleKey, tab)}>باز کردن پرونده</button></section> : null}
 
       {message ? <div className={message.error ? "capture-message is-error" : "capture-message"} role={message.error ? "alert" : "status"}><Icon name={message.error ? "alert" : "check"}/><span>{message.text}</span><button type="button" onClick={() => setMessage(null)}>×</button></div> : null}
 
       <main className="capture-main">
-        {tab === "actions" ? <ActionCenter data={data} onOpen={(vehicle, cycle) => openDossier(vehicle, cycle, "actions")} onOpenTask={openTask} /> : null}
+        {tab === "actions" ? <ActionCenter data={data} onOpen={(vehicle, cycle) => openDossier(vehicle, cycle, "actions")} onOpenTask={openTask} onViewAll={() => selectTab("inventory")} /> : null}
         {tab === "reports" ? <QuickReports data={data} disabled={busy} run={run} refreshWorkspace={refresh}/> : null}
         {tab === "vehicles" ? <VehicleIntake key={intakeSession} disabled={busy} onCreated={(vehicle) => run(async () => { await refresh(); openDossier(vehicle.vehicleKey, vehicle.cycles[0].cycleKey, "vehicles"); })} onReturn={() => selectTab("actions")} /> : null}
-        {tab === "search" ? <VehicleSearch state={searchState} setState={setSearchState} onOpen={(vehicle, cycle) => openDossier(vehicle, cycle, "search")}/> : null}
+        {tab === "inventory" ? <VehicleInventoryPage vehicles={data.vehicles} onOpen={(vehicle, cycle) => openDossier(vehicle, cycle, "inventory")}/> : null}
+        {tab === "search" ? <VehicleSearch state={searchState} setState={setSearchState} vehicles={data.vehicles} onOpen={(vehicle, cycle) => openDossier(vehicle, cycle, "search")}/> : null}
         {tab === "tasks" ? <TaskDesk data={data} disabled={busy} vehicle={selectedVehicle} cycle={selectedCycle} focusedTaskKey={focusedTaskKey} run={run} refresh={refresh} /> : null}
         {tab === "providers" ? <ProviderDesk data={data} disabled={busy} vehicle={selectedVehicle} cycle={selectedCycle} run={run} refresh={refresh} onCreated={() => setTab("dossier")} /> : null}
         {tab === "dossier" ? <VehicleDossier dossier={dossier} loading={!dossier} onOpenTask={openTask} canIntake={data.permissions.intake} canArchive={data.permissions.archiveVehicle} canRecordProviderWork={data.permissions.recordProviderWork} canManageEvidence={data.permissions.manageEvidence} onRecordProviderWork={() => setTab("providers")} disabled={busy} run={run} refresh={refresh} vehicles={data.vehicles} onSelectVehicle={(vehicle, cycle) => openDossier(vehicle, cycle, dossierReturnTab)} onBack={() => selectTab(dossierReturnTab)} /> : null}
@@ -495,7 +528,44 @@ export function OperationalCaptureWorkspace() {
   </div>;
 }
 
-function ActionCenter({ data, onOpen, onOpenTask }: { data: WorkspaceData; onOpen: (vehicle: string, cycle: string) => void; onOpenTask: (task: Task) => void }) {
+function VehicleInventoryGrid({ vehicles, onOpen, compact = false }: { vehicles: VehicleOption[]; onOpen: (vehicle: string, cycle: string) => void; compact?: boolean }) {
+  return vehicles.length ? <div className={`inventory-grid${compact ? " is-compact" : ""}`}>{vehicles.map((vehicle) => {
+    const cycle = vehicle.cycles[0];
+    if (!cycle) return null;
+    const urgent = Number(vehicle.urgentActionCount || 0) > 0;
+    return <button type="button" className={urgent ? "is-urgent" : ""} key={vehicle.vehicleKey} onClick={() => onOpen(vehicle.vehicleKey, cycle.cycleKey)}>
+      {vehicle.thumbnailHref ? <Image src={vehicle.thumbnailHref} alt="" width={72} height={56} unoptimized loading="lazy" decoding="async"/> : <span className="inventory-thumb"><Icon name="car"/></span>}
+      <span className="inventory-card-copy"><b>{vehicle.name || vehicle.label}</b><small>{vehicle.modelYear ? `مدل ${fa.format(vehicle.modelYear)}` : "مدل ثبت نشده"} · <i className="color-swatch" style={{ background: vehicleColorSwatch(vehicle.colorCode, vehicle.color) }}/>{vehicle.color || "رنگ ثبت نشده"}</small><small>{compactPlate(vehicle.plate)} · {fa.format(daysPresent(cycle.openedOn))} روز حضور</small><span><Status tone={urgent ? "danger" : "neutral"}>{vehicle.currentStatus}</Status><em>{fa.format(vehicle.openActionCount || 0)} اقدام باز</em></span></span>
+    </button>;
+  })}</div> : <Empty>خودروی فعال و موجودی ثبت نشده است.</Empty>;
+}
+
+function VehicleInventoryPage({ vehicles, onOpen }: { vehicles: VehicleOption[]; onOpen: (vehicle: string, cycle: string) => void }) {
+  const [query, setQuery] = useState("");
+  const [type, setType] = useState("");
+  const [year, setYear] = useState("");
+  const [color, setColor] = useState("");
+  const [status, setStatus] = useState("");
+  const [presence, setPresence] = useState("");
+  const [sort, setSort] = useState<"presence" | "entry" | "status">("presence");
+  const options = (values: Array<string | number | null | undefined>) => [...new Set(values.filter((value): value is string | number => value != null && String(value).trim() !== ""))];
+  const filtered = vehicles.filter((vehicle) => {
+    const cycle = vehicle.cycles[0];
+    const haystack = `${vehicle.name || ""} ${vehicle.label} ${vehicle.vin || ""} ${vehicle.plate || ""}`.toUpperCase();
+    const days = cycle ? daysPresent(cycle.openedOn) : 0;
+    return (!query.trim() || haystack.includes(query.trim().toUpperCase()))
+      && (!type || (vehicle.name || "") === type)
+      && (!year || String(vehicle.modelYear || "") === year)
+      && (!color || vehicle.color === color)
+      && (!status || vehicle.currentStatus === status)
+      && (!presence || (presence === "week" ? days <= 7 : presence === "month" ? days > 7 && days <= 30 : days > 30));
+  }).sort((left, right) => sort === "status" ? left.currentStatus.localeCompare(right.currentStatus, "fa")
+    : sort === "entry" ? String(right.cycles[0]?.openedOn || "").localeCompare(String(left.cycles[0]?.openedOn || ""))
+      : daysPresent(right.cycles[0]?.openedOn || "") - daysPresent(left.cycles[0]?.openedOn || ""));
+  return <div className="screen-stack inventory-page"><div className="page-title"><h1>خودروهای موجود</h1><p>{fa.format(vehicles.length)} خودروی فعال در دوره جاری</p></div><section className="inventory-toolbar"><label className="inventory-search"><span>جست‌وجو</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="VIN، پلاک یا نوع خودرو"/></label><label><span>نوع / مدل</span><select value={type} onChange={(event) => setType(event.target.value)}><option value="">همه</option>{options(vehicles.map((item) => item.name)).map((item) => <option key={item} value={String(item)}>{item}</option>)}</select></label><label><span>سال</span><select value={year} onChange={(event) => setYear(event.target.value)}><option value="">همه</option>{options(vehicles.map((item) => item.modelYear)).map((item) => <option key={item} value={String(item)}>{fa.format(Number(item))}</option>)}</select></label><label><span>رنگ</span><select value={color} onChange={(event) => setColor(event.target.value)}><option value="">همه</option>{options(vehicles.map((item) => item.color)).map((item) => <option key={item} value={String(item)}>{item}</option>)}</select></label><label><span>وضعیت</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="">همه</option>{options(vehicles.map((item) => item.currentStatus)).map((item) => <option key={item} value={String(item)}>{item}</option>)}</select></label><label><span>مدت حضور</span><select value={presence} onChange={(event) => setPresence(event.target.value)}><option value="">همه</option><option value="week">تا ۷ روز</option><option value="month">۸ تا ۳۰ روز</option><option value="older">بیش از ۳۰ روز</option></select></label><label><span>مرتب‌سازی</span><select value={sort} onChange={(event) => setSort(event.target.value as typeof sort)}><option value="presence">مدت حضور</option><option value="entry">تاریخ ورود</option><option value="status">وضعیت</option></select></label></section><Panel title={`${fa.format(filtered.length)} خودرو`}><VehicleInventoryGrid vehicles={filtered} onOpen={onOpen}/></Panel></div>;
+}
+
+function ActionCenter({ data, onOpen, onOpenTask, onViewAll }: { data: WorkspaceData; onOpen: (vehicle: string, cycle: string) => void; onOpenTask: (task: Task) => void; onViewAll: () => void }) {
   const center = data.actionCenter;
   const [inventoryOpen, setInventoryOpen] = useState(false);
   const [inventorySort, setInventorySort] = useState<"presence" | "entry" | "status">("presence");
@@ -511,7 +581,7 @@ function ActionCenter({ data, onOpen, onOpenTask }: { data: WorkspaceData; onOpe
     : inventorySort === "entry"
       ? String(right.cycles[0]?.openedOn || "").localeCompare(String(left.cycles[0]?.openedOn || ""))
       : daysPresent(right.cycles[0]?.openedOn || "") - daysPresent(left.cycles[0]?.openedOn || ""));
-  const inventory = <section className="vehicle-inventory"><button type="button" className="collapsible-heading" aria-expanded={inventoryOpen} onClick={() => setInventoryOpen((value) => !value)}><span><b>موجودی خودروها</b><small>{fa.format(data.vehicles.length)} خودروی فعال و موجود</small></span><b aria-hidden="true">{inventoryOpen ? "−" : "+"}</b></button>{inventoryOpen ? data.vehicles.length ? <><label className="inventory-sort"><span>مرتب‌سازی</span><select value={inventorySort} onChange={(event) => setInventorySort(event.target.value as typeof inventorySort)}><option value="presence">مدت حضور</option><option value="entry">تاریخ ورود</option><option value="status">وضعیت</option></select></label><div className="inventory-grid">{sortedInventory.map((vehicle) => { const cycle = vehicle.cycles[0]; const urgent = Number(vehicle.urgentActionCount || 0) > 0; return <button type="button" className={urgent ? "is-urgent" : ""} key={vehicle.vehicleKey} onClick={() => onOpen(vehicle.vehicleKey, cycle.cycleKey)}>{vehicle.thumbnailHref ? <Image src={vehicle.thumbnailHref} alt="" width={72} height={56} unoptimized/> : <span className="inventory-thumb"><Icon name="car"/></span>}<span className="inventory-card-copy"><b>{vehicle.name || vehicle.label}</b><small>{compactPlate(vehicle.plate)}</small><small>ورود {formatJalaliDateTime(`${cycle.openedOn}T12:00:00+03:30`).split(" ").slice(0, 3).join(" ")} · {fa.format(daysPresent(cycle.openedOn))} روز حضور</small><span><Status tone={urgent ? "danger" : "neutral"}>{vehicle.currentStatus}</Status><em>{fa.format(vehicle.openActionCount || 0)} اقدام باز</em></span></span></button>; })}</div></> : <Empty>خودروی فعال و موجودی ثبت نشده است.</Empty> : null}</section>;
+  const inventory = <section className="vehicle-inventory"><button type="button" className="collapsible-heading" aria-expanded={inventoryOpen} onClick={() => setInventoryOpen((value) => !value)}><span><b>موجودی خودروها</b><small>{fa.format(data.vehicles.length)} خودروی فعال و موجود</small></span><b aria-hidden="true">{inventoryOpen ? "−" : "+"}</b></button>{inventoryOpen ? <><div className="inventory-summary-actions"><label className="inventory-sort"><span>مرتب‌سازی</span><select value={inventorySort} onChange={(event) => setInventorySort(event.target.value as typeof inventorySort)}><option value="presence">مدت حضور</option><option value="entry">تاریخ ورود</option><option value="status">وضعیت</option></select></label><button type="button" className="secondary" onClick={onViewAll}>مشاهده همه</button></div><VehicleInventoryGrid vehicles={sortedInventory.slice(0, 6)} onOpen={onOpen} compact/></> : null}</section>;
   return <div className="screen-stack"><div className="page-title"><span>امروز در یک نگاه</span><h1>مرکز اقدام {data.role.label}</h1><p>کارهایی که به تصمیم یا پیگیری شما نیاز دارند، بدون نمایش اطلاعات خارج از دسترسی.</p></div><section className="metric-grid">{cards.map((card) => <article key={card.label} className={card.tone}><small>{card.label}</small><b>{fa.format(card.value)}</b><span>{card.value ? "نیازمند اقدام" : "مورد بازی نیست"}</span></article>)}</section><div className="dashboard-grid"><Panel title={data.role.id === "ROLE-TECH-ASSIGNED" ? "دستورکارهای واگذارشده" : "خودروهای نیازمند اقدام"} subtitle="از این فهرست مستقیماً وارد پرونده شوید">{data.role.id === "ROLE-TECH-ASSIGNED" ? <TaskList tasks={center.tasks} onOpen={onOpenTask} /> : <>{actionContent}{inventory}</>}</Panel><Panel title="موعدهای نزدیک و عقب‌افتاده" subtitle="اولویت با موعدهای گذشته است">{center.overdue.length ? <TaskList tasks={center.overdue} onOpen={onOpenTask}/> : <Empty>موعد عقب‌افتاده‌ای در محدوده شما نیست.</Empty>}</Panel></div>{data.permissions.reviewWork && center.pendingReviews.length ? <Panel title="نتایج منتظر بررسی" subtitle="برای تأیید یا بازگشت، دستورکار را باز کنید"><TaskList tasks={center.pendingReviews} onOpen={onOpenTask}/></Panel> : null}{center.blockedWork.length ? <Panel title="نیازمند بررسی مالی" subtitle="کار انجام شده است اما مبلغ آن هنوز معلوم نیست"><ProviderList items={center.blockedWork} financial={data.permissions.financialReview}/></Panel> : null}</div>;
 }
 
@@ -555,7 +625,7 @@ function QuickReports({ data, disabled, run, refreshWorkspace }: { data: Workspa
   return <div className="screen-stack"><div className="page-title"><span>ثبت سریع و ماندگار</span><h1>گزارش روزانه</h1><p>گزارش را فوراً ثبت کنید؛ اتصال به خودرو، همکار یا دستورکار را می‌توانید بعداً کامل کنید.</p></div><Panel title="ثبت گزارش جدید" subtitle="تاریخ شمسی؛ ساعت و اتصال اختیاری است"><form className="capture-form grid-form" onSubmit={(event) => { event.preventDefault(); const formElement = event.currentTarget; void run(() => create(formElement)); }}><PersianDateTimeField name="reportDate" label="تاریخ گزارش" initial={new Date()} optionalTime/><label className="wide"><span>شرح گزارش</span><textarea name="text" rows={5} required minLength={2} placeholder="شرح کوتاه و روشن فعالیت یا اتفاق امروز"/></label><AudioRecorder file={audio} onChange={setAudio}/><MultiFileField name="reportFiles" label="عکس، فیلم، PDF یا فایل مجاز (اختیاری)" accept="image/jpeg,image/png,image/webp,image/heic,video/mp4,video/webm,video/quicktime,audio/webm,audio/mpeg,audio/mp4,application/pdf" files={files} onChange={setFiles} hint="چند فایل را می‌توانید هم‌زمان انتخاب کنید."/>{error ? <div className="wide" role="alert">{error}</div> : null}<button className="primary wide sticky-submit" disabled={disabled}><Icon name="check"/> ثبت سریع گزارش</button></form></Panel><Panel title="گزارش‌های تکمیل‌نشده" subtitle="گزارش بدون اتصال از بین نمی‌رود و بعداً قابل تکمیل است">{incomplete.length ? <div className="report-list">{incomplete.map((report) => <article key={report.reportKey}><header><Status tone="warning">{report.status}</Status><time>{formatJalaliDateTime(report.occurredAt || `${report.businessDate}T12:00:00+03:30`)}</time></header><p>{report.text}</p>{report.files.length ? <div className="report-files">{report.files.map((file) => <a key={file.fileKey} href={file.downloadHref} target="_blank" rel="noreferrer">{file.fileName}</a>)}</div> : null}<ReportLinker report={report} data={data} disabled={disabled} run={run} reload={loadReports}/></article>)}</div> : <Empty>گزارش تکمیل‌نشده‌ای وجود ندارد.</Empty>}</Panel><Panel title="گزارش‌های اخیر" subtitle="ثبت‌ها پس از تازه‌سازی و ورود دوباره باقی می‌مانند">{reports.length ? <div className="compact-list">{reports.slice(0, 20).map((report) => <article key={report.reportKey}><span className="list-icon"><Icon name="file"/></span><span><b>{report.text}</b><small>{formatJalaliDateTime(report.occurredAt || `${report.businessDate}T12:00:00+03:30`)}</small></span><Status tone={report.status === "تکمیل‌شده" ? "good" : "warning"}>{report.status}</Status></article>)}</div> : <Empty>هنوز گزارشی ثبت نشده است.</Empty>}</Panel></div>;
 }
 
-function VehicleSearch({ state, setState, onOpen, compact = false }: { state: SearchState; setState: (value: SearchState | ((current: SearchState) => SearchState)) => void; onOpen: (vehicle: string, cycle: string) => void; compact?: boolean }) {
+function VehicleSearch({ state, setState, vehicles, onOpen, compact = false }: { state: SearchState; setState: (value: SearchState | ((current: SearchState) => SearchState)) => void; vehicles: VehicleOption[]; onOpen: (vehicle: string, cycle: string) => void; compact?: boolean }) {
   const [searching, setSearching] = useState(false);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -589,7 +659,7 @@ function VehicleSearch({ state, setState, onOpen, compact = false }: { state: Se
     </form>
     {searching ? <div className="search-state" role="status"><span className="loading-ring"/>در حال جست‌وجوی خودروهای فعال…</div> : null}
     {state.error ? <div className="search-state is-error" role="alert">{state.error}</div> : null}
-    {state.result?.length ? <div className="search-cards">{state.result.map((vehicle) => <button type="button" key={vehicle.vehicleKey} onClick={() => onOpen(vehicle.vehicleKey, vehicle.cycles[0].cycleKey)}><span className="list-icon"><Icon name="car"/></span><span><b>{vehicle.name || vehicle.label}</b><small dir="ltr">{vehicle.vin ? vehicle.vin.toUpperCase() : vehicle.currentStatus}</small><em>{compactPlate(vehicle.plate)}</em></span><Status>{vehicle.currentStatus}</Status></button>)}</div> : state.result ? <Empty>خودروی فعال و موجودی با این مشخصات پیدا نشد.</Empty> : null}
+    {state.result?.length ? <VehicleInventoryGrid vehicles={state.result} onOpen={onOpen} compact/> : state.result ? <Empty>خودروی فعال و موجودی با این مشخصات پیدا نشد.</Empty> : <div className="search-default-inventory"><b>همه خودروهای فعال</b><VehicleInventoryGrid vehicles={compact ? vehicles.slice(0, 6) : vehicles} onOpen={onOpen} compact/></div>}
   </Panel>;
   return compact ? content : <div className="screen-stack"><div className="page-title"><span>پرونده جاری، بدون اختلاط تاریخچه</span><h1>جست‌وجوی خودرو</h1><p>VIN، هر بخش پلاک یا نوع خودرو را جست‌وجو کنید؛ بازگشت از پرونده، همین فیلتر و نتیجه را حفظ می‌کند.</p></div>{content}</div>;
 }
@@ -597,12 +667,16 @@ function VehicleSearch({ state, setState, onOpen, compact = false }: { state: Se
 function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; onCreated: (vehicle: VehicleOption) => void; onReturn: () => void }) {
   const formRef = useRef<HTMLFormElement>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeUploads = useRef(new Set<string>());
   const finalized = useRef(false);
   const draftReady = useRef(false);
+  const latestDraft = useRef<IntakeDraft | null>(null);
+  const postCreateEditKey = useRef<string | null>(null);
   const [error, setError] = useState("");
   const [media, setMedia] = useState<IntakeMediaItem[]>([]);
   const [audio, setAudio] = useState<File | null>(null);
   const [description, setDescription] = useState("");
+  const [restoredOpenedAt, setRestoredOpenedAt] = useState("");
   const [vehicleType, setVehicleType] = useState("");
   const [selectedDocuments, setSelectedDocuments] = useState<Set<string>>(new Set());
   const [selectedBelongings, setSelectedBelongings] = useState<Set<string>>(new Set());
@@ -616,7 +690,7 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
   const [openPhotoGroup, setOpenPhotoGroup] = useState<PhotoGroupKey | null>(null);
   const [openMedia, setOpenMedia] = useState<string | null>(null);
   const [draftCandidate, setDraftCandidate] = useState<IntakeDraft | null>(null);
-  const [draftStatus, setDraftStatus] = useState<"saved" | "offline" | "syncing">(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "saved");
+  const [draftStatus, setDraftStatus] = useState<"saved" | "offline" | "syncing" | "error">(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "saved");
   const [submissionKey, setSubmissionKey] = useState(() => crypto.randomUUID());
   const [serverResult, setServerResult] = useState<{ intakeKey: string; vehicle: VehicleOption } | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -641,15 +715,23 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
   }, []);
   const scheduleDraft = () => {
     if (finalized.current || !draftReady.current) return;
+    if (serverResult && !submitting) postCreateEditKey.current = null;
+    const snapshot = draftValue();
+    latestDraft.current = snapshot;
     if (draftTimer.current) clearTimeout(draftTimer.current);
-    draftTimer.current = setTimeout(() => void persistDraft(draftValue()).catch(() => setDraftStatus("offline")), 550);
+    draftTimer.current = setTimeout(() => void persistDraft(snapshot).catch(() => setDraftStatus(navigator.onLine ? "error" : "offline")), 550);
   };
   useEffect(() => {
     void loadIntakeDraft().then((draft) => { if (draft) setDraftCandidate(draft); }).catch(() => undefined).finally(() => { draftReady.current = true; });
     const online = () => setDraftStatus("syncing");
     const offline = () => setDraftStatus("offline");
+    const flush = () => {
+      if (!finalized.current && latestDraft.current) void saveIntakeDraft(latestDraft.current).catch(() => undefined);
+    };
+    const flushWhenHidden = () => { if (document.visibilityState === "hidden") flush(); };
     window.addEventListener("online", online); window.addEventListener("offline", offline);
-    return () => { window.removeEventListener("online", online); window.removeEventListener("offline", offline); if (draftTimer.current) clearTimeout(draftTimer.current); };
+    window.addEventListener("pagehide", flush); document.addEventListener("visibilitychange", flushWhenHidden);
+    return () => { window.removeEventListener("online", online); window.removeEventListener("offline", offline); window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", flushWhenHidden); if (draftTimer.current) clearTimeout(draftTimer.current); };
   }, []);
   // State changes are the debounce trigger; scheduleDraft intentionally remains outside dependencies.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -658,9 +740,11 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
   const restoreDraft = () => {
     if (!draftCandidate) return;
     setSubmissionKey(draftCandidate.submissionKey); setVehicleType(draftCandidate.vehicleType); setDescription(draftCandidate.description);
+    setRestoredOpenedAt(draftCandidate.fields.openedAt || "");
     setSelectedDocuments(new Set(draftCandidate.documents)); setSelectedBelongings(new Set(draftCandidate.belongings));
     setDocumentFollowUps(new Set(draftCandidate.documentFollowUps)); setInsuranceExpiry(draftCandidate.insuranceExpiry);
-    setInspectionExpiry(draftCandidate.inspectionExpiry); setFuelPin(draftCandidate.fuelPin); setMedia(draftCandidate.media as IntakeMediaItem[]);
+    setInspectionExpiry(draftCandidate.inspectionExpiry); setFuelPin(draftCandidate.fuelPin); setMedia((draftCandidate.media as IntakeMediaItem[]).map((item) =>
+      ["preparing", "uploading", "verifying"].includes(item.status) ? { ...item, status: "queued", progress: 0, loadedBytes: 0, queueReason: navigator.onLine ? "concurrency" : "offline" } : item));
     setAudio(draftCandidate.audio || null);
     if (draftCandidate.serverResult) setServerResult(draftCandidate.serverResult as { intakeKey: string; vehicle: VehicleOption });
     requestAnimationFrame(() => {
@@ -704,34 +788,65 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
     }
   };
   const removeMediaItem = (category: string) => setMedia((current) => current.filter((item) => item.category !== category));
-  const markMedia = (localId: string, changes: Partial<IntakeMediaItem>) => setMedia((current) => current.map((item) => item.localId === localId ? { ...item, ...changes } : item));
-  const uploadPending = async (intakeKey: string, items: IntakeMediaItem[]) => {
+  const markMedia = useCallback((localId: string, changes: Partial<IntakeMediaItem>) => setMedia((current) => current.map((item) => item.localId === localId ? { ...item, ...changes } : item)), []);
+  const stageMedia = useCallback(async (item: IntakeMediaItem) => {
+    markMedia(item.localId, { status: "uploading", progress: 0, loadedBytes: 0, totalBytes: item.file.size, bytesPerSecond: null, etaSeconds: null, queueReason: null, error: "" });
+    try {
+      const staged = await stageIntakeFile({
+        submissionKey, uploadKey: item.idempotencyKey, file: item.file, mediaCategory: item.category,
+        durationSeconds: item.durationSeconds,
+      }, (progress: IntakeUploadProgress) => markMedia(item.localId, { status: progress.percent >= 100 ? "verifying" : "uploading", progress: progress.percent, loadedBytes: progress.loadedBytes, totalBytes: progress.totalBytes, bytesPerSecond: progress.bytesPerSecond, etaSeconds: progress.etaSeconds }));
+      markMedia(item.localId, { status: "verifying", progress: 100, loadedBytes: item.file.size, totalBytes: item.file.size });
+      if (!item.previewFile) throw new Error("پیش‌نمایش سبک فایل آماده نشده است");
+      await stageIntakeFile({
+        submissionKey, uploadKey: `${item.idempotencyKey}-${item.kind === "image" ? "thumbnail" : "poster"}`,
+        parentUploadKey: item.idempotencyKey, derivativeKind: item.kind === "image" ? "thumbnail" : "poster",
+        file: item.previewFile, mediaCategory: item.category,
+      }, () => undefined);
+      markMedia(item.localId, { status: "staged", progress: 100, stageKey: staged.stageKey, bytesPerSecond: null, etaSeconds: 0 });
+    } catch (caught) {
+      markMedia(item.localId, { status: "failed", error: caught instanceof Error ? caught.message : "آپلود کامل نشد", bytesPerSecond: null, etaSeconds: null });
+    }
+  }, [submissionKey, markMedia]);
+  useEffect(() => {
+    const setConnectivity = () => {
+      if (!navigator.onLine) {
+        setDraftStatus("offline");
+        setMedia((current) => current.map((item) => item.status === "queued" ? { ...item, queueReason: "offline" } : item));
+        return;
+      }
+      setDraftStatus("syncing");
+      setMedia((current) => current.map((item) => item.status === "queued" ? { ...item, queueReason: "concurrency" } : item));
+    };
+    window.addEventListener("online", setConnectivity);
+    window.addEventListener("offline", setConnectivity);
+    return () => { window.removeEventListener("online", setConnectivity); window.removeEventListener("offline", setConnectivity); };
+  }, []);
+  useEffect(() => {
+    if (!navigator.onLine) return;
+    const candidates = media.filter((item) => item.status === "queued" && !activeUploads.current.has(item.localId));
+    const available = Math.max(0, 2 - activeUploads.current.size);
+    for (const item of candidates.slice(0, available)) {
+      activeUploads.current.add(item.localId);
+      void stageMedia(item).finally(() => {
+        activeUploads.current.delete(item.localId);
+        setDraftStatus("saved");
+      });
+    }
+  }, [media, stageMedia]);
+  const finalizePending = async (intakeKey: string, items: IntakeMediaItem[]) => {
     for (const item of items.filter((entry) => entry.status !== "confirmed")) {
-      markMedia(item.localId, { status: "uploading", progress: 0, error: "" });
+      if (item.status !== "staged") throw new Error("آپلود فایل‌های الزامی هنوز کامل نشده است");
+      markMedia(item.localId, { status: "verifying", progress: 100 });
       try {
-        const payload = await uploadIntakeFile(intakeKey, item, (progress) => markMedia(item.localId, { status: "uploading", progress }));
-        markMedia(item.localId, { status: "verifying", progress: 100 });
-        await Promise.resolve();
+        const payload = await api<{ file: IntakeFile }>("/api/p0/operation-files/finalize", commandWithKey({ submissionKey, uploadKey: item.idempotencyKey, sourceKey: intakeKey }, `${item.idempotencyKey}-finalize`));
         markMedia(item.localId, { status: "confirmed", progress: 100, fileKey: payload.file.fileKey, downloadHref: payload.file.downloadHref });
       } catch (caught) {
-        markMedia(item.localId, { status: "failed", error: caught instanceof Error ? caught.message : "آپلود کامل نشد" });
+        markMedia(item.localId, { status: "failed", error: caught instanceof Error ? caught.message : "اتصال فایل به پذیرش کامل نشد" });
         throw caught;
       }
     }
   };
-  useEffect(() => {
-    const resumeUploads = () => {
-      if (!serverResult || submitting || !media.some((item) => ["queued", "failed"].includes(item.status))) return;
-      setDraftStatus("syncing");
-      void uploadPending(serverResult.intakeKey, media).then(() => setDraftStatus("saved")).catch((caught) => {
-        setError(caught instanceof Error ? caught.message : "ادامه آپلود کامل نشد");
-      });
-    };
-    window.addEventListener("online", resumeUploads);
-    return () => window.removeEventListener("online", resumeUploads);
-  // uploadPending uses the media snapshot listed above and is re-bound with that snapshot.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverResult, submitting, media]);
   const revealInvalid = (section: typeof openSection, message: string) => {
     setError(message); setInvalidSection(section); setOpenSection(section);
     requestAnimationFrame(() => document.querySelector(`.intake-form-card[data-section="${section}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" }));
@@ -752,6 +867,7 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
       if (!selectedDocuments.size) { revealInvalid("documents", "حداقل یک وضعیت برای مدارک دریافتی انتخاب کنید"); return; }
       if (!selectedBelongings.size) { revealInvalid("belongings", "حداقل یک وضعیت برای اقلام همراه انتخاب کنید"); return; }
       if (!media.some((item) => item.kind === "image" || item.kind === "video")) { revealInvalid("media", "حداقل یک عکس یا یک فیلم پذیرش الزامی است"); return; }
+      if (media.some((item) => !["staged", "confirmed"].includes(item.status))) { revealInvalid("media", "ابتدا آپلود فایل الزامی را کامل کنید؛ اطلاعات فرم حفظ شده است"); return; }
       if (selectedDocuments.has("fuel_card") && !/^\d{4}$/.test(toLatinDigits(fuelPin))) { revealInvalid("documents", "رمز کارت سوخت باید چهاررقمی باشد"); return; }
       if (selectedDocuments.has("technical_inspection") && !inspectionExpiry) { revealInvalid("documents", "تاریخ پایان معاینه فنی را ثبت کنید"); return; }
       const date = optionalTehranDate(form.get("openedAt"), "تاریخ ورود");
@@ -763,7 +879,8 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
         insuranceExpiresOn: selectedDocuments.has("insurance") && insuranceExpiry ? jalaliDateToIsoDate(insuranceExpiry, "تاریخ پایان بیمه‌نامه") : null,
         fuelCardPin: selectedDocuments.has("fuel_card") ? fuelPin : null,
         technicalInspectionExpiresOn: selectedDocuments.has("technical_inspection") ? jalaliDateToIsoDate(inspectionExpiry, "تاریخ پایان معاینه فنی") : null,
-        media: media.map((item) => ({ kind: item.kind, category: item.category, contentType: item.file.type, durationSeconds: item.durationSeconds })),
+        media: media.map((item) => ({ kind: item.kind, category: item.category, contentType: item.file.type,
+          durationSeconds: item.durationSeconds, sizeBytes: item.file.size, uploadKey: item.idempotencyKey })),
       };
       let payload = serverResult;
       if (!payload) {
@@ -778,9 +895,14 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
         }
         setServerResult(payload);
         await persistDraft({ ...draftValue(formFields()), serverResult: payload });
+      } else {
+        const editKey = postCreateEditKey.current || crypto.randomUUID();
+        postCreateEditKey.current = editKey;
+        await api(`/api/p0/vehicle-intakes/${encodeURIComponent(payload.intakeKey)}`, commandWithKey(requestBody, editKey));
       }
-      await uploadPending(payload.intakeKey, media);
-      if (audio) await uploadOperationFiles("vehicle_intake", payload.intakeKey, [{ file: audio, mediaCategory: "intake_audio" }]);
+      await finalizePending(payload.intakeKey, media);
+      if (audio) await uploadOperationFiles("vehicle_intake", payload.intakeKey, [{ file: audio, mediaCategory: "intake_audio",
+        submissionKey, idempotencyKey: `${submissionKey}-audio` }]);
       finalized.current = true;
       if (draftTimer.current) clearTimeout(draftTimer.current);
       await deleteIntakeDraft();
@@ -793,19 +915,22 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
   };
   if (success) return <div className="screen-stack"><section className="intake-success"><span><Icon name="check"/></span><h1>پذیرش خودرو با موفقیت ثبت شد</h1><p>{success.name || success.label} · {compactPlate(success.plate)}</p><div><button type="button" className="primary" onClick={() => onCreated(success)}>مشاهده پرونده</button><button type="button" className="secondary" onClick={() => window.location.reload()}>پذیرش خودروی جدید</button><button type="button" className="secondary" onClick={onReturn}>بازگشت به مرکز اقدام</button></div></section></div>;
   return <div className="screen-stack">
-    <div className="page-title"><span>فرم مستقل و امن</span><h1>پذیرش خودروی جدید</h1><p>این مسیر همیشه یک فرم تازه باز می‌کند و پارامترهای خودروی قبلی را نادیده می‌گیرد.</p></div>
-    <div className={`draft-status ${draftStatus}`} role="status"><span>{draftStatus === "offline" ? "آفلاین" : draftStatus === "syncing" ? "در حال همگام‌سازی" : "ذخیره شد"}</span><small>پیش‌نویس و فایل‌های ارسال‌نشده روی همین دستگاه حفظ می‌شوند.</small></div>
+    <div className="page-title intake-page-title"><h1>پذیرش خودروی جدید</h1><p>اطلاعات خودرو و پذیرش را ثبت کنید</p></div>
+    <div className={`draft-status ${draftStatus}`} role="status"><span>{draftStatus === "offline" ? "آفلاین" : draftStatus === "syncing" ? "در حال همگام‌سازی" : draftStatus === "error" ? "خطای ذخیره" : "✓ ذخیره شد"}</span></div>
     {draftCandidate ? <section className="draft-resume"><div><b>پذیرش ناتمام پیدا شد</b><small>آخرین ذخیره: {formatJalaliDateTime(draftCandidate.savedAt)}</small></div><button type="button" className="primary" onClick={restoreDraft}>ادامه پذیرش ناتمام</button><button type="button" className="danger" onClick={() => void discardDraft()}>حذف پیش‌نویس</button></section> : null}
     <div className="intake-layout">
-      <Panel title="اطلاعات پذیرش" subtitle="پرونده فعال و دوره جاری پس از ثبت قطعی ساخته می‌شود">
+      <Panel title="اطلاعات پذیرش">
         <form ref={formRef} className="capture-form grid-form intake-create-form" noValidate onSubmit={create} onInput={scheduleDraft} onChange={scheduleDraft}>
+          <fieldset className="intake-form-fields" disabled={submitting}>
           <label><span>نوع خودرو</span><select name="vehicleType" required value={vehicleType} onChange={(event) => setVehicleType(event.target.value)}><option value="" disabled>انتخاب نوع خودرو</option>{VEHICLE_TYPE_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
           {vehicleType === "other" ? <label><span>نوع خودرو (سایر)</span><input name="otherVehicleType" required maxLength={160} placeholder="نوع خودرو را بنویسید"/></label> : null}
           <label><span>شماره VIN (اختیاری)</span><input name="vin" minLength={17} maxLength={17} dir="ltr" placeholder="Ex: IRJC918S1AH002255" onInput={(event) => { event.currentTarget.value = event.currentTarget.value.toUpperCase().replace(/[^A-Z0-9]/g, ""); }}/></label>
           <label><span>سال تولید</span><input name="year" required inputMode="numeric" pattern="[0-9۰-۹٠-٩]{4}" maxLength={4} onInput={(event) => { event.currentTarget.value = event.currentTarget.value.replace(/[^0-9۰-۹٠-٩]/g, "").slice(0, 4); }} placeholder="۱۴۰۳"/></label>
           <IranianPlateField/>
           <label><span>رنگ خودرو</span><select name="color" required defaultValue=""><option value="" disabled>انتخاب رنگ</option>{VEHICLE_COLOR_OPTIONS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
-          <PersianDateTimeField name="openedAt" label="تاریخ ورود" initial={new Date()} optionalTime/>
+          <PersianDateTimeField key={`openedAt:${submissionKey}`} name="openedAt" label="تاریخ ورود" initial={new Date()}
+            initialValue={restoredOpenedAt || undefined} initialTimeIncluded={/\s+\d{1,2}:\d{2}$/.test(toLatinDigits(restoredOpenedAt))}
+            optionalTime onValueChange={() => window.setTimeout(scheduleDraft, 0)}/>
           <section data-section="documents" className={`collapsible-form-section intake-form-card wide${invalidSection === "documents" ? " is-invalid" : ""}`}>
             <CollapsibleIntakeHeading title="مدارک دریافتی" summary={selectedDocuments.size ? `${fa.format(selectedDocuments.size)} گزینه ثبت شده` : "انتخاب حداقل یک گزینه الزامی است"} icon="file" open={openSection === "documents"} onToggle={() => setOpenSection(openSection === "documents" ? null : "documents")}/>
             {openSection === "documents" ? <div className="checklist-rows">{documents.map(([code,label]) => <article key={code} className={`checklist-row${selectedDocuments.has(code) ? " is-selected" : ""}`}>
@@ -822,16 +947,17 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
             {openSection === "belongings" ? <div className="checklist-rows">{belongings.map(([code,label]) => <article key={code} className={`checklist-row${selectedBelongings.has(code) ? " is-selected" : ""}`}><div className="checklist-row-main"><label><input type="checkbox" checked={selectedBelongings.has(code)} onChange={(event) => toggleExclusive(setSelectedBelongings, selectedBelongings, code, event.target.checked)}/><span>{label}</span></label></div></article>)}</div> : null}
           </section>
           <section data-section="media" className={`collapsible-form-section intake-form-card intake-media-accordion wide${invalidSection === "media" ? " is-invalid" : ""}`}>
-            <CollapsibleIntakeHeading title="عکس و فیلم پذیرش" summary={media.length ? `${fa.format(media.filter((item) => item.status === "confirmed").length)} از ${fa.format(media.length)} فایل ثبت شد` : "حداقل یک عکس یا یک فیلم الزامی است"} icon="file" open={openSection === "media"} onToggle={() => setOpenSection(openSection === "media" ? null : "media")}/>
+            <CollapsibleIntakeHeading title="عکس و فیلم پذیرش" summary={media.length ? `${fa.format(media.filter((item) => ["staged", "confirmed"].includes(item.status)).length)} از ${fa.format(media.length)} فایل آپلود شد` : "حداقل یک عکس یا یک فیلم الزامی است"} icon="file" open={openSection === "media"} onToggle={() => setOpenSection(openSection === "media" ? null : "media")}/>
             {openSection === "media" ? <div className="nested-media">
+              <p className="media-limits">عکس: حداکثر ۱۵ مگابایت · فیلم: حداکثر ۵۰ مگابایت و ۹۰ ثانیه · مجموع رسانه‌ها: حداکثر ۲۵۰ مگابایت</p>
               {openPhotoGroup && openMedia ? <div className="media-current-step">{INTAKE_PHOTO_GROUPS.find(([group]) => group === openPhotoGroup)?.[1]} ← {INTAKE_PHOTO_GROUPS.flatMap(([, , categories]) => categories).find(([category]) => category === openMedia)?.[1]}</div> : null}
               <button type="button" className="collapsible-heading nested" aria-expanded={openMediaGroup === "photos"} onClick={() => { const opening = openMediaGroup !== "photos"; setOpenMediaGroup(opening ? "photos" : null); setOpenPhotoGroup(null); setOpenMedia(null); }}><span><b>تصاویر</b><small>{fa.format(media.filter((item) => item.kind === "image").length)} عکس</small></span><b>{openMediaGroup === "photos" ? "−" : "+"}</b></button>
               {openMediaGroup === "photos" ? <div className="photo-groups">{INTAKE_PHOTO_GROUPS.map(([group, groupLabel, categories]) => <section className="photo-group" key={group}>
                 <button type="button" className="collapsible-heading media-level" aria-expanded={openPhotoGroup === group} onClick={() => { setOpenPhotoGroup(openPhotoGroup === group ? null : group); setOpenMedia(null); }}><span><b>{groupLabel}</b><small>{fa.format(media.filter((item) => categories.some(([category]) => item.category === category)).length)} تصویر</small></span><b>{openPhotoGroup === group ? "−" : "+"}</b></button>
-                {openPhotoGroup === group ? <div className="photo-categories">{categories.map(([category, label]) => <IntakeMediaSection key={category} category={category} label={label} kind="image" open={openMedia === category} item={media.find((item) => item.category === category) || null} onToggle={() => setOpenMedia(openMedia === category ? null : category)} onSelect={setMediaItem} onRemove={() => removeMediaItem(category)} onError={setError}/>)}</div> : null}
+                {openPhotoGroup === group ? <div className="photo-categories">{categories.map(([category, label]) => <IntakeMediaSection key={category} category={category} label={label} kind="image" open={openMedia === category} item={media.find((item) => item.category === category) || null} totalBytes={media.reduce((sum, entry) => sum + entry.file.size, 0)} onToggle={() => setOpenMedia(openMedia === category ? null : category)} onSelect={setMediaItem} onRemove={() => removeMediaItem(category)} onError={setError}/>)}</div> : null}
               </section>)}</div> : null}
               <button type="button" className="collapsible-heading nested" aria-expanded={openMediaGroup === "video"} onClick={() => { const opening = openMediaGroup !== "video"; setOpenMediaGroup(opening ? "video" : null); setOpenPhotoGroup(null); setOpenMedia(opening ? "intake_video" : null); }}><span><b>فیلم پذیرش</b><small>{media.some((item) => item.kind === "video") ? "فیلم انتخاب شده" : "حداکثر ۹۰ ثانیه"}</small></span><b>{openMediaGroup === "video" ? "−" : "+"}</b></button>
-              {openMediaGroup === "video" ? <IntakeMediaSection category="intake_video" label="انتخاب یا ضبط فیلم" kind="video" open={openMedia === "intake_video"} item={media.find((item) => item.category === "intake_video") || null} onToggle={() => setOpenMedia(openMedia === "intake_video" ? null : "intake_video")} onSelect={setMediaItem} onRemove={() => removeMediaItem("intake_video")} onError={setError}/> : null}
+              {openMediaGroup === "video" ? <IntakeMediaSection category="intake_video" label="فیلم پذیرش" kind="video" open={openMedia === "intake_video"} item={media.find((item) => item.category === "intake_video") || null} totalBytes={media.reduce((sum, entry) => sum + entry.file.size, 0)} onToggle={() => setOpenMedia(openMedia === "intake_video" ? null : "intake_video")} onSelect={setMediaItem} onRemove={() => removeMediaItem("intake_video")} onError={setError}/> : null}
             </div> : null}
           </section>
           <section className="collapsible-form-section intake-form-card intake-description-card wide">
@@ -841,9 +967,10 @@ function VehicleIntake({ disabled, onCreated, onReturn }: { disabled: boolean; o
               <AudioRecorder file={audio} onChange={setAudio} label="ضبط صدای توضیحات (اختیاری)"/>
             </div>
           </section>
+          </fieldset>
           {error ? <div className="wide form-error" role="alert">{error}</div> : null}
-          {media.some((item) => item.status === "failed") ? <div className="wide upload-failures">{media.filter((item) => item.status === "failed").map((item) => <span key={item.localId}><b>{item.file.name}</b><small>{item.error}</small><button type="button" className="secondary" onClick={() => { markMedia(item.localId, { status: "queued", error: "", progress: 0 }); if (serverResult) void uploadPending(serverResult.intakeKey, [{ ...item, status: "queued" }]); }}>تلاش مجدد</button><button type="button" className="danger" onClick={() => removeMediaItem(item.category)}>حذف فایل</button></span>)}</div> : null}
-          <button className="primary wide sticky-submit" disabled={disabled || submitting}>{submitting ? <><span className="button-spinner"/> در حال ثبت…</> : <><Icon name="check"/> ثبت و انتخاب خودرو</>}</button>
+          {media.some((item) => item.status === "failed") ? <div className="wide upload-failures">{media.filter((item) => item.status === "failed").map((item) => <span key={item.localId}><b>{item.file.name}</b><small>{item.error}</small><button type="button" className="secondary" onClick={() => markMedia(item.localId, { status: "queued", queueReason: navigator.onLine ? "concurrency" : "offline", error: "", progress: 0, loadedBytes: 0 })}>تلاش مجدد</button><button type="button" className="danger" onClick={() => removeMediaItem(item.category)}>حذف فایل</button></span>)}</div> : null}
+          <button className="primary wide sticky-submit" disabled={disabled || submitting || media.some((item) => ["preparing", "queued", "uploading", "verifying"].includes(item.status))}>{submitting ? <><span className="button-spinner"/> در حال ثبت…</> : media.some((item) => ["preparing", "queued", "uploading", "verifying"].includes(item.status)) ? "در انتظار تکمیل آپلود…" : <><Icon name="check"/> ثبت و انتخاب خودرو</>}</button>
           {error ? <button type="submit" className="secondary wide" disabled={submitting}>تلاش مجدد</button> : null}
         </form>
       </Panel>
@@ -922,11 +1049,209 @@ function ProviderDesk({ data, disabled, vehicle, cycle, run, refresh, onCreated 
   </div>;
 }
 
+function jalaliDateInput(value?: string | null) {
+  return value ? formatJalaliDateTime(`${value.slice(0, 10)}T12:00:00+03:30`).split(" ")[0] : "";
+}
+
+function colorCodeForLabel(value?: string | null) {
+  return VEHICLE_COLOR_OPTIONS.find(([, label]) => label === value)?.[0] || "other";
+}
+
+function IntakeEditDialog({ dossier, onClose, onSaved }: { dossier: Dossier; onClose: () => void; onSaved: () => Promise<void> }) {
+  const intake = dossier.intake!;
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [vehicleType, setVehicleType] = useState(intake.vehicleType?.code || "other");
+  const [documents, setDocuments] = useState(new Set(intake.documents.map((item) => item.code)));
+  const [belongings, setBelongings] = useState(new Set(intake.belongings.map((item) => item.code)));
+  const [followUps, setFollowUps] = useState(new Set(intake.documentFollowUps || []));
+  const [insuranceExpiry, setInsuranceExpiry] = useState(jalaliDateInput(intake.insuranceExpiresOn));
+  const [inspectionExpiry, setInspectionExpiry] = useState(jalaliDateInput(intake.technicalInspectionExpiresOn));
+  const [fuelPin, setFuelPin] = useState("");
+  const [description, setDescription] = useState(intake.description || "");
+  const [filesToDelete, setFilesToDelete] = useState(new Set<string>());
+  const [mediaCategory, setMediaCategory] = useState("front");
+  const [newMedia, setNewMedia] = useState<IntakeMediaItem[]>([]);
+  const submissionKey = useMemo(() => crypto.randomUUID(), []);
+  const saveKeyRef = useRef<string | null>(null);
+  const initialPlate = parseIranianPlateParts(dossier.vehicle.plate) || { serial: "", letter: "", middle: "", iranCode: "" };
+  const documentOptions = [["vehicle_card","کارت خودرو"],["green_title","برگ سبز"],["insurance","بیمه‌نامه"],["fuel_card","کارت سوخت"],["technical_inspection","معاینه فنی"],["contract","وکالت‌نامه یا مبایعه‌نامه"],["none","هیچ مدرکی دریافت نشد"]] as const;
+  const belongingOptions = [["main_key","کلید اصلی"],["spare_key","کلید یدک"],["remote","دزدگیر"],["spare_tire","لاستیک زاپاس"],["jack","جک"],["rod","میله"],["wheel_wrench","آچار چرخ"],["none","هیچ اقلامی دریافت نشد"]] as const;
+  const visualFiles = intake.files.filter((file) => file.contentType.startsWith("image/") || file.contentType.startsWith("video/"));
+  const mediaBusy = newMedia.some((item) => ["preparing", "uploading", "verifying"].includes(item.status));
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const close = () => { if (!dirty || window.confirm("تغییرات ذخیره‌نشده کنار گذاشته شود؟")) onClose(); };
+  const exclusive = (current: Set<string>, code: string, checked: boolean) => {
+    const next = new Set(current);
+    if (checked && code === "none") { next.clear(); next.add("none"); }
+    else if (checked) { next.delete("none"); next.add(code); }
+    else next.delete(code);
+    setDirty(true);
+    saveKeyRef.current = null;
+    return next;
+  };
+  const updateNewMedia = (localId: string, changes: Partial<IntakeMediaItem>) => setNewMedia((current) => current.map((item) => item.localId === localId ? { ...item, ...changes } : item));
+  const stageEditMedia = async (item: IntakeMediaItem) => {
+    updateNewMedia(item.localId, { status: "uploading", progress: 0, loadedBytes: 0, totalBytes: item.file.size, error: "" });
+    try {
+      const staged = await stageIntakeFile({ submissionKey, uploadKey: item.idempotencyKey, file: item.file,
+        mediaCategory: item.category, durationSeconds: item.durationSeconds }, (progress) => updateNewMedia(item.localId, {
+        status: progress.percent >= 100 ? "verifying" : "uploading", progress: progress.percent,
+        loadedBytes: progress.loadedBytes, totalBytes: progress.totalBytes,
+        bytesPerSecond: progress.bytesPerSecond, etaSeconds: progress.etaSeconds,
+      }));
+      if (!item.previewFile) throw new Error("پیش‌نمایش سبک فایل آماده نشده است");
+      await stageIntakeFile({ submissionKey, uploadKey: `${item.idempotencyKey}-${item.kind === "image" ? "thumbnail" : "poster"}`,
+        parentUploadKey: item.idempotencyKey, derivativeKind: item.kind === "image" ? "thumbnail" : "poster",
+        file: item.previewFile, mediaCategory: item.category }, () => undefined);
+      updateNewMedia(item.localId, { status: "staged", progress: 100, loadedBytes: item.file.size,
+        stageKey: staged.stageKey, bytesPerSecond: null, etaSeconds: 0 });
+    } catch (caught) {
+      updateNewMedia(item.localId, { status: "failed", error: caught instanceof Error ? caught.message : "آپلود کامل نشد",
+        bytesPerSecond: null, etaSeconds: null });
+    }
+  };
+  const removeNewMedia = (item: IntakeMediaItem) => {
+    if (["preparing", "uploading", "verifying"].includes(item.status)) return;
+    setNewMedia((current) => current.filter((entry) => entry.localId !== item.localId));
+    setFilesToDelete((current) => {
+      const next = new Set(current);
+      for (const existing of visualFiles.filter((entry) => entry.mediaCategory === item.category)) next.delete(existing.fileKey);
+      return next;
+    });
+    setDirty(true);
+    saveKeyRef.current = null;
+  };
+  const addMedia = async (file?: File) => {
+    if (!file) return;
+    const kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : null;
+    if (!kind) { setError("فقط عکس یا فیلم پذیرش انتخاب کنید"); return; }
+    const category = kind === "video" ? "intake_video" : mediaCategory;
+    const limit = kind === "image" ? INTAKE_PHOTO_MAX_BYTES : INTAKE_VIDEO_MAX_BYTES;
+    if (file.size < 1 || file.size > limit) { setError(kind === "image" ? "حجم عکس نباید بیشتر از ۱۵ مگابایت باشد" : "حجم فیلم نباید بیشتر از ۵۰ مگابایت باشد"); return; }
+    const activeBytes = visualFiles.filter((item) => !filesToDelete.has(item.fileKey) && item.mediaCategory !== category).reduce((sum, item) => sum + item.sizeBytes, 0);
+    const newBytes = newMedia.filter((item) => item.category !== category).reduce((sum, item) => sum + item.file.size, 0);
+    if (activeBytes + newBytes + file.size > INTAKE_TOTAL_MAX_BYTES) { setError("مجموع رسانه‌های پذیرش نباید بیشتر از ۲۵۰ مگابایت باشد"); return; }
+    const localId = crypto.randomUUID();
+    const uploadKey = crypto.randomUUID();
+    const item: IntakeMediaItem = { localId, idempotencyKey: uploadKey, category, kind, file, durationSeconds: null, status: "preparing", progress: 0, totalBytes: file.size, loadedBytes: 0 };
+    setDirty(true); saveKeyRef.current = null; setError(""); setNewMedia((current) => [...current.filter((entry) => entry.category !== category), item]);
+    setFilesToDelete((current) => new Set([...current, ...visualFiles.filter((entry) => entry.mediaCategory === category).map((entry) => entry.fileKey)]));
+    try {
+      const durationSeconds = kind === "video" ? await readVideoDuration(file) : null;
+      if (durationSeconds && durationSeconds > INTAKE_VIDEO_MAX_SECONDS) throw new Error("فیلم پذیرش نباید بیشتر از ۹۰ ثانیه باشد");
+      const previewFile = kind === "image" ? await createImageThumbnail(file) : await createVideoPoster(file);
+      const prepared = { ...item, durationSeconds, previewFile };
+      updateNewMedia(localId, { durationSeconds, previewFile });
+      await stageEditMedia(prepared);
+    } catch (caught) {
+      updateNewMedia(localId, { status: "failed", error: caught instanceof Error ? caught.message : "آپلود کامل نشد" });
+    }
+  };
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (saving) return;
+    if (!documents.size || !belongings.size) { setError("حداقل یک وضعیت برای مدارک و اقلام همراه انتخاب کنید"); return; }
+    if (newMedia.some((item) => item.status !== "staged" && item.status !== "confirmed")) { setError("آپلود رسانه جدید هنوز کامل نشده است"); return; }
+    const retainedVisualCount = visualFiles.filter((file) => !filesToDelete.has(file.fileKey)).length + newMedia.length;
+    if (retainedVisualCount < 1) { setError("حداقل یک عکس یا یک فیلم باید در پذیرش باقی بماند"); return; }
+    const form = new FormData(event.currentTarget);
+    setSaving(true); setError("");
+    try {
+      const date = optionalTehranDate(form.get("openedAtEdit"), "تاریخ ورود");
+      const body = {
+        vehicleType, otherVehicleType: form.get("otherVehicleType"), fullVin: form.get("vin"),
+        plate: iranianPlateValue(iranianPlatePartsFromForm(form, "editPlate")), modelYear: toLatinDigits(form.get("year")),
+        color: form.get("color"), ...date, documents: [...documents], belongings: [...belongings],
+        documentFollowUps: [...followUps], insuranceExpiresOn: documents.has("insurance") && insuranceExpiry ? jalaliDateToIsoDate(insuranceExpiry, "تاریخ پایان بیمه‌نامه") : null,
+        ...(documents.has("fuel_card") && fuelPin ? { fuelCardPin: fuelPin } : {}),
+        technicalInspectionExpiresOn: documents.has("technical_inspection") && inspectionExpiry ? jalaliDateToIsoDate(inspectionExpiry, "تاریخ پایان معاینه فنی") : null,
+        description,
+      };
+      const saveKey = saveKeyRef.current || crypto.randomUUID();
+      saveKeyRef.current = saveKey;
+      await api(`/api/p0/vehicle-intakes/${encodeURIComponent(intake.intakeKey)}`, commandWithKey(body, saveKey));
+      for (const item of newMedia) {
+        if (item.status === "confirmed") continue;
+        const result = await api<{ file: IntakeFile }>("/api/p0/operation-files/finalize", commandWithKey({ submissionKey, uploadKey: item.idempotencyKey, sourceKey: intake.intakeKey }, `${item.idempotencyKey}-finalize`));
+        updateNewMedia(item.localId, { status: "confirmed", fileKey: result.file.fileKey, downloadHref: result.file.downloadHref });
+      }
+      for (const fileKey of filesToDelete) await api(`/api/p0/operation-files/${encodeURIComponent(fileKey)}/delete`,
+        commandWithKey({ reason: "جایگزینی یا حذف رسانه در ویرایش پذیرش" }, `intake-media-delete-${fileKey}`));
+      setDirty(false);
+      saveKeyRef.current = null;
+      await onSaved();
+      onClose();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "ذخیره ویرایش کامل نشد");
+    } finally { setSaving(false); }
+  };
+  return <div className="full-screen-editor-backdrop"><section className="full-screen-editor" role="dialog" aria-modal="true" aria-label="ویرایش اطلاعات پذیرش"><header><div><small>دوره جاری</small><h2>ویرایش اطلاعات پذیرش</h2></div><button type="button" className="dialog-close" onClick={close}>×</button></header><form className="capture-form grid-form intake-edit-form" onSubmit={save} onChange={() => { setDirty(true); saveKeyRef.current = null; }}><fieldset className="intake-form-fields" disabled={saving}>
+    <label><span>نوع خودرو</span><select name="vehicleType" required value={vehicleType} onChange={(event) => setVehicleType(event.target.value)}>{VEHICLE_TYPE_OPTIONS.map(([code,label]) => <option value={code} key={code}>{label}</option>)}</select></label>
+    {vehicleType === "other" ? <label><span>نوع خودرو (سایر)</span><input name="otherVehicleType" required defaultValue={intake.vehicleType?.label || dossier.vehicle.label}/></label> : null}
+    <label><span>شماره VIN (اختیاری)</span><input name="vin" dir="ltr" minLength={17} maxLength={17} defaultValue={dossier.vehicle.vin || ""} placeholder="Ex: IRJC918S1AH002255" onInput={(event) => { event.currentTarget.value = event.currentTarget.value.toUpperCase().replace(/[^A-Z0-9]/g, ""); }}/></label>
+    <label><span>سال تولید</span><input name="year" required inputMode="numeric" pattern="[0-9۰-۹٠-٩]{4}" maxLength={4} defaultValue={dossier.vehicle.modelYear || ""}/></label>
+    <IranianPlateField prefix="editPlate" initial={initialPlate}/>
+    <label><span>رنگ خودرو</span><select name="color" required defaultValue={colorCodeForLabel(dossier.vehicle.color)}>{VEHICLE_COLOR_OPTIONS.map(([code,label]) => <option value={code} key={code}>{label}</option>)}</select></label>
+    <PersianDateTimeField name="openedAtEdit" label="تاریخ و ساعت ورود" initial={intake.occurredAt || `${intake.businessDate}T12:00:00+03:30`}
+      initialTimeIncluded={intake.timeProvided} optionalTime/>
+    <fieldset className="checklist edit-checklist wide"><legend>مدارک دریافتی</legend>{documentOptions.map(([code,label]) => <div className="edit-checklist-row" key={code}><div className="edit-checklist-main"><label><input type="checkbox" checked={documents.has(code)} onChange={(event) => setDocuments(exclusive(documents, code, event.target.checked))}/><span>{label}</span></label>{code !== "none" ? <button type="button" className={`follow-up-toggle${followUps.has(code) ? " is-active" : ""}`} onClick={() => { const next = new Set(followUps); if (next.has(code)) next.delete(code); else next.add(code); setFollowUps(next); setDirty(true); saveKeyRef.current = null; }}>{followUps.has(code) ? "− پیگیری" : "+ پیگیری"}</button> : null}</div>{documents.has(code) && code === "insurance" ? <PersianDateTimeField name="insuranceEdit" label="تاریخ پایان بیمه‌نامه" initial={intake.insuranceExpiresOn || new Date()} initialValue={insuranceExpiry || undefined} dateOnly required={false} startEmpty={!insuranceExpiry} onValueChange={setInsuranceExpiry}/> : null}{documents.has(code) && code === "fuel_card" ? <label className="wide"><span>رمز جدید کارت سوخت</span><input type="password" inputMode="numeric" maxLength={4} value={fuelPin} onChange={(event) => setFuelPin(toLatinDigits(event.target.value).replace(/\D/g, "").slice(0, 4))} placeholder={intake.fuelCardPinSet ? "برای حفظ رمز فعلی خالی بگذارید" : "چهار رقم"}/></label> : null}{documents.has(code) && code === "technical_inspection" ? <PersianDateTimeField name="inspectionEdit" label="تاریخ پایان معاینه فنی" initial={intake.technicalInspectionExpiresOn || new Date()} initialValue={inspectionExpiry || undefined} dateOnly startEmpty={!inspectionExpiry} onValueChange={setInspectionExpiry}/> : null}</div>)}</fieldset>
+    <fieldset className="checklist wide"><legend>اقلام همراه خودرو</legend>{belongingOptions.map(([code,label]) => <label key={code}><input type="checkbox" checked={belongings.has(code)} onChange={(event) => setBelongings(exclusive(belongings, code, event.target.checked))}/><span>{label}</span></label>)}</fieldset>
+    <section className="edit-media wide"><h3>عکس‌ها و فیلم‌ها</h3><div className="edit-existing-media">{visualFiles.map((file) => <article className={filesToDelete.has(file.fileKey) ? "is-removed" : ""} key={file.fileKey}><span><b>{mediaCategoryLabel(file.mediaCategory)}</b><small>{formatFileBytes(file.sizeBytes)}</small></span><button type="button" className="danger" disabled={mediaBusy} onClick={() => { setDirty(true); saveKeyRef.current = null; setFilesToDelete((current) => { const next = new Set(current); if (next.has(file.fileKey)) next.delete(file.fileKey); else next.add(file.fileKey); return next; }); }}>{filesToDelete.has(file.fileKey) ? "برگرداندن" : "حذف از پرونده"}</button></article>)}</div><div className="edit-media-picker"><label><span>دسته رسانه</span><select value={mediaCategory} disabled={mediaBusy} onChange={(event) => setMediaCategory(event.target.value)}>{INTAKE_PHOTO_GROUPS.flatMap(([, , categories]) => categories).map(([code,label]) => <option value={code} key={code}>{label}</option>)}<option value="intake_video">فیلم پذیرش</option></select></label><label className={`secondary${mediaBusy ? " is-disabled" : ""}`}>افزودن یا جایگزینی<input type="file" disabled={mediaBusy} accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" onChange={(event) => void addMedia(event.target.files?.[0])}/></label></div>{newMedia.map((item) => <div className="edit-upload-progress" key={item.localId}><LocalMediaPreview file={item.file} previewFile={item.previewFile} kind={item.kind} label={mediaCategoryLabel(item.category)}/><span><b>{mediaCategoryLabel(item.category)} · {formatFileBytes(item.file.size)}</b><small>{uploadStatusLabel(item, item.kind)}</small>{["uploading","verifying"].includes(item.status) ? <><small>{formatFileBytes(item.loadedBytes || 0)} از {formatFileBytes(item.totalBytes || item.file.size)} — {fa.format(item.progress)}٪</small><small>{formatUploadSpeed(item.bytesPerSecond)} • {item.etaSeconds == null ? "در حال محاسبه زمان…" : `حدود ${fa.format(Math.max(1, Math.ceil(item.etaSeconds)))} ثانیه باقی‌مانده`}</small></> : null}</span><progress max="100" value={item.progress}/><div>{item.status === "failed" ? <button type="button" className="secondary" onClick={() => void stageEditMedia(item)}>تلاش مجدد</button> : null}<button type="button" className="danger" disabled={["preparing","uploading","verifying"].includes(item.status)} onClick={() => removeNewMedia(item)}>حذف فایل</button></div>{item.status === "failed" ? <small className="form-error">{item.error}</small> : null}</div>)}</section>
+    <label className="wide"><span>توضیحات پذیرش</span><textarea rows={5} maxLength={3000} value={description} onChange={(event) => setDescription(event.target.value)}/></label></fieldset>
+    {error ? <div className="form-error wide" role="alert">{error}</div> : null}<footer className="editor-actions wide"><button type="button" className="secondary" onClick={close}>انصراف</button><button className="primary" disabled={saving || newMedia.some((item) => !["staged","confirmed"].includes(item.status))}>{saving ? "در حال ذخیره…" : "ذخیره تغییرات"}</button></footer>
+  </form></section></div>;
+}
+
+function DossierMediaGallery({ files, onView }: { files: IntakeFile[]; onView: (file: IntakeFile) => void }) {
+  return files.length ? <div className="intake-gallery">{files.map((file) => {
+    const image = file.contentType.startsWith("image/");
+    const video = file.contentType.startsWith("video/");
+    const audio = file.contentType.startsWith("audio/");
+    const preview = image ? file.thumbnailHref : video ? file.posterHref : null;
+    return <article key={file.fileKey}><button type="button" className="media-preview-button" onClick={() => onView(file)}>{preview ? <Image src={preview} alt={mediaCategoryLabel(file.mediaCategory)} width={480} height={300} unoptimized loading="lazy" decoding="async"/> : <span className="media-placeholder"><Icon name={audio ? "file" : image || video ? "car" : "file"}/><small>{video ? "پخش فیلم" : audio ? "پخش صدا" : "مشاهده اصل تصویر"}</small></span>}</button><span><b>{mediaCategoryLabel(file.mediaCategory)}</b><small>{formatFileBytes(file.sizeBytes)}{file.durationSeconds ? ` · ${fa.format(Math.ceil(file.durationSeconds))} ثانیه` : ""}</small><small>{file.createdAt ? formatJalaliDateTime(file.createdAt) : "زمان پذیرش"} · {file.verified ? "تأیید شده" : "فایل ثبت‌شده"}</small></span></article>;
+  })}</div> : <Empty>رسانه‌ای برای این پذیرش ثبت نشده است.</Empty>;
+}
+
+function DeleteVehicleDialog({ dossier, onClose, onDisposed }: { dossier: Dossier; onClose: () => void; onDisposed: () => Promise<void> }) {
+  type Impact = { vehicle: { vehicleKey: string; name: string; plate: string; archived: boolean }; dependencies: Array<{ kind: string; count: number }>; dependencyCount: number; canHardDelete: boolean; recommendedAction: "delete" | "archive" };
+  const [impact, setImpact] = useState<Impact | null>(null);
+  const [error, setError] = useState("");
+  const [reason, setReason] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  useEffect(() => {
+    let active = true;
+    api<Impact>(`/api/p0/vehicles/${encodeURIComponent(dossier.vehicle.vehicleKey)}/delete-impact`).then((value) => { if (active) setImpact(value); }).catch((caught) => { if (active) setError(caught instanceof Error ? caught.message : "بررسی وابستگی‌ها کامل نشد"); });
+    return () => { active = false; };
+  }, [dossier.vehicle.vehicleKey]);
+  const action = impact?.canHardDelete ? "delete" : "archive";
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); setSubmitting(true); setError("");
+    try {
+      await api(`/api/p0/vehicles/${encodeURIComponent(dossier.vehicle.vehicleKey)}/delete`, command({ action, confirmation, reason }));
+      await onDisposed();
+    } catch (caught) { setError(caught instanceof Error ? caught.message : "اقدام کامل نشد"); }
+    finally { setSubmitting(false); }
+  };
+  return <div className="vehicle-delete-backdrop"><section className="vehicle-delete-dialog" role="dialog" aria-modal="true" aria-label="حذف یا بایگانی خودرو"><header><div><small>اقدام کنترل‌شده</small><h2>حذف خودرو</h2></div><button type="button" className="dialog-close" onClick={onClose}>×</button></header>{impact ? <form onSubmit={submit}><div className="delete-impact"><b>{impact.canHardDelete ? "حذف کنترل‌شده ممکن است" : "این پرونده باید بایگانی شود"}</b><p>{impact.dependencyCount ? `${fa.format(impact.dependencyCount)} وابستگی ثبت‌شده وجود دارد؛ هیچ سابقه یا فایلی حذف نخواهد شد.` : "وابستگی ثبت‌شده‌ای پیدا نشد."}</p><ul>{impact.dependencies.filter((item) => item.count > 0).map((item) => <li key={item.kind}>{item.kind}: {fa.format(item.count)}</li>)}</ul></div><label><span>دلیل اقدام</span><textarea value={reason} onChange={(event) => setReason(event.target.value)} required minLength={2} rows={3}/></label><label><span>برای تأیید، پلاک یا شناسه خودرو را وارد کنید</span><input dir="ltr" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} required placeholder={dossier.vehicle.plate || dossier.vehicle.vehicleKey}/></label>{error ? <div className="form-error" role="alert">{error}</div> : null}<footer><button type="button" className="secondary" onClick={onClose}>انصراف</button><button className="danger" disabled={submitting}>{submitting ? "در حال بررسی…" : impact.canHardDelete ? "حذف خودرو" : "لغو و بایگانی خودرو"}</button></footer></form> : <div className="delete-impact">{error || "در حال بررسی وابستگی‌ها…"}</div>}</section></div>;
+}
+
 function VehicleDossier({ dossier, loading, onOpenTask, canIntake, canArchive, canRecordProviderWork, canManageEvidence, onRecordProviderWork, disabled, run, refresh, vehicles, onSelectVehicle, onBack }: { dossier: Dossier | null; loading: boolean; onOpenTask: (task: Task) => void; canIntake: boolean; canArchive: boolean; canRecordProviderWork: boolean; canManageEvidence: boolean; onRecordProviderWork: () => void; disabled: boolean; run: (work: () => Promise<void>) => Promise<void>; refresh: (message?: string) => Promise<void>; vehicles: VehicleOption[]; onSelectVehicle: (vehicle: string, cycle: string) => void; onBack: () => void }) {
   const [focusedProvider, setFocusedProvider] = useState<ProviderWork | null>(null);
   const [chooserOpen, setChooserOpen] = useState(false);
   const [chooserSearch, setChooserSearch] = useState<SearchState>({ by: "vin", vin: "", vehicleType: "", plate: { serial: "", letter: "", middle: "", iranCode: "" }, result: null, error: "" });
   const [editOpen, setEditOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"summary" | "intake" | "work" | "timeline">("summary");
+  const [viewerFile, setViewerFile] = useState<IntakeFile | null>(null);
   const closeProvider = useCallback(() => {
     if (window.history.state?.[PROVIDER_DIALOG_HISTORY_KEY]) {
       window.history.back();
@@ -990,39 +1315,24 @@ function VehicleDossier({ dossier, loading, onOpenTask, canIntake, canArchive, c
     await api(`/api/p0/evidence/${encodeURIComponent(attachment.attachmentKey)}`, command({ reason: "حذف نرم توسط عملیات" }));
     await refresh("مدرک از نمایش فعال حذف شد و سابقه آن حفظ شد");
   };
-  const assignPlate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!dossier) return;
-    const form = new FormData(event.currentTarget);
-    await api(`/api/p0/vehicles/${encodeURIComponent(dossier.vehicle.vehicleKey)}/plate`, command({ plate: iranianPlateValue(iranianPlatePartsFromForm(form, "dossierPlate")), occurredAt: new Date().toISOString() }));
-    await refresh("پلاک خودرو ثبت شد");
-  };
-  const archive = async () => {
-    if (!dossier || !canArchive) return;
-    const reason = window.prompt("دلیل لغو/بایگانی پرونده را ثبت کنید");
-    if (!reason?.trim()) return;
-    if (!window.confirm("پرونده فعال بایگانی شود؟ اطلاعات و سابقه حسابرسی حذف نخواهد شد.")) return;
-    await api(`/api/p0/vehicles/${encodeURIComponent(dossier.vehicle.vehicleKey)}/archive`, command({ reason: reason.trim() }));
-    await refresh("پرونده بدون حذف داده بایگانی شد");
-    onBack();
-  };
   if (loading || !dossier) return <Panel title="پرونده خودرو"><Empty>برای مشاهده پرونده، خودرو را انتخاب کنید.</Empty></Panel>;
   const intakeMedia = dossier.intake?.files || [];
   const entryDate = dossier.intake?.businessDate || dossier.cycle.openedOn;
-  return <div className="screen-stack">
-    <button type="button" className="dossier-back" onClick={onBack}>بازگشت</button>
-    <header className="dossier-hero compact"><span className="hero-car"><Icon name="car"/></span><div><small>پرونده دوره جاری</small><h1>{dossier.intake?.vehicleType?.label || dossier.vehicle.label}</h1><p>{compactPlate(dossier.vehicle.plate)} · دوره {fa.format(dossier.cycle.number)} · {fa.format(daysPresent(entryDate))} روز حضور</p></div><Status tone={dossier.cycle.closedOn ? "neutral" : "warning"}>{dossier.currentStatus}</Status><div className="dossier-actions"><button type="button" className="secondary" onClick={() => setChooserOpen(true)}>انتخاب خودروی دیگر</button>{canIntake ? <button type="button" className="secondary" onClick={() => setEditOpen((value) => !value)}>ویرایش اطلاعات پذیرش</button> : null}{canArchive ? <button type="button" className="danger" onClick={() => void run(archive)}>لغو/بایگانی پرونده</button> : null}</div></header>
-    <section className="dossier-facts"><span><small>VIN</small><b dir="ltr">{dossier.vehicle.vin || "نیازمند تکمیل"}</b></span><span><small>تاریخ ورود</small><b>{formatJalaliDateTime(`${entryDate}T12:00:00+03:30`).split(" ").slice(0, 3).join(" ")}</b></span><span><small>مدت حضور</small><b>{fa.format(daysPresent(entryDate))} روز</b></span><span><small>پیگیری‌های باز</small><b>{fa.format(dossier.tasks.filter((task) => !["تأیید شده", "لغو شده"].includes(task.status)).length)}</b></span></section>
-    {editOpen && dossier.intake ? <section className="dossier-edit-notice"><b>ویرایش اطلاعات پذیرش</b><p>این تغییر فقط روی همین پذیرش و دوره جاری ثبت و در Audit Log نگهداری می‌شود.</p><form onSubmit={(event) => { event.preventDefault(); const form = new FormData(event.currentTarget); void run(async () => { await api(`/api/p0/vehicle-intakes/${encodeURIComponent(dossier.intake!.intakeKey)}`, command({ description: form.get("description") })); setEditOpen(false); await refresh("اطلاعات پذیرش به‌روزرسانی شد"); }); }}><label><span>توضیحات پذیرش</span><textarea name="description" rows={4} maxLength={3000} defaultValue={dossier.intake.description || ""}/></label><div><button className="primary" disabled={disabled}>ذخیره ویرایش</button><button type="button" className="secondary" onClick={() => setEditOpen(false)}>انصراف</button></div></form></section> : null}
-    {!dossier.vehicle.plate && canIntake ? <Panel title="ثبت پلاک خودرو" subtitle="این خودرو با شناسه پذیرش ثبت شده و پلاک را می‌توانید اکنون اضافه کنید"><form className="capture-form" onSubmit={(event) => run(() => assignPlate(event))}><IranianPlateField prefix="dossierPlate"/><button className="primary" disabled={disabled}>ثبت پلاک</button></form></Panel> : null}
-    {dossier.intake ? <Panel title="اطلاعات پذیرش" subtitle="تمام اطلاعات متعلق به همین دوره جاری است"><div className="intake-summary"><section><h3>مشخصات پذیرش</h3><p>{dossier.intake.vehicleType?.label || "نوع ثبت نشده"}</p><small>{dossier.intake.operationalReference}</small></section><section><h3>توضیحات پذیرش</h3><p>{dossier.intake.description || "توضیحی ثبت نشده است."}</p></section><section><h3>مدارک دریافتی</h3>{dossier.intake.documents.length ? <ul>{dossier.intake.documents.map((item) => <li key={item.code}>{item.label}{item.note ? ` — ${item.note}` : ""}</li>)}</ul> : <p>وضعیت مدرک ثبت نشده است.</p>}</section><section><h3>اقلام همراه خودرو</h3>{dossier.intake.belongings.length ? <ul>{dossier.intake.belongings.map((item) => <li key={item.code}>{item.label}{item.note ? ` — ${item.note}` : ""}</li>)}</ul> : <p>وضعیت اقلام ثبت نشده است.</p>}</section><section className="wide"><h3>تصاویر و فیلم پذیرش</h3>{intakeMedia.length ? <div className="intake-gallery">{intakeMedia.map((file) => <article key={file.fileKey}>{file.contentType.startsWith("image/") ? <a href={file.downloadHref} target="_blank" rel="noreferrer"><Image src={file.downloadHref} alt={mediaCategoryLabel(file.mediaCategory)} width={260} height={170} unoptimized/></a> : file.contentType.startsWith("video/") ? <video src={file.downloadHref} controls preload="metadata"/> : file.contentType.startsWith("audio/") ? <audio src={file.downloadHref} controls/> : <a href={file.downloadHref} target="_blank" rel="noreferrer"><Icon name="file"/></a>}<span><b>{mediaCategoryLabel(file.mediaCategory)}</b><small>{file.createdAt ? formatJalaliDateTime(file.createdAt) : "زمان پذیرش"} · {file.verified ? "تأیید شده" : "فایل ثبت‌شده"}</small></span></article>)}</div> : <Empty>رسانه‌ای برای این پذیرش ثبت نشده است.</Empty>}</section></div></Panel> : null}
-    <div className="dashboard-grid">
-      <Panel title="دستورکارها" subtitle="برای مشاهده نتیجه و اقدام، دستورکار را باز کنید">{dossier.tasks.length ? <TaskList tasks={dossier.tasks} onOpen={onOpenTask}/> : <Empty>دستورکاری ثبت نشده است.</Empty>}</Panel>
-      <Panel title="کارهای ارائه‌دهندگان" subtitle="برای مشاهده جزئیات و به‌روزرسانی وضعیت، کارت را باز کنید" action={canRecordProviderWork ? <button type="button" className="secondary" onClick={onRecordProviderWork}>ثبت کار بیرونی</button> : null}>{dossier.providerWork.length ? <ProviderList items={dossier.providerWork} financial={dossier.providerWork.some((item) => "amountRial" in item)} onOpen={canRecordProviderWork ? openProvider : undefined}/> : <Empty>کار بیرونی ثبت نشده است.</Empty>}</Panel>
-    </div>
-    {dossier.attachments.length ? <Panel title="مدارک کار" subtitle="مدارک دستورکارها و کار بیرونی"><div className="attachment-grid">{dossier.attachments.map((file) => <article key={file.attachmentKey}><a href={file.downloadHref} target="_blank" rel="noreferrer"><span className="list-icon"><Icon name="file"/></span><span><b>{file.fileName}</b><small>{fa.format(Math.ceil(file.sizeBytes / 1024))} کیلوبایت · {faDate.format(new Date(file.createdAt))}</small></span></a>{canManageEvidence ? <div className="attachment-actions"><label className="secondary">جایگزینی<input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event) => { const next = event.target.files?.[0]; if (next) void run(() => replaceEvidence(file, next)); }}/></label><button type="button" className="danger" onClick={() => run(() => softDeleteEvidence(file))}>حذف نرم</button></div> : null}</article>)}</div></Panel> : null}
-    <Panel title="خط زمانی" subtitle="رویدادهای ثبت‌شده در همین پرونده"><div className="timeline">{dossier.timeline.length ? dossier.timeline.map((item, index) => <article key={`${item.recordedAt}:${index}`}><span/><div><b>{timelineLabel(item.action)}</b><small>{faDate.format(new Date(item.recordedAt))}</small></div></article>) : <Empty>رویداد عملیاتی ثبت نشده است.</Empty>}</div></Panel>
-    {chooserOpen ? <div className="vehicle-chooser-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setChooserOpen(false); }}><section className="vehicle-chooser" role="dialog" aria-modal="true" aria-label="انتخاب خودروی دیگر"><header><div><h2>انتخاب خودروی دیگر</h2><small>{fa.format(vehicles.length)} خودروی فعال و موجود</small></div><button type="button" className="dialog-close" onClick={() => setChooserOpen(false)}>×</button></header><div className="chooser-active-list">{vehicles.slice(0, 8).map((vehicle) => <button type="button" key={vehicle.vehicleKey} onClick={() => { setChooserOpen(false); onSelectVehicle(vehicle.vehicleKey, vehicle.cycles[0].cycleKey); }}><Icon name="car"/><span><b>{vehicle.name || vehicle.label}</b><small>{compactPlate(vehicle.plate)}</small></span></button>)}</div><VehicleSearch compact state={chooserSearch} setState={setChooserSearch} onOpen={(vehicle, cycle) => { setChooserOpen(false); onSelectVehicle(vehicle, cycle); }}/></section></div> : null}
+  const openTasks = dossier.tasks.filter((task) => !["تأیید شده", "لغو شده"].includes(task.status));
+  const tabs = [["summary", "خلاصه"], ["intake", "پذیرش"], ["work", "کارها و پیگیری‌ها"], ["timeline", "خط زمانی"]] as const;
+  const dossierFacts = <section className="dossier-facts"><span><small>VIN</small><b dir="ltr">{dossier.vehicle.vin || "نیازمند تکمیل"}</b></span><span><small>تاریخ ورود</small><b>{formatJalaliDateTime(`${entryDate}T12:00:00+03:30`).split(" ").slice(0, 3).join(" ")}</b></span><span><small>مدت حضور</small><b>{fa.format(daysPresent(entryDate))} روز</b></span><span><small>پیگیری‌های باز</small><b>{fa.format(openTasks.length)}</b></span></section>;
+  return <div className="dossier-screen">
+    <header className="dossier-sticky-header"><button type="button" className="dossier-back" onClick={onBack}>بازگشت</button><span className="hero-car"><Icon name="car"/></span><div className="dossier-title"><small>پرونده دوره جاری</small><h1>{dossier.intake?.vehicleType?.label || dossier.vehicle.label}</h1><p>{compactPlate(dossier.vehicle.plate)} · دوره {fa.format(dossier.cycle.number)} · {fa.format(daysPresent(entryDate))} روز حضور</p></div><Status tone={dossier.cycle.closedOn ? "neutral" : "warning"}>{dossier.currentStatus}</Status><button type="button" className="secondary choose-vehicle" onClick={() => setChooserOpen(true)}>انتخاب خودروی دیگر</button><div className="dossier-menu"><button type="button" aria-label="اقدامات پرونده" aria-expanded={actionsOpen} onClick={() => setActionsOpen((value) => !value)}>⋮</button>{actionsOpen ? <div><a href={contextHref("/r1-g02-v1", dossier.vehicle.vehicleKey, dossier.cycle.cycleKey)}>عملیات قطعات</a>{canIntake && dossier.intake ? <button type="button" onClick={() => { setActionsOpen(false); setEditOpen(true); }}>ویرایش اطلاعات پذیرش</button> : null}{canArchive ? <button type="button" className="is-danger" onClick={() => { setActionsOpen(false); setDeleteOpen(true); }}>حذف خودرو</button> : null}</div> : null}</div><nav className="dossier-tabs" aria-label="بخش‌های پرونده">{tabs.map(([key,label]) => <button type="button" key={key} className={activeTab === key ? "is-active" : ""} aria-current={activeTab === key ? "page" : undefined} onClick={() => setActiveTab(key)}>{label}</button>)}</nav></header>
+    <div className="dossier-master-detail"><aside className="dossier-summary-rail">{dossierFacts}<section><small>نوع و مدل</small><b>{dossier.intake?.vehicleType?.label || dossier.vehicle.label}</b><span>{dossier.vehicle.modelYear ? `مدل ${fa.format(dossier.vehicle.modelYear)}` : "سال مدل ثبت نشده"} · {dossier.vehicle.color || "رنگ ثبت نشده"}</span></section><section><small>وضعیت جاری</small><Status tone={openTasks.some((task) => task.priority === "فوری") ? "danger" : "warning"}>{dossier.currentStatus}</Status><span>{fa.format(openTasks.length)} اقدام یا پیگیری باز</span></section><button type="button" className="secondary" onClick={() => setChooserOpen(true)}>انتخاب خودروی دیگر</button></aside><main className="dossier-tab-panel">
+      {activeTab === "summary" ? <div className="dossier-tab-content dossier-summary-tab"><div className="mobile-only-facts">{dossierFacts}</div><Panel title="خلاصه پرونده"><div className="dossier-overview"><span><small>خودرو</small><b>{dossier.intake?.vehicleType?.label || dossier.vehicle.label}</b></span><span><small>پلاک</small><b>{compactPlate(dossier.vehicle.plate)}</b></span><span><small>دستورکارها</small><b>{fa.format(dossier.tasks.length)}</b></span><span><small>کار بیرونی</small><b>{fa.format(dossier.providerWork.length)}</b></span></div></Panel>{openTasks.length ? <Panel title="اقدامات باز"><TaskList tasks={openTasks.slice(0, 5)} onOpen={onOpenTask}/></Panel> : <div className="inline-empty">اقدام بازی برای این دوره وجود ندارد.</div>}</div> : null}
+      {activeTab === "intake" ? dossier.intake ? <div className="dossier-tab-content"><Panel title="اطلاعات پذیرش" action={canIntake ? <button type="button" className="secondary" onClick={() => setEditOpen(true)}>ویرایش اطلاعات پذیرش</button> : null}><div className="intake-summary"><section><h3>مشخصات پذیرش</h3><p>{dossier.intake.vehicleType?.label || "نوع ثبت نشده"} · {dossier.vehicle.modelYear ? `مدل ${fa.format(dossier.vehicle.modelYear)}` : "سال نامشخص"} · {dossier.vehicle.color || "رنگ نامشخص"}</p><small>{dossier.intake.operationalReference}</small></section><section><h3>توضیحات پذیرش</h3><p>{dossier.intake.description || "توضیحی ثبت نشده است."}</p></section><section><h3>مدارک دریافتی</h3>{dossier.intake.documents.length ? <ul>{dossier.intake.documents.map((item) => <li key={item.code}>{item.label}{item.note ? ` — ${item.note}` : ""}</li>)}</ul> : <p>وضعیت مدرک ثبت نشده است.</p>}</section><section><h3>اقلام همراه خودرو</h3>{dossier.intake.belongings.length ? <ul>{dossier.intake.belongings.map((item) => <li key={item.code}>{item.label}{item.note ? ` — ${item.note}` : ""}</li>)}</ul> : <p>وضعیت اقلام ثبت نشده است.</p>}</section><section className="wide"><h3>تصاویر و فیلم پذیرش</h3><DossierMediaGallery files={intakeMedia} onView={setViewerFile}/></section></div></Panel></div> : <div className="inline-empty">اطلاعات پذیرش برای این دوره ثبت نشده است.</div> : null}
+      {activeTab === "work" ? <div className="dossier-tab-content"><div className="dossier-work-grid"><Panel title="دستورکارها">{dossier.tasks.length ? <TaskList tasks={dossier.tasks} onOpen={onOpenTask}/> : <div className="inline-empty">دستورکاری ثبت نشده است.</div>}</Panel><Panel title="کارهای ارائه‌دهندگان" action={canRecordProviderWork ? <button type="button" className="secondary" onClick={onRecordProviderWork}>ثبت کار بیرونی</button> : null}>{dossier.providerWork.length ? <ProviderList items={dossier.providerWork} financial={dossier.providerWork.some((item) => "amountRial" in item)} onOpen={canRecordProviderWork ? openProvider : undefined}/> : <div className="inline-empty">کار بیرونی ثبت نشده است.</div>}</Panel></div><a className="parts-operation-card" href={contextHref("/r1-g02-v1", dossier.vehicle.vehicleKey, dossier.cycle.cycleKey)}><Icon name="car"/><span><b>دریافت، نصب و برگشت قطعه</b><small>عملیات قطعات همین پرونده و دوره جاری</small></span></a>{dossier.attachments.length ? <Panel title="مدارک کار"><div className="attachment-grid">{dossier.attachments.map((file) => <article key={file.attachmentKey}><a href={file.downloadHref} target="_blank" rel="noreferrer"><span className="list-icon"><Icon name="file"/></span><span><b>{file.fileName}</b><small>{formatFileBytes(file.sizeBytes)} · {faDate.format(new Date(file.createdAt))}</small></span></a>{canManageEvidence ? <div className="attachment-actions"><label className="secondary">جایگزینی<input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(event) => { const next = event.target.files?.[0]; if (next) void run(() => replaceEvidence(file, next)); }}/></label><button type="button" className="danger" onClick={() => run(() => softDeleteEvidence(file))}>حذف نرم</button></div> : null}</article>)}</div></Panel> : null}</div> : null}
+      {activeTab === "timeline" ? <div className="dossier-tab-content"><Panel title="خط زمانی"><div className="timeline">{dossier.timeline.length ? dossier.timeline.map((item, index) => <article key={`${item.recordedAt}:${item.action}:${index}`}><span/><div><b>{timelineLabel(item.action)}</b>{item.action === "intake_media_recorded" && item.detail ? <details><summary>{fa.format(item.detail.photoCount || 0)} عکس و {fa.format(item.detail.videoCount || 0)} فیلم</summary>{item.detail.files?.length ? <ul>{item.detail.files.map((file, fileIndex) => <li key={`${file.mediaCategory}:${fileIndex}`}>{mediaCategoryLabel(file.mediaCategory)}</li>)}</ul> : null}</details> : null}<small>{faDate.format(new Date(item.recordedAt))}</small></div></article>) : <div className="inline-empty">رویداد عملیاتی ثبت نشده است.</div>}</div></Panel></div> : null}
+    </main></div>
+    {editOpen && dossier.intake ? <IntakeEditDialog dossier={dossier} onClose={() => setEditOpen(false)} onSaved={() => refresh("اطلاعات پذیرش به‌روزرسانی شد")}/> : null}
+    {deleteOpen ? <DeleteVehicleDialog dossier={dossier} onClose={() => setDeleteOpen(false)} onDisposed={async () => { setDeleteOpen(false); await refresh("پرونده به‌صورت امن بایگانی شد"); onBack(); }}/> : null}
+    {viewerFile ? <div className="media-viewer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setViewerFile(null); }}><section className="media-viewer" role="dialog" aria-modal="true" aria-label={mediaCategoryLabel(viewerFile.mediaCategory)}><header><b>{mediaCategoryLabel(viewerFile.mediaCategory)}</b><button type="button" className="dialog-close" onClick={() => setViewerFile(null)}>×</button></header>{viewerFile.contentType.startsWith("image/") ? <Image src={viewerFile.downloadHref} alt={mediaCategoryLabel(viewerFile.mediaCategory)} width={1400} height={1000} unoptimized/> : viewerFile.contentType.startsWith("video/") ? <video src={viewerFile.downloadHref} poster={viewerFile.posterHref || undefined} controls preload="none"/> : viewerFile.contentType.startsWith("audio/") ? <audio src={viewerFile.downloadHref} controls preload="none"/> : <a href={viewerFile.downloadHref} target="_blank" rel="noreferrer">باز کردن فایل</a>}</section></div> : null}
+    {chooserOpen ? <div className="vehicle-chooser-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setChooserOpen(false); }}><section className="vehicle-chooser" role="dialog" aria-modal="true" aria-label="انتخاب خودروی دیگر"><header><div><h2>انتخاب خودروی دیگر</h2><small>{fa.format(vehicles.length)} خودروی فعال و موجود</small></div><button type="button" className="dialog-close" onClick={() => setChooserOpen(false)}>×</button></header><div className="chooser-active-list detailed">{vehicles.slice(0, 8).map((vehicle) => { const current = vehicle.vehicleKey === dossier.vehicle.vehicleKey; const cycle = vehicle.cycles[0]; return <button type="button" className={current ? "is-current" : ""} key={vehicle.vehicleKey} onClick={() => { setChooserOpen(false); onSelectVehicle(vehicle.vehicleKey, cycle.cycleKey); }}>{vehicle.thumbnailHref ? <Image src={vehicle.thumbnailHref} alt="" width={64} height={52} unoptimized loading="lazy" decoding="async"/> : <span className="inventory-thumb"><Icon name="car"/></span>}<span><b>{vehicle.name || vehicle.label}</b><small>{vehicle.modelYear ? `مدل ${fa.format(vehicle.modelYear)}` : "مدل نامشخص"} · {vehicle.color || "رنگ نامشخص"} · {fa.format(daysPresent(cycle.openedOn))} روز حضور</small><small>{compactPlate(vehicle.plate)} · {vehicle.currentStatus}</small></span><em>{current ? "خودروی فعلی" : `${fa.format(vehicle.openActionCount || 0)} اقدام باز`}</em></button>; })}</div><VehicleSearch compact state={chooserSearch} setState={setChooserSearch} vehicles={vehicles} onOpen={(vehicle, cycle) => { setChooserOpen(false); onSelectVehicle(vehicle, cycle); }}/></section></div> : null}
     {focusedProvider ? <div className="provider-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeProvider(); }}>
       <section className="provider-dialog" role="dialog" aria-modal="true" aria-labelledby="provider-dialog-title">
         <header><div><small>جزئیات کار بیرونی</small><h2 id="provider-dialog-title">{focusedProvider.title}</h2></div><button type="button" className="dialog-close" aria-label="بستن جزئیات" onClick={closeProvider}>×</button></header>
@@ -1062,6 +1372,6 @@ function providerStatusLabel(status: string) {
 }
 
 function timelineLabel(action: string) {
-  const labels: Record<string, string> = { vehicle_created: "خودرو پذیرش و پرونده فعال ایجاد شد", duplicate_vin_resolved: "VIN موجود بدون ایجاد خودروی تکراری انتخاب شد", vehicle_plate_assigned: "پلاک خودرو ثبت شد", work_order_assigned: "دستورکار واگذار شد", work_order_progress_recorded: "گزارش انجام کار ثبت شد", work_order_accepted: "نتیجه کار تأیید شد", work_order_rejected: "نتیجه برای اصلاح برگشت داده شد", provider_work_recorded: "کار ارائه‌دهنده ثبت شد", provider_work_started: "انجام کار ارائه‌دهنده آغاز شد", provider_work_completed: "کار ارائه‌دهنده تکمیل شد", provider_work_amount_resolved: "مبلغ کار ارائه‌دهنده توسط مالی ثبت شد", evidence_available: "مدرک پایدار شد", evidence_replaced: "مدرک با نسخه جدید جایگزین شد", evidence_soft_deleted: "مدرک از نمایش فعال حذف شد", operation_file_available: "فایل پذیرش یا گزارش پایدار شد", quick_report_created: "گزارش روزانه ثبت شد", quick_report_linked: "گزارش روزانه تکمیل شد", provider_created: "ارائه‌دهنده جدید ثبت شد", provider_selected: "ارائه‌دهنده موجود انتخاب شد" };
+  const labels: Record<string, string> = { vehicle_created: "پذیرش و پرونده خودرو ایجاد شد", duplicate_vin_resolved: "خودروی موجود با VIN تأیید شد", vehicle_plate_assigned: "پلاک خودرو ثبت شد", vehicle_intake_updated: "اطلاعات پذیرش ویرایش شد", vehicle_archived: "پرونده خودرو بایگانی شد", intake_media_recorded: "تصاویر و فیلم پذیرش ثبت شد", work_order_assigned: "دستورکار واگذار شد", work_order_progress_recorded: "گزارش انجام کار ثبت شد", work_order_accepted: "نتیجه کار تأیید شد", work_order_rejected: "نتیجه برای اصلاح برگشت داده شد", provider_work_recorded: "کار ارائه‌دهنده ثبت شد", provider_work_started: "انجام کار ارائه‌دهنده آغاز شد", provider_work_completed: "کار ارائه‌دهنده تکمیل شد", provider_work_amount_resolved: "مبلغ کار ارائه‌دهنده توسط مالی ثبت شد", evidence_available: "مدرک کار ثبت شد", evidence_replaced: "مدرک کار جایگزین شد", evidence_soft_deleted: "مدرک از نمایش فعال حذف شد", quick_report_created: "گزارش روزانه ثبت شد", quick_report_linked: "گزارش روزانه تکمیل شد", provider_created: "ارائه‌دهنده جدید ثبت شد", provider_selected: "ارائه‌دهنده موجود انتخاب شد" };
   return labels[action] || "رویداد عملیاتی ثبت شد";
 }

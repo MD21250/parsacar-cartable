@@ -158,18 +158,18 @@ export async function createOrReopenVehicleAsset(env, profile, payload) {
   return Response.json({ vehicle, vehicleId, fullVin: vin || null, ownershipCycleId: cycleId, cycleNumber, operationalAlias: aliasChoice.alias, plate: plateParts.display, reopenedExistingAsset: isReopened }, { status: 201, headers: { "cache-control": "no-store" } });
 }
 
-export async function changeVehiclePlate(env, profile, vehicleId, payload) {
-  if (!canRegister(profile)) return jsonError("اجازه ثبت تعویض پلاک ندارید", 403);
+export async function prepareVehiclePlateChange(env, profile, vehicleId, payload) {
+  if (!canRegister(profile)) return { response: jsonError("اجازه ثبت تعویض پلاک ندارید", 403) };
   const cycle = await activeCycle(env.DB, vehicleId);
-  if (!cycle) return jsonError("چرخه فعال خودرو پیدا نشد", 409);
+  if (!cycle) return { response: jsonError("چرخه فعال خودرو پیدا نشد", 409) };
   const parts = parseIranianPlate(payload.plate);
-  if (!parts) return jsonError("پلاک جدید معتبر نیست", 400);
+  if (!parts) return { response: jsonError("پلاک جدید معتبر نیست", 400) };
   const occurredAt = normalizeInstant(payload.occurredAt);
-  if (!occurredAt) return jsonError("زمان تعویض پلاک معتبر نیست", 400);
+  if (!occurredAt) return { response: jsonError("زمان تعویض پلاک معتبر نیست", 400) };
   const conflict = await overlappingPlate(env.DB, parts.normalized, occurredAt, vehicleId);
-  if (conflict) return jsonError("پلاک جدید در این زمان روی خودروی دیگری فعال است", 409, { conflict });
+  if (conflict) return { response: jsonError("پلاک جدید در این زمان روی خودروی دیگری فعال است", 409, { conflict }) };
   const aliasChoice = await chooseOperationalAlias(env.DB, { plate: parts, occurredOn: occurredAt, vehicleId });
-  if (aliasChoice.status !== "available") return jsonError("شناسه عملیاتی جدید مبهم است", 409, { aliasChoice });
+  if (aliasChoice.status !== "available") return { response: jsonError("شناسه عملیاتی جدید مبهم است", 409, { aliasChoice }) };
 
   const currentPlate = await env.DB.prepare(`SELECT * FROM vehicle_plate_assignments
     WHERE vehicle_id=? AND valid_to IS NULL AND status='فعال' ORDER BY valid_from DESC LIMIT 1`).bind(vehicleId).first();
@@ -198,8 +198,18 @@ export async function changeVehiclePlate(env, profile, vehicleId, payload) {
     (actor,action,entity_type,entity_id,before_json,after_json,requires_approval,approved_by)
     VALUES (?,?,?,?,?,?,0,?)`)
     .bind(profile.fullName, "تعویض پلاک خودرو", "vehicle_plate_assignment", plateId, JSON.stringify(currentPlate || null), JSON.stringify({ plate: parts.display, alias: aliasChoice.alias, occurredAt, cycleId: cycle.id }), profile.fullName));
-  await env.DB.batch(statements);
-  return Response.json({ vehicleId, ownershipCycleId: cycle.id, previousPlate: currentPlate?.plate_display || null, plate: parts.display, operationalAlias: aliasChoice.alias, occurredAt }, { status: 201, headers: { "cache-control": "no-store" } });
+  return {
+    statements,
+    result: { vehicleId, ownershipCycleId: cycle.id, previousPlate: currentPlate?.plate_display || null,
+      plate: parts.display, operationalAlias: aliasChoice.alias, occurredAt },
+  };
+}
+
+export async function changeVehiclePlate(env, profile, vehicleId, payload) {
+  const prepared = await prepareVehiclePlateChange(env, profile, vehicleId, payload);
+  if (prepared.response) return prepared.response;
+  await env.DB.batch(prepared.statements);
+  return Response.json(prepared.result, { status: 201, headers: { "cache-control": "no-store" } });
 }
 
 export async function handleCanonicalVehicleApi(request, env, profile) {

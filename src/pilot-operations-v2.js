@@ -2,6 +2,11 @@ import { changeVehiclePlate } from "./vehicle-intake-v21.js";
 
 const PREFIX = "/api/p0";
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_INTAKE_PHOTO_BYTES = 15 * 1024 * 1024;
+// The immutable pilot migration caps p0_operation_files.size_bytes at 50 MiB.
+const MAX_INTAKE_VIDEO_BYTES = MAX_FILE_BYTES;
+const MAX_INTAKE_MEDIA_BYTES = 250 * 1024 * 1024;
+const MAX_DERIVATIVE_BYTES = 256 * 1024;
 const FILE_TYPES = new Set([
   "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif",
   "video/mp4", "video/webm", "video/quicktime",
@@ -9,6 +14,7 @@ const FILE_TYPES = new Set([
   "application/pdf",
 ]);
 const INTAKE_PHOTO_CATEGORIES = new Set(["front", "rear", "driver_side", "passenger_side", "engine_bay", "front_cabin", "rear_cabin"]);
+const INTAKE_DERIVATIVE_KINDS = new Set(["thumbnail", "poster"]);
 
 function mp4DurationSeconds(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -64,6 +70,25 @@ function webmDurationSeconds(buffer) {
 
 function videoDurationSeconds(buffer, contentType) {
   return contentType === "video/webm" ? webmDurationSeconds(buffer) : mp4DurationSeconds(buffer);
+}
+
+function hasMediaSignature(buffer, contentType) {
+  const bytes = new Uint8Array(buffer);
+  if (contentType === "image/jpeg") return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (contentType === "image/png") return bytes.length >= 8
+    && [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, index) => bytes[index] === byte);
+  if (contentType === "image/webp") return bytes.length >= 12
+    && String.fromCharCode(...bytes.slice(0, 4)) === "RIFF" && String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
+  if (["image/heic", "image/heif"].includes(contentType)) {
+    const brand = bytes.length >= 12 ? String.fromCharCode(...bytes.slice(8, 12)) : "";
+    return ["heic", "heix", "hevc", "hevx", "mif1", "msf1"].includes(brand);
+  }
+  if (["video/mp4", "video/quicktime"].includes(contentType)) {
+    return bytes.length >= 12 && String.fromCharCode(...bytes.slice(4, 8)) === "ftyp";
+  }
+  if (contentType === "video/webm") return bytes.length >= 4
+    && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+  return true;
 }
 
 export class PilotOpsV2Error extends Error {
@@ -138,7 +163,14 @@ async function sha256(value) {
 }
 
 async function fingerprint(value) {
-  return sha256(JSON.stringify(value, Object.keys(value).sort()));
+  return sha256(stableJson(value));
+}
+
+function stableJson(value) {
+  if (value == null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(",")}]`;
+  return `{${Object.keys(value).filter((key) => value[key] !== undefined).sort()
+    .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(",")}}`;
 }
 
 async function stableId(prefix, seed) {
@@ -151,7 +183,7 @@ async function activeVehicle(db, actor, vehicleId) {
     intake.operational_reference
     FROM vehicles vehicle JOIN vehicle_asset_identities identity ON identity.vehicle_id=vehicle.id
     JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id AND cycle.status='فعال' AND cycle.closed_on IS NULL
-    LEFT JOIN p0_vehicle_intakes_v2 intake ON intake.vehicle_id=vehicle.id
+    JOIN p0_vehicle_intakes_v2 intake ON intake.vehicle_id=vehicle.id
       AND intake.ownership_cycle_id=cycle.id AND intake.organization_id=? AND intake.deleted_at IS NULL
     WHERE vehicle.id=? AND COALESCE(vehicle.sold,0)=0`, actor.organizationId, vehicleId);
   if (!row) throw new PilotOpsV2Error("P0_ACTIVE_VEHICLE_REQUIRED", 404, "خودروی فعال پیدا نشد");
@@ -362,19 +394,25 @@ function safeFileName(value) {
 }
 
 function publicFile(row) {
+  const contentType = String(row.content_type);
+  const fileKey = String(row.id);
   return {
-    fileKey: String(row.id), fileName: String(row.file_name), contentType: String(row.content_type),
+    fileKey, fileName: String(row.file_name), contentType,
     sizeBytes: Number(row.size_bytes), sha256: String(row.content_sha256), createdAt: String(row.created_at),
-    downloadHref: `${PREFIX}/operation-files/${encodeURIComponent(String(row.id))}/content`,
+    downloadHref: `${PREFIX}/operation-files/${encodeURIComponent(fileKey)}/content`,
+    thumbnailHref: contentType.toLowerCase().startsWith("image/")
+      ? `${PREFIX}/operation-files/${encodeURIComponent(fileKey)}/thumbnail` : null,
+    posterHref: contentType.toLowerCase().startsWith("video/")
+      ? `${PREFIX}/operation-files/${encodeURIComponent(fileKey)}/poster` : null,
     mediaCategory: row.media_category ? String(row.media_category) : null,
     durationSeconds: row.duration_seconds == null ? null : Number(row.duration_seconds),
     verified: true,
   };
 }
 
-async function operationFileSource(db, actor, sourceKind, sourceId) {
+async function operationFileSource(db, actor, sourceKind, sourceId, { write = true } = {}) {
   if (sourceKind === "vehicle_intake") {
-    requireCapability(actor, "p0.intake.details.write");
+    requireCapability(actor, write ? "p0.intake.details.write" : "p0.intake.details.read");
     const row = await first(db, `SELECT id,vehicle_id,ownership_cycle_id FROM p0_vehicle_intakes_v2
       WHERE id=? AND organization_id=? AND deleted_at IS NULL`, sourceId, actor.organizationId);
     if (!row || !hasScope(actor, String(row.vehicle_id), String(row.ownership_cycle_id))) {
@@ -383,11 +421,238 @@ async function operationFileSource(db, actor, sourceKind, sourceId) {
     return { vehicleId: String(row.vehicle_id), cycleId: String(row.ownership_cycle_id) };
   }
   if (sourceKind === "quick_report") {
-    requireCapability(actor, "p0.quick_report.write");
-    await reportForWrite(db, actor, sourceId);
+    requireCapability(actor, write ? "p0.quick_report.write" : "p0.quick_report.read");
+    if (write) {
+      await reportForWrite(db, actor, sourceId);
+    } else {
+      const report = await first(db, `SELECT author_subject_id FROM p0_quick_reports
+        WHERE id=? AND organization_id=? AND deleted_at IS NULL`, sourceId, actor.organizationId);
+      const organizationWide = actor.scopes.some((scope) => scope.kind === "organization" && scope.objectId === actor.organizationId);
+      if (!report || (!organizationWide && String(report.author_subject_id) !== actor.subjectId)) {
+        throw new PilotOpsV2Error("P0_OBJECT_SCOPE_DENIED", 403, "این فایل خارج از محدوده شماست");
+      }
+    }
     return { vehicleId: null, cycleId: null };
   }
   throw new PilotOpsV2Error("P0_OPERATION_FILE_SOURCE_INVALID", 400, "محل اتصال فایل معتبر نیست");
+}
+
+function stableClientKey(value, label) {
+  const key = required(value, label, 180);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,179}$/.test(key)) {
+    throw new PilotOpsV2Error("P0_IDEMPOTENCY_KEY_INVALID", 400, `${label} معتبر نیست`);
+  }
+  return key;
+}
+
+function baseContentType(value) {
+  return clean(value, 100).toLowerCase().split(";", 1)[0].trim();
+}
+
+function decodeMetadataText(value, fallback = "") {
+  try { return decodeURIComponent(String(value || fallback)); } catch { return String(fallback); }
+}
+
+async function draftObjectPaths(actor, submissionKey, uploadKey) {
+  const draftId = await stableId("P0-INTAKE-DRAFT", `${actor.organizationId}:${actor.subjectId}:${submissionKey}`);
+  const uploadId = await stableId("P0-INTAKE-UPLOAD", `${draftId}:${uploadKey}`);
+  const prefix = ["pilot-real", actor.organizationId, "vehicle_intake_draft", actor.subjectId, draftId]
+    .map((part) => encodeURIComponent(String(part))).join("/");
+  const original = `${prefix}/${encodeURIComponent(uploadId)}/original`;
+  return {
+    draftId, uploadId, prefix, original,
+    thumbnail: `${original}.thumbnail.webp`,
+    poster: `${original}.poster.webp`,
+  };
+}
+
+async function listedDraftOriginalBytes(bucket, prefix, excludeKey = "") {
+  if (!bucket?.list) throw new PilotOpsV2Error("P0_FILE_STORAGE_UNAVAILABLE", 503, "بررسی ظرفیت فضای نگهداری در دسترس نیست");
+  let cursor;
+  let total = 0;
+  do {
+    const page = await bucket.list({ prefix: `${prefix}/`, limit: 1000, ...(cursor ? { cursor } : {}) });
+    for (const object of page?.objects || []) {
+      if (String(object.key) !== excludeKey && String(object.key).endsWith("/original")) total += Number(object.size || 0);
+    }
+    cursor = page?.truncated ? String(page.cursor || "") : "";
+  } while (cursor);
+  return total;
+}
+
+function stagedFilePayload(metadata, paths, { replayed = false, derivativeKind = null } = {}) {
+  const contentType = String(metadata.contentType || "application/octet-stream");
+  return {
+    draftFile: {
+      uploadKey: String(metadata.uploadKey || ""),
+      fileName: decodeMetadataText(metadata.fileNameEncoded, "file"),
+      contentType,
+      sizeBytes: Number(metadata.sizeBytes || 0),
+      sha256: String(metadata.sha256 || ""),
+      mediaCategory: metadata.mediaCategory ? String(metadata.mediaCategory) : null,
+      durationSeconds: metadata.durationSeconds ? Number(metadata.durationSeconds) : null,
+      state: derivativeKind ? "derivative_staged" : "staged",
+      derivativeKind,
+      thumbnailStaged: derivativeKind === "thumbnail",
+      posterStaged: derivativeKind === "poster",
+      objectIdentity: paths.uploadId,
+    },
+    replayed,
+  };
+}
+
+export async function verifyStagedIntakeMedia(env, actor, submissionKeyInput, manifest) {
+  if (!env.FILES?.head) throw new PilotOpsV2Error("P0_FILE_STORAGE_UNAVAILABLE", 503, "فضای نگهداری فایل در دسترس نیست");
+  const submissionKey = stableClientKey(submissionKeyInput, "کلید پیش‌نویس");
+  let totalBytes = 0;
+  for (const item of manifest.filter((entry) => entry.kind === "image" || entry.kind === "video")) {
+    const uploadKey = stableClientKey(item.uploadKey, "کلید فایل");
+    const paths = await draftObjectPaths(actor, submissionKey, uploadKey);
+    const original = await env.FILES.head(paths.original);
+    const metadata = original?.customMetadata || {};
+    const contentType = baseContentType(metadata.baseContentType || metadata.contentType || "");
+    const sizeBytes = Number(original?.size || 0);
+    if (!original || !original.version || !(original.etag || original.httpEtag)
+      || metadata.draftId !== paths.draftId || metadata.uploadKey !== uploadKey
+      || metadata.createdBySubjectId !== actor.subjectId || metadata.organizationId !== actor.organizationId
+      || contentType !== item.contentType || String(metadata.mediaCategory || "") !== item.category
+      || sizeBytes !== item.sizeBytes) {
+      throw new PilotOpsV2Error("P0_STAGED_MEDIA_REQUIRED", 409, "فایل پذیرش باید پیش از ثبت به‌طور کامل ارسال و تأیید شود");
+    }
+    const expectedDerivative = item.kind === "image" ? "thumbnail" : "poster";
+    const derivative = await env.FILES.head(paths[expectedDerivative]);
+    if (!derivative || !derivative.version || !(derivative.etag || derivative.httpEtag)
+      || derivative.customMetadata?.derivativeKind !== expectedDerivative
+      || derivative.customMetadata?.parentSha256 !== metadata.sha256) {
+      throw new PilotOpsV2Error("P0_MEDIA_DERIVATIVE_REQUIRED", 409, "پیش‌نمایش سبک رسانه پذیرش کامل نشده است");
+    }
+    totalBytes += sizeBytes;
+  }
+  if (totalBytes > MAX_INTAKE_MEDIA_BYTES) {
+    throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TOTAL_INVALID", 413, "مجموع رسانه‌های هر پذیرش باید حداکثر ۲۵۰ مگابایت باشد");
+  }
+  return true;
+}
+
+async function stageOperationFile(request, env, actor) {
+  requireCapability(actor, "p0.operation_file.write");
+  requireCapability(actor, "p0.intake.details.write");
+  if (!env.FILES?.put || !env.FILES?.head || !env.FILES?.list) {
+    throw new PilotOpsV2Error("P0_FILE_STORAGE_UNAVAILABLE", 503, "فضای نگهداری فایل در دسترس نیست");
+  }
+  let form;
+  try { form = await request.formData(); } catch { throw new PilotOpsV2Error("P0_MULTIPART_REQUIRED", 400, "فایل ارسال نشده است"); }
+  const submissionKey = stableClientKey(form.get("submissionKey"), "کلید پیش‌نویس");
+  const uploadKey = stableClientKey(form.get("uploadKey"), "کلید فایل");
+  const derivativeKind = clean(form.get("derivativeKind"), 20).toLowerCase() || null;
+  const parentUploadKey = derivativeKind
+    ? stableClientKey(form.get("parentUploadKey"), "کلید فایل اصلی") : uploadKey;
+  if (derivativeKind && !INTAKE_DERIVATIVE_KINDS.has(derivativeKind)) {
+    throw new PilotOpsV2Error("P0_DERIVATIVE_KIND_INVALID", 400, "نوع پیش‌نمایش فایل معتبر نیست");
+  }
+  const file = form.get("file");
+  if (!file || typeof file.arrayBuffer !== "function") throw new PilotOpsV2Error("P0_FILE_REQUIRED", 400, "یک فایل انتخاب کنید");
+  if (file.size < 1) throw new PilotOpsV2Error("P0_FILE_SIZE_INVALID", 413, "فایل انتخاب‌شده خالی است");
+  const paths = await draftObjectPaths(actor, submissionKey, parentUploadKey);
+  const bytes = await file.arrayBuffer();
+  const contentType = baseContentType(file.type);
+  const contentSha256 = await sha256(bytes);
+
+  if (derivativeKind) {
+    if (contentType !== "image/webp" || file.size > MAX_DERIVATIVE_BYTES || !hasMediaSignature(bytes, contentType)) {
+      throw new PilotOpsV2Error("P0_DERIVATIVE_INVALID", 413, "پیش‌نمایش باید WebP و حداکثر ۲۵۶ کیلوبایت باشد");
+    }
+    const original = await env.FILES.head(paths.original);
+    if (!original) throw new PilotOpsV2Error("P0_STAGED_ORIGINAL_REQUIRED", 409, "ابتدا فایل اصلی را ارسال کنید");
+    const originalType = String(original.customMetadata?.contentType || "");
+    if ((derivativeKind === "thumbnail" && !originalType.startsWith("image/"))
+      || (derivativeKind === "poster" && !originalType.startsWith("video/"))) {
+      throw new PilotOpsV2Error("P0_DERIVATIVE_KIND_MISMATCH", 400, "پیش‌نمایش با نوع فایل اصلی سازگار نیست");
+    }
+    const derivativeKey = paths[derivativeKind];
+    const requestFingerprint = await fingerprint({ derivativeKind, parentUploadKey, contentType, size: file.size, contentSha256 });
+    const existing = await env.FILES.head(derivativeKey);
+    if (existing) {
+      if (Number(existing.size) !== file.size || existing.customMetadata?.fingerprint !== requestFingerprint) {
+        throw new PilotOpsV2Error("P0_IDEMPOTENCY_CONFLICT", 409, "این کلید پیش‌نمایش قبلاً برای فایل متفاوتی استفاده شده است");
+      }
+      return noStore(stagedFilePayload({ ...existing.customMetadata, sizeBytes: existing.size }, paths,
+        { replayed: true, derivativeKind }));
+    }
+    await env.FILES.put(derivativeKey, bytes, {
+      httpMetadata: { contentType: "image/webp" },
+      customMetadata: {
+        fingerprint: requestFingerprint, sha256: contentSha256, contentType: "image/webp",
+        sizeBytes: String(file.size), derivativeKind, parentSha256: String(original.customMetadata?.sha256 || ""),
+        fileNameEncoded: encodeURIComponent(safeFileName(file.name)), uploadKey: parentUploadKey,
+      },
+      sha256: contentSha256,
+    });
+    const verified = await env.FILES.head(derivativeKey);
+    if (!verified || !verified.version || !(verified.etag || verified.httpEtag)
+      || Number(verified.size) !== file.size || verified.customMetadata?.fingerprint !== requestFingerprint) {
+      throw new PilotOpsV2Error("P0_FILE_STORAGE_FAILED", 502, "ثبت و تأیید پیش‌نمایش کامل نشد");
+    }
+    return noStore(stagedFilePayload({ ...verified.customMetadata, sizeBytes: verified.size }, paths, { derivativeKind }), 201);
+  }
+
+  const mediaCategory = required(form.get("mediaCategory"), "دسته فایل پذیرش", 40);
+  let durationSeconds = null;
+  if (contentType.startsWith("image/")) {
+    if (!INTAKE_PHOTO_CATEGORIES.has(mediaCategory)) {
+      throw new PilotOpsV2Error("P0_INTAKE_MEDIA_CATEGORY_INVALID", 400, "دسته عکس پذیرش معتبر نیست");
+    }
+    if (file.size > MAX_INTAKE_PHOTO_BYTES) {
+      throw new PilotOpsV2Error("P0_INTAKE_PHOTO_SIZE_INVALID", 413, "حجم هر عکس پذیرش باید حداکثر ۱۵ مگابایت باشد");
+    }
+    if (!hasMediaSignature(bytes, contentType)) throw new PilotOpsV2Error("P0_INTAKE_MEDIA_SIGNATURE_INVALID", 415, "محتوای عکس با نوع فایل مطابقت ندارد");
+  } else if (contentType.startsWith("video/")) {
+    if (!FILE_TYPES.has(contentType) || mediaCategory !== "intake_video" || file.size > MAX_INTAKE_VIDEO_BYTES) {
+      throw new PilotOpsV2Error("P0_INTAKE_VIDEO_SIZE_INVALID", 413, "فیلم پذیرش باید معتبر و حداکثر ۵۰ مگابایت باشد");
+    }
+    const declaredDuration = Number(form.get("durationSeconds"));
+    durationSeconds = videoDurationSeconds(bytes, contentType);
+    if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 90
+      || !Number.isFinite(declaredDuration) || declaredDuration <= 0 || declaredDuration > 90
+      || Math.abs(durationSeconds - declaredDuration) > 2) {
+      throw new PilotOpsV2Error("P0_INTAKE_VIDEO_DURATION_INVALID", 400, "فیلم پذیرش باید قابل بررسی و حداکثر ۹۰ ثانیه باشد");
+    }
+    if (!hasMediaSignature(bytes, contentType)) throw new PilotOpsV2Error("P0_INTAKE_MEDIA_SIGNATURE_INVALID", 415, "محتوای فیلم با نوع فایل مطابقت ندارد");
+  } else {
+    throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TYPE_INVALID", 415, "در صف پذیرش فقط عکس یا فیلم مجاز است");
+  }
+  if (!FILE_TYPES.has(contentType)) throw new PilotOpsV2Error("P0_FILE_TYPE_INVALID", 415, "نوع این فایل مجاز نیست");
+  const fileName = safeFileName(file.name);
+  const requestFingerprint = await fingerprint({ submissionKey, uploadKey, fileName, contentType, size: file.size,
+    contentSha256, mediaCategory, durationSeconds });
+  const existing = await env.FILES.head(paths.original);
+  if (existing) {
+    if (Number(existing.size) !== file.size || existing.customMetadata?.fingerprint !== requestFingerprint) {
+      throw new PilotOpsV2Error("P0_IDEMPOTENCY_CONFLICT", 409, "این کلید فایل قبلاً برای محتوای متفاوتی استفاده شده است");
+    }
+    return noStore(stagedFilePayload({ ...existing.customMetadata, sizeBytes: existing.size }, paths, { replayed: true }));
+  }
+  const currentDraftBytes = await listedDraftOriginalBytes(env.FILES, paths.prefix, paths.original);
+  if (currentDraftBytes + file.size > MAX_INTAKE_MEDIA_BYTES) {
+    throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TOTAL_INVALID", 413, "مجموع رسانه‌های هر پذیرش باید حداکثر ۲۵۰ مگابایت باشد");
+  }
+  await env.FILES.put(paths.original, bytes, {
+    httpMetadata: { contentType: file.type },
+    customMetadata: {
+      fingerprint: requestFingerprint, sha256: contentSha256, contentType: file.type,
+      baseContentType: contentType, sizeBytes: String(file.size), mediaCategory,
+      ...(durationSeconds ? { durationSeconds: String(durationSeconds) } : {}),
+      fileNameEncoded: encodeURIComponent(fileName), uploadKey, draftId: paths.draftId,
+      createdBySubjectId: actor.subjectId, organizationId: actor.organizationId,
+    },
+    sha256: contentSha256,
+  });
+  const verified = await env.FILES.head(paths.original);
+  if (!verified || !verified.version || !(verified.etag || verified.httpEtag)
+    || Number(verified.size) !== file.size || verified.customMetadata?.fingerprint !== requestFingerprint) {
+    throw new PilotOpsV2Error("P0_FILE_STORAGE_FAILED", 502, "ثبت و تأیید فایل کامل نشد");
+  }
+  return noStore(stagedFilePayload({ ...verified.customMetadata, sizeBytes: verified.size }, paths), 201);
 }
 
 async function uploadOperationFile(request, env, actor) {
@@ -398,28 +663,30 @@ async function uploadOperationFile(request, env, actor) {
   const file = form.get("file");
   if (!file || typeof file.arrayBuffer !== "function") throw new PilotOpsV2Error("P0_FILE_REQUIRED", 400, "یک فایل انتخاب کنید");
   if (file.size < 1 || file.size > MAX_FILE_BYTES) throw new PilotOpsV2Error("P0_FILE_SIZE_INVALID", 413, "حجم هر فایل باید کمتر از ۵۰ مگابایت باشد");
-  const baseContentType = clean(file.type, 100).toLowerCase().split(";", 1)[0].trim();
-  if (!FILE_TYPES.has(baseContentType)) throw new PilotOpsV2Error("P0_FILE_TYPE_INVALID", 415, "نوع این فایل مجاز نیست");
+  const normalizedContentType = baseContentType(file.type);
+  if (!FILE_TYPES.has(normalizedContentType)) throw new PilotOpsV2Error("P0_FILE_TYPE_INVALID", 415, "نوع این فایل مجاز نیست");
   const sourceKind = required(form.get("sourceKind"), "نوع فایل", 40);
   const sourceId = required(form.get("sourceKey"), "رکورد مرتبط", 120);
+  const submissionKey = clean(form.get("submissionKey"), 180) || null;
   const source = await operationFileSource(env.DB, actor, sourceKind, sourceId);
   const bytes = await file.arrayBuffer();
   let mediaCategory = null;
   let durationSeconds = null;
   if (sourceKind === "vehicle_intake") {
     mediaCategory = required(form.get("mediaCategory"), "دسته فایل پذیرش", 40);
-    if (baseContentType.startsWith("image/")) {
+    if (normalizedContentType.startsWith("image/")) {
       if (!INTAKE_PHOTO_CATEGORIES.has(mediaCategory)) throw new PilotOpsV2Error("P0_INTAKE_MEDIA_CATEGORY_INVALID", 400, "دسته عکس پذیرش معتبر نیست");
-    } else if (baseContentType.startsWith("video/")) {
+      if (file.size > MAX_INTAKE_PHOTO_BYTES) throw new PilotOpsV2Error("P0_INTAKE_PHOTO_SIZE_INVALID", 413, "حجم هر عکس پذیرش باید حداکثر ۱۵ مگابایت باشد");
+    } else if (normalizedContentType.startsWith("video/")) {
       if (mediaCategory !== "intake_video") throw new PilotOpsV2Error("P0_INTAKE_MEDIA_CATEGORY_INVALID", 400, "دسته فیلم پذیرش معتبر نیست");
       const declaredDuration = Number(form.get("durationSeconds"));
-      durationSeconds = videoDurationSeconds(bytes, baseContentType);
+      durationSeconds = videoDurationSeconds(bytes, normalizedContentType);
       if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 90
         || !Number.isFinite(declaredDuration) || declaredDuration <= 0 || declaredDuration > 90
         || Math.abs(durationSeconds - declaredDuration) > 2) {
         throw new PilotOpsV2Error("P0_INTAKE_VIDEO_DURATION_INVALID", 400, "فیلم پذیرش باید قابل بررسی و حداکثر ۹۰ ثانیه باشد");
       }
-    } else if (baseContentType.startsWith("audio/")) {
+    } else if (normalizedContentType.startsWith("audio/")) {
       if (mediaCategory !== "intake_audio") throw new PilotOpsV2Error("P0_INTAKE_MEDIA_CATEGORY_INVALID", 400, "دسته صدای پذیرش معتبر نیست");
     } else {
       throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TYPE_INVALID", 415, "در پذیرش فقط عکس، فیلم یا صدای توضیحات مجاز است");
@@ -430,10 +697,17 @@ async function uploadOperationFile(request, env, actor) {
   const key = idempotencyKey(request);
   const commandType = "p0.operation_file.upload";
   const requestFingerprint = await fingerprint({ sourceKind, sourceId, fileName, contentType: file.type, size: file.size,
-    contentSha256, mediaCategory, durationSeconds });
+    contentSha256, mediaCategory, durationSeconds, submissionKey });
   const existing = await receipt(env.DB, actor, commandType, key, requestFingerprint);
   const previous = replay(existing);
   if (previous) return noStore({ ...previous, replayed: true });
+  if (sourceKind === "vehicle_intake") {
+    const total = await first(env.DB, `SELECT COALESCE(SUM(size_bytes),0) AS total_bytes FROM p0_operation_files
+      WHERE organization_id=? AND source_kind='vehicle_intake' AND source_id=? AND deleted_at IS NULL`, actor.organizationId, sourceId);
+    if (Number(total?.total_bytes || 0) + file.size > MAX_INTAKE_MEDIA_BYTES) {
+      throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TOTAL_INVALID", 413, "مجموع رسانه‌های هر پذیرش باید حداکثر ۲۵۰ مگابایت باشد");
+    }
+  }
   const receiptId = existing?.id || await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
   const fileId = await stableId("P0-FILE", `${actor.organizationId}:${sourceKind}:${sourceId}:${key}`);
   const objectKey = ["pilot-real", actor.organizationId, sourceKind, sourceId, fileId, fileName]
@@ -454,6 +728,7 @@ async function uploadOperationFile(request, env, actor) {
     stored = await env.FILES.put(objectKey, bytes, {
       httpMetadata: { contentType: file.type },
       customMetadata: { sha256: contentSha256, sourceKind, sourceId, ...(mediaCategory ? { mediaCategory } : {}),
+        ...(submissionKey ? { submissionKey } : {}),
         ...(durationSeconds ? { durationSeconds: String(durationSeconds) } : {}) },
       sha256: contentSha256,
     });
@@ -461,7 +736,8 @@ async function uploadOperationFile(request, env, actor) {
   if (!stored?.version || !stored?.etag) throw new PilotOpsV2Error("P0_FILE_STORAGE_FAILED", 502, "ثبت پایدار فایل کامل نشد");
   const availableAt = new Date().toISOString();
   const result = { file: publicFile({ id: fileId, file_name: fileName, content_type: file.type,
-    size_bytes: file.size, content_sha256: contentSha256, created_at: availableAt }) };
+    size_bytes: file.size, content_sha256: contentSha256, created_at: availableAt,
+    media_category: mediaCategory, duration_seconds: durationSeconds }) };
   const current = await first(env.DB, "SELECT state FROM p0_operation_files WHERE id=?", fileId);
   if (current?.state !== "available") {
     await env.DB.batch([
@@ -469,26 +745,222 @@ async function uploadOperationFile(request, env, actor) {
         WHERE id=? AND state='pending_r2'`).bind(stored.version, stored.etag, availableAt, availableAt, fileId),
       audit(env.DB, await stableId("P0-AUDIT", `${receiptId}:file`), actor,
         "operation_file_available", "operation_file", fileId, requestFingerprint,
-        { sourceKind, contentSha256, sizeBytes: file.size, mediaCategory, durationSeconds }, source.vehicleId, source.cycleId),
+        { sourceKind, sourceId, submissionKey, contentSha256, sizeBytes: file.size, mediaCategory, durationSeconds }, source.vehicleId, source.cycleId),
       receiptComplete(env.DB, receiptId, "operation_file", fileId, result),
     ]);
   }
   return noStore(result, 201);
 }
 
-async function downloadOperationFile(request, env, actor, fileId) {
+async function finalizeOperationFile(request, env, actor) {
+  requireCapability(actor, "p0.operation_file.write");
+  if (!env.FILES?.head) throw new PilotOpsV2Error("P0_FILE_STORAGE_UNAVAILABLE", 503, "فضای نگهداری فایل در دسترس نیست");
+  const body = await jsonBody(request);
+  const submissionKey = stableClientKey(body.submissionKey, "کلید پیش‌نویس");
+  const uploadKey = stableClientKey(body.uploadKey, "کلید فایل");
+  const sourceId = required(body.sourceKey, "پذیرش مرتبط", 120);
+  const source = await operationFileSource(env.DB, actor, "vehicle_intake", sourceId, { write: true });
+  const paths = await draftObjectPaths(actor, submissionKey, uploadKey);
+  const original = await env.FILES.head(paths.original);
+  const metadata = original?.customMetadata || {};
+  if (!original || !original.version || !(original.etag || original.httpEtag)
+    || metadata.draftId !== paths.draftId || metadata.createdBySubjectId !== actor.subjectId
+    || metadata.organizationId !== actor.organizationId || metadata.uploadKey !== uploadKey) {
+    throw new PilotOpsV2Error("P0_STAGED_FILE_NOT_FOUND", 404, "فایل ارسال‌شده برای این پیش‌نویس پیدا نشد");
+  }
+  const contentType = String(metadata.contentType || "");
+  const normalizedContentType = baseContentType(metadata.baseContentType || contentType);
+  const sizeBytes = Number(original.size || metadata.sizeBytes || 0);
+  const contentSha256 = String(metadata.sha256 || "");
+  const mediaCategory = required(metadata.mediaCategory, "دسته فایل پذیرش", 40);
+  const durationSeconds = metadata.durationSeconds ? Number(metadata.durationSeconds) : null;
+  if (!/^[0-9a-f]{64}$/.test(contentSha256) || sizeBytes < 1 || sizeBytes > MAX_FILE_BYTES) {
+    throw new PilotOpsV2Error("P0_STAGED_FILE_INTEGRITY_FAILED", 409, "هویت فایل ارسال‌شده قابل تأیید نیست");
+  }
+  let derivativeKind;
+  if (normalizedContentType.startsWith("image/")) {
+    if (!INTAKE_PHOTO_CATEGORIES.has(mediaCategory) || sizeBytes > MAX_INTAKE_PHOTO_BYTES) {
+      throw new PilotOpsV2Error("P0_INTAKE_PHOTO_SIZE_INVALID", 413, "عکس پذیرش معتبر نیست");
+    }
+    derivativeKind = "thumbnail";
+  } else if (normalizedContentType.startsWith("video/")) {
+    if (mediaCategory !== "intake_video" || sizeBytes > MAX_INTAKE_VIDEO_BYTES
+      || !Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 90) {
+      throw new PilotOpsV2Error("P0_INTAKE_VIDEO_DURATION_INVALID", 400, "فیلم پذیرش معتبر نیست");
+    }
+    derivativeKind = "poster";
+  } else {
+    throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TYPE_INVALID", 415, "نوع رسانه پذیرش معتبر نیست");
+  }
+  const derivative = await env.FILES.head(paths[derivativeKind]);
+  if (!derivative || !derivative.version || !(derivative.etag || derivative.httpEtag)
+    || Number(derivative.size || 0) < 1 || Number(derivative.size) > MAX_DERIVATIVE_BYTES
+    || derivative.customMetadata?.derivativeKind !== derivativeKind
+    || derivative.customMetadata?.parentSha256 !== contentSha256) {
+    throw new PilotOpsV2Error("P0_MEDIA_DERIVATIVE_REQUIRED", 409,
+      derivativeKind === "thumbnail" ? "پیش‌نمایش سبک عکس کامل نشده است" : "پوستر سبک فیلم کامل نشده است");
+  }
+  const fileId = await stableId("P0-FILE", `${actor.organizationId}:vehicle_intake:${sourceId}:${paths.draftId}:${paths.uploadId}`);
+  const existingFile = await first(env.DB, `SELECT file.*,
+      json_extract(audit.detail_json,'$.mediaCategory') AS media_category,
+      json_extract(audit.detail_json,'$.durationSeconds') AS duration_seconds
+    FROM p0_operation_files file LEFT JOIN p0_audit_events audit
+      ON audit.organization_id=file.organization_id AND audit.entity_kind='operation_file'
+      AND audit.entity_id=file.id AND audit.action='operation_file_available'
+    WHERE file.id=? AND file.organization_id=?`, fileId, actor.organizationId);
+  if (existingFile) {
+    if (String(existingFile.source_id) !== sourceId || String(existingFile.object_key) !== paths.original) {
+      throw new PilotOpsV2Error("P0_IDEMPOTENCY_CONFLICT", 409, "فایل قبلاً به پذیرش متفاوتی متصل شده است");
+    }
+    if (existingFile.deleted_at) throw new PilotOpsV2Error("P0_OPERATION_FILE_ARCHIVED", 409, "فایل قبلاً از پرونده بایگانی شده است");
+    return noStore({ file: publicFile({ ...existingFile, thumbnail_available: derivativeKind === "thumbnail",
+      poster_available: derivativeKind === "poster" }), replayed: true });
+  }
+  const currentTotal = await first(env.DB, `SELECT COALESCE(SUM(size_bytes),0) AS total_bytes FROM p0_operation_files
+    WHERE organization_id=? AND source_kind='vehicle_intake' AND source_id=? AND deleted_at IS NULL`, actor.organizationId, sourceId);
+  if (Number(currentTotal?.total_bytes || 0) + sizeBytes > MAX_INTAKE_MEDIA_BYTES) {
+    throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TOTAL_INVALID", 413, "مجموع رسانه‌های هر پذیرش باید حداکثر ۲۵۰ مگابایت باشد");
+  }
+  const key = idempotencyKey(request);
+  const commandType = "p0.operation_file.finalize";
+  const requestFingerprint = await fingerprint({ submissionKey, uploadKey, sourceId, objectKey: paths.original,
+    contentSha256, sizeBytes, mediaCategory, durationSeconds, derivativeKind });
+  const existingReceipt = await receipt(env.DB, actor, commandType, key, requestFingerprint);
+  const previous = replay(existingReceipt);
+  if (previous) return noStore({ ...previous, replayed: true });
+  const receiptId = existingReceipt?.id || await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const availableAt = new Date().toISOString();
+  const fileName = decodeMetadataText(metadata.fileNameEncoded, "intake-media");
+  const result = { file: publicFile({
+    id: fileId, file_name: fileName, content_type: contentType, size_bytes: sizeBytes,
+    content_sha256: contentSha256, created_at: availableAt, media_category: mediaCategory,
+    duration_seconds: durationSeconds, thumbnail_available: derivativeKind === "thumbnail",
+    poster_available: derivativeKind === "poster",
+  }) };
+  const statements = [];
+  if (!existingReceipt) statements.push(receiptInsert(env.DB, receiptId, actor, commandType, key, requestFingerprint));
+  statements.push(
+    env.DB.prepare(`INSERT INTO p0_operation_files
+      (id,command_receipt_id,organization_id,source_kind,source_id,vehicle_id,ownership_cycle_id,object_key,
+       file_name,content_type,size_bytes,content_sha256,state,r2_version,r2_etag,created_by_subject_id,available_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'available',?,?,?,?,?)`).bind(fileId, receiptId, actor.organizationId,
+      "vehicle_intake", sourceId, source.vehicleId, source.cycleId, paths.original, fileName, contentType,
+      sizeBytes, contentSha256, String(original.version), String(original.etag || original.httpEtag),
+      actor.subjectId, availableAt, availableAt),
+    audit(env.DB, await stableId("P0-AUDIT", `${receiptId}:file`), actor,
+      "operation_file_available", "operation_file", fileId, requestFingerprint,
+      { sourceKind: "vehicle_intake", sourceId, submissionKey, contentSha256, sizeBytes, mediaCategory, durationSeconds,
+        previewKind: derivativeKind, derivativeSizeBytes: Number(derivative.size), fileRole: "original" }, source.vehicleId, source.cycleId),
+    receiptComplete(env.DB, receiptId, "operation_file", fileId, result),
+  );
+  await env.DB.batch(statements);
+  return noStore(result, 201);
+}
+
+async function softDeleteOperationFile(request, env, actor, fileId) {
+  requireCapability(actor, "p0.operation_file.write");
+  const row = await first(env.DB, `SELECT * FROM p0_operation_files WHERE id=? AND organization_id=?`, fileId, actor.organizationId);
+  if (!row) throw new PilotOpsV2Error("P0_RESOURCE_NOT_FOUND", 404, "فایل پیدا نشد");
+  await operationFileSource(env.DB, actor, String(row.source_kind), String(row.source_id), { write: true });
+  const body = await jsonBody(request);
+  const reason = required(body.reason, "دلیل حذف فایل", 500);
+  if (String(row.source_kind) === "vehicle_intake" && /^(image|video)\//i.test(String(row.content_type))) {
+    const remaining = await first(env.DB, `SELECT COUNT(*) AS count FROM p0_operation_files
+      WHERE organization_id=? AND source_kind='vehicle_intake' AND source_id=? AND id<>?
+        AND deleted_at IS NULL AND state='available' AND (content_type LIKE 'image/%' OR content_type LIKE 'video/%')`,
+    actor.organizationId, row.source_id, fileId);
+    if (Number(remaining?.count || 0) < 1) {
+      throw new PilotOpsV2Error("P0_INTAKE_MEDIA_REQUIRED", 409, "حداقل یک عکس یا یک فیلم باید در پذیرش باقی بماند");
+    }
+  }
+  const key = idempotencyKey(request);
+  const commandType = "p0.operation_file.soft_delete";
+  const requestFingerprint = await fingerprint({ fileId, reason });
+  const existing = await receipt(env.DB, actor, commandType, key, requestFingerprint);
+  const previous = replay(existing);
+  if (previous) return noStore({ ...previous, replayed: true });
+  if (row.deleted_at) return noStore({ fileKey: fileId, deleted: true, r2Preserved: true, replayed: true });
+  const receiptId = existing?.id || await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const deletedAt = new Date().toISOString();
+  const result = { fileKey: fileId, deleted: true, r2Preserved: true };
+  const statements = [];
+  if (!existing) statements.push(receiptInsert(env.DB, receiptId, actor, commandType, key, requestFingerprint));
+  statements.push(
+    env.DB.prepare(`UPDATE p0_operation_files SET deleted_at=?,deleted_by_subject_id=?,updated_at=?
+      WHERE id=? AND organization_id=? AND deleted_at IS NULL`).bind(deletedAt, actor.subjectId, deletedAt, fileId, actor.organizationId),
+    audit(env.DB, await stableId("P0-AUDIT", `${receiptId}:file-archived`), actor,
+      "operation_file_archived", "operation_file", fileId, requestFingerprint,
+      { reason, r2Preserved: true }, row.vehicle_id ? String(row.vehicle_id) : null,
+      row.ownership_cycle_id ? String(row.ownership_cycle_id) : null),
+    receiptComplete(env.DB, receiptId, "operation_file", fileId, result),
+  );
+  await env.DB.batch(statements);
+  return noStore(result);
+}
+
+function requestedByteRange(value, totalBytes) {
+  if (!value) return { offset: 0, length: totalBytes, partial: false };
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(value).trim());
+  if (!match || (!match[1] && !match[2])) return null;
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isInteger(suffix) || suffix <= 0) return null;
+    start = Math.max(0, totalBytes - suffix);
+    end = totalBytes - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] ? Number(match[2]) : totalBytes - 1;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || start >= totalBytes) return null;
+    end = Math.min(end, totalBytes - 1);
+  }
+  return { offset: start, length: end - start + 1, partial: true };
+}
+
+async function downloadOperationFile(request, env, actor, fileId, representation = "content") {
   requireCapability(actor, "p0.operation_file.read");
   const row = await first(env.DB, `SELECT * FROM p0_operation_files WHERE id=? AND organization_id=?
     AND state='available' AND deleted_at IS NULL`, fileId, actor.organizationId);
   if (!row) throw new PilotOpsV2Error("P0_RESOURCE_NOT_FOUND", 404, "فایل پیدا نشد");
-  await operationFileSource(env.DB, actor, String(row.source_kind), String(row.source_id));
-  const object = await env.FILES?.get(String(row.object_key));
-  if (!object) throw new PilotOpsV2Error("P0_FILE_STORAGE_MISSING", 404, "فایل در فضای نگهداری پیدا نشد");
-  return new Response(request.method === "HEAD" ? null : object.body, { headers: {
-    "content-type": String(row.content_type),
-    "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(String(row.file_name))}`,
+  await operationFileSource(env.DB, actor, String(row.source_kind), String(row.source_id), { write: false });
+  if (!env.FILES?.head || !env.FILES?.get) throw new PilotOpsV2Error("P0_FILE_STORAGE_UNAVAILABLE", 503, "فضای نگهداری فایل در دسترس نیست");
+  const originalKey = String(row.object_key);
+  const objectKey = representation === "thumbnail" ? `${originalKey}.thumbnail.webp`
+    : representation === "poster" ? `${originalKey}.poster.webp` : originalKey;
+  if (representation === "thumbnail" && !String(row.content_type).toLowerCase().startsWith("image/")) {
+    throw new PilotOpsV2Error("P0_RESOURCE_NOT_FOUND", 404, "پیش‌نمایش عکس پیدا نشد");
+  }
+  if (representation === "poster" && !String(row.content_type).toLowerCase().startsWith("video/")) {
+    throw new PilotOpsV2Error("P0_RESOURCE_NOT_FOUND", 404, "پوستر فیلم پیدا نشد");
+  }
+  const head = await env.FILES.head(objectKey);
+  if (!head) {
+    throw new PilotOpsV2Error("P0_FILE_STORAGE_MISSING", 404,
+      representation === "content" ? "فایل در فضای نگهداری پیدا نشد" : "پیش‌نمایش سبک فایل هنوز ایجاد نشده است");
+  }
+  const totalBytes = Number(head.size || (representation === "content" ? row.size_bytes : 0));
+  const range = requestedByteRange(request.headers.get("range"), totalBytes);
+  if (!range) {
+    return new Response(null, { status: 416, headers: {
+      "accept-ranges": "bytes", "content-range": `bytes */${totalBytes}`, "cache-control": "private, no-store, max-age=0",
+    } });
+  }
+  const contentType = representation === "content" ? String(row.content_type) : "image/webp";
+  const headers = new Headers({
+    "content-type": contentType,
+    "content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(representation === "content"
+      ? String(row.file_name) : `${String(row.file_name)}.${representation}.webp`)}`,
+    "content-length": String(range.length), "accept-ranges": "bytes",
     "cache-control": "private, no-store, max-age=0", "x-content-type-options": "nosniff", vary: "cookie",
-  } });
+  });
+  const etag = head.httpEtag || (head.etag ? `"${String(head.etag).replace(/^"|"$/g, "")}"` : "");
+  if (etag) headers.set("etag", etag);
+  if (range.partial) headers.set("content-range", `bytes ${range.offset}-${range.offset + range.length - 1}/${totalBytes}`);
+  if (request.method === "HEAD") return new Response(null, { status: range.partial ? 206 : 200, headers });
+  const object = await env.FILES.get(objectKey, range.partial ? { range: { offset: range.offset, length: range.length } } : undefined);
+  if (!object) throw new PilotOpsV2Error("P0_FILE_STORAGE_MISSING", 404, "فایل در فضای نگهداری پیدا نشد");
+  return new Response(object.body, { status: range.partial ? 206 : 200, headers });
 }
 
 async function assignPlate(request, env, actor, vehicleId) {
@@ -561,9 +1033,15 @@ export async function handlePilotOpsV2(request, env, actor) {
   if (url.pathname === `${PREFIX}/quick-reports` && request.method === "POST") return createQuickReport(request, env, actor);
   const linkMatch = url.pathname.match(/^\/api\/p0\/quick-reports\/([^/]+)\/links$/);
   if (linkMatch && request.method === "POST") return linkQuickReport(request, env, actor, decodeURIComponent(linkMatch[1]));
+  if (url.pathname === `${PREFIX}/operation-files/stage` && request.method === "PUT") return stageOperationFile(request, env, actor);
+  if (url.pathname === `${PREFIX}/operation-files/finalize` && request.method === "POST") return finalizeOperationFile(request, env, actor);
   if (url.pathname === `${PREFIX}/operation-files` && request.method === "POST") return uploadOperationFile(request, env, actor);
-  const fileMatch = url.pathname.match(/^\/api\/p0\/operation-files\/([^/]+)\/content$/);
-  if (fileMatch && ["GET", "HEAD"].includes(request.method)) return downloadOperationFile(request, env, actor, decodeURIComponent(fileMatch[1]));
+  const fileMatch = url.pathname.match(/^\/api\/p0\/operation-files\/([^/]+)\/(content|thumbnail|poster)$/);
+  if (fileMatch && ["GET", "HEAD"].includes(request.method)) {
+    return downloadOperationFile(request, env, actor, decodeURIComponent(fileMatch[1]), fileMatch[2]);
+  }
+  const deleteMatch = url.pathname.match(/^\/api\/p0\/operation-files\/([^/]+)\/delete$/);
+  if (deleteMatch && request.method === "POST") return softDeleteOperationFile(request, env, actor, decodeURIComponent(deleteMatch[1]));
   const plateMatch = url.pathname.match(/^\/api\/p0\/vehicles\/([^/]+)\/plate$/);
   if (plateMatch && request.method === "POST") return assignPlate(request, env, actor, decodeURIComponent(plateMatch[1]));
   return null;
