@@ -2,6 +2,7 @@
 
 ## Operations real-pilot candidate
 
+- Separate new-vehicle intake from canonical current-cycle search, add IndexedDB draft recovery and verified upload progress/retry, compact active inventory, a current-cycle dossier media gallery/chooser/edit/archive path, and a centralized charcoal/orange Operations palette without a database migration.
 - Refine the mobile intake form with four visually distinct collapsible cards, compact inline document follow-up toggles, nested exterior/interior media accordions, neutral surfaces, restrained checkbox focus, and in-field Iranian plate placeholders.
 - Add current-cycle-only vehicle inventory and canonical VIN/segmented-plate/type search to Operations, reuse one shared Iranian plate component, persist extensible plate classifications, require explicit document/belonging receipt states, and create idempotent urgent insurance follow-ups inside the successful intake transaction.
 - Require a complete segmented Iranian plate and at least one intake photo or a video of no more than 90 seconds, keep VIN optional with an ordinary Operations follow-up, add controlled vehicle type/year/color inputs, conditional document metadata, the revised belongings checklist, intake notes, and real microphone audio without treating audio as visual intake evidence.

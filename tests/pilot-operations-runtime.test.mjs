@@ -90,6 +90,16 @@ test("pilot intake UI separates cards, follow-ups, media branches, and plate pla
   assert.match(css, /\.intake-form-card/);
   assert.match(css, /input\[type="checkbox"\]:focus-visible/);
   assert.match(css, /\.follow-up-toggle\.is-active/);
+  assert.match(workspace, /<h1>پذیرش خودروی جدید<\/h1>/);
+  assert.match(workspace, /key=\{intakeSession\}/);
+  assert.match(workspace, /tab === "search"/);
+  assert.match(workspace, /در حال آپلود —/);
+  assert.match(workspace, /آپلود کامل و تأیید شد ✓/);
+  assert.match(workspace, /p0\/commands\/status/);
+  assert.match(css, /\.inventory-grid/);
+  const draft = fs.readFileSync(path.join(root, "app", "operational-capture", "intake-draft.ts"), "utf8");
+  assert.match(draft, /indexedDB\.open/);
+  assert.match(draft, /intake-drafts/);
 });
 
 test("pilot real config pins the existing durable D1 and R2 resources and quick-report start URL", () => {

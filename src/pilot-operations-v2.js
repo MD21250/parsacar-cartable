@@ -92,7 +92,7 @@ async function first(db, sql, ...bindings) {
 }
 
 function noStore(payload, status = 200) {
-  return Response.json(payload, { status, headers: { "cache-control": "private, no-store, max-age=0", vary: "cookie" } });
+  return Response.json(payload, { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "private, no-store, max-age=0", vary: "cookie" } });
 }
 
 function requireCapability(actor, capability) {
@@ -366,6 +366,9 @@ function publicFile(row) {
     fileKey: String(row.id), fileName: String(row.file_name), contentType: String(row.content_type),
     sizeBytes: Number(row.size_bytes), sha256: String(row.content_sha256), createdAt: String(row.created_at),
     downloadHref: `${PREFIX}/operation-files/${encodeURIComponent(String(row.id))}/content`,
+    mediaCategory: row.media_category ? String(row.media_category) : null,
+    durationSeconds: row.duration_seconds == null ? null : Number(row.duration_seconds),
+    verified: true,
   };
 }
 
@@ -525,9 +528,14 @@ export async function intakeDetails(db, actor, vehicleId, cycleId) {
     FROM p0_vehicle_intake_details WHERE intake_id=? AND organization_id=?`, intake.id, actor.organizationId);
   const items = await all(db, `SELECT category,item_code,item_label,note FROM p0_vehicle_intake_items
     WHERE intake_id=? AND organization_id=? AND deleted_at IS NULL ORDER BY category,item_label`, intake.id, actor.organizationId);
-  const files = await all(db, `SELECT id,file_name,content_type,size_bytes,content_sha256,created_at FROM p0_operation_files
-    WHERE source_kind='vehicle_intake' AND source_id=? AND organization_id=? AND state='available' AND deleted_at IS NULL
-    ORDER BY created_at`, intake.id, actor.organizationId);
+  const files = await all(db, `SELECT file.id,file.file_name,file.content_type,file.size_bytes,file.content_sha256,file.created_at,
+      json_extract(audit.detail_json,'$.mediaCategory') AS media_category,
+      json_extract(audit.detail_json,'$.durationSeconds') AS duration_seconds
+    FROM p0_operation_files file LEFT JOIN p0_audit_events audit
+      ON audit.organization_id=file.organization_id AND audit.entity_kind='operation_file'
+      AND audit.entity_id=file.id AND audit.action='operation_file_available'
+    WHERE file.source_kind='vehicle_intake' AND file.source_id=? AND file.organization_id=?
+      AND file.state='available' AND file.deleted_at IS NULL ORDER BY file.created_at`, intake.id, actor.organizationId);
   return {
     intakeKey: String(intake.id), operationalReference: String(intake.operational_reference),
     businessDate: String(intake.business_date), occurredAt: intake.occurred_at_utc ? String(intake.occurred_at_utc) : null,

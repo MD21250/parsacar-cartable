@@ -276,6 +276,9 @@ test("vehicle intake accepts one photo, optional insurance expiry, custom vehicl
   assert.equal(dossier.body.intake.vehicleType.code, "other");
   assert.equal(dossier.body.intake.documents.find((item) => item.code === "fuel_card").note, "رمز ثبت شده: ••••");
   assert.equal("fuelCardPin" in dossier.body.intake, false);
+  assert.equal(dossier.body.intake.files.find((item) => item.contentType.startsWith("image/")).mediaCategory, "front");
+  assert.equal(dossier.body.intake.files.find((item) => item.contentType.startsWith("audio/")).mediaCategory, "intake_audio");
+  assert.equal(dossier.body.intake.files.every((item) => item.verified), true);
   env.raw.close();
 });
 
@@ -383,6 +386,40 @@ test("insurance follow-up is urgent, cycle-scoped, and idempotent", async () => 
   assert.equal(task[0].priority, "فوری");
   assert.equal(task[0].vehicle_id, first.body.vehicle.vehicleKey);
   assert.equal(task[0].ownership_cycle_id, first.body.vehicle.cycles[0].cycleKey);
+  const commandStatus = await call(env, "synthetic-insurance-follow-up", "/api/p0/commands/status?type=p0.vehicle.find_or_create&key=insurance-idempotent");
+  assert.equal(commandStatus.status, 200);
+  assert.equal(commandStatus.body.state, "completed");
+  assert.equal(commandStatus.body.result.intakeKey, first.body.intakeKey);
+  const workspace = await call(env, "synthetic-insurance-follow-up", "/api/p0/workspace");
+  assert.equal(workspace.body.vehicles[0].openActionCount, 1);
+  assert.equal(workspace.body.vehicles[0].urgentActionCount, 1);
+  env.raw.close();
+});
+
+test("intake edits are audited and vehicle archive is backend-restricted and non-destructive", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-archive-operations", "ROLE-OPERATIONS");
+  seedSubject(env.raw, "synthetic-archive-management", "ROLE-MANAGEMENT");
+  const created = await call(env, "synthetic-archive-operations", "/api/p0/vehicles", {
+    method: "POST", key: "archive-intake", body: completeIntake({ fullVin: "1N6AD0EV9FN700501", plate: "16 ب 569 ایران 46" }),
+  });
+  const edit = await call(env, "synthetic-archive-operations", `/api/p0/vehicle-intakes/${encodeURIComponent(created.body.intakeKey)}`, {
+    method: "POST", key: "intake-edit", body: { description: "توضیح ویرایش‌شده مصنوعی" },
+  });
+  assert.equal(edit.status, 200);
+  assert.equal(env.raw.prepare("SELECT description FROM p0_vehicle_intake_details WHERE intake_id=?").get(created.body.intakeKey).description, "توضیح ویرایش‌شده مصنوعی");
+  const forbidden = await call(env, "synthetic-archive-operations", `/api/p0/vehicles/${encodeURIComponent(created.body.vehicle.vehicleKey)}/archive`, {
+    method: "POST", key: "archive-forbidden", body: { reason: "آزمون مصنوعی" },
+  });
+  assert.equal(forbidden.status, 403);
+  const archived = await call(env, "synthetic-archive-management", `/api/p0/vehicles/${encodeURIComponent(created.body.vehicle.vehicleKey)}/archive`, {
+    method: "POST", key: "archive-allowed", body: { reason: "آزمون مصنوعی بایگانی" },
+  });
+  assert.equal(archived.status, 200);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM vehicles WHERE id=?").get(created.body.vehicle.vehicleKey).count, 1);
+  assert.equal(env.raw.prepare("SELECT sold FROM vehicles WHERE id=?").get(created.body.vehicle.vehicleKey).sold, 1);
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM p0_audit_events WHERE action IN ('vehicle_intake_updated','vehicle_archived')").get().count, 2);
+  assert.equal(env.raw.prepare("PRAGMA foreign_key_check").all().length, 0);
   env.raw.close();
 });
 

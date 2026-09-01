@@ -46,20 +46,21 @@ function numericInput(event: FormEvent<HTMLInputElement>, maxLength: number) {
   event.currentTarget.value = latinDigits(event.currentTarget.value).replace(/\D/g, "").slice(0, maxLength);
 }
 
-export function IranianPlateField({ prefix = "plate", required = true, legend = "پلاک ایران" }: {
+export function IranianPlateField({ prefix = "plate", required = true, legend = "پلاک ایران", initial }: {
   prefix?: string;
   required?: boolean;
   legend?: string;
+  initial?: Partial<IranianPlateParts>;
 }) {
   const numericPattern = (length: number) => required ? `[0-9۰-۹٠-٩]{${length}}` : `[0-9۰-۹٠-٩]{0,${length}}`;
   return <fieldset className="iranian-plate-field wide">
     <legend>{legend}</legend>
     <div className="iranian-plate" dir="ltr">
       <span className="iran-mark" aria-hidden="true"><b>IR</b><small>ایران</small></span>
-      <label><input name={fieldName(prefix, "Serial")} required={required} inputMode="numeric" maxLength={2} pattern={numericPattern(2)} placeholder="دو رقم" onInput={(event) => numericInput(event, 2)} aria-label="دو رقم پلاک"/></label>
-      <label><select name={fieldName(prefix, "Letter")} required={required} defaultValue="" aria-label="حرف پلاک"><option value="">حرف</option>{IRANIAN_PLATE_LETTERS.map((letter) => <option key={letter} value={letter}>{letter}</option>)}</select></label>
-      <label><input name={fieldName(prefix, "Middle")} required={required} inputMode="numeric" maxLength={3} pattern={numericPattern(3)} placeholder="سه رقم" onInput={(event) => numericInput(event, 3)} aria-label="سه رقم پلاک"/></label>
-      <label className="iran-code-field"><input name={fieldName(prefix, "IranCode")} required={required} inputMode="numeric" maxLength={2} pattern={numericPattern(2)} placeholder="ایران" onInput={(event) => numericInput(event, 2)} aria-label="کد ایران"/></label>
+      <label><input name={fieldName(prefix, "Serial")} defaultValue={initial?.serial || ""} required={required} inputMode="numeric" maxLength={2} pattern={numericPattern(2)} placeholder="دو رقم" onInput={(event) => numericInput(event, 2)} aria-label="دو رقم پلاک"/></label>
+      <label><select name={fieldName(prefix, "Letter")} required={required} defaultValue={initial?.letter || ""} aria-label="حرف پلاک"><option value="">حرف</option>{IRANIAN_PLATE_LETTERS.map((letter) => <option key={letter} value={letter}>{letter}</option>)}</select></label>
+      <label><input name={fieldName(prefix, "Middle")} defaultValue={initial?.middle || ""} required={required} inputMode="numeric" maxLength={3} pattern={numericPattern(3)} placeholder="سه رقم" onInput={(event) => numericInput(event, 3)} aria-label="سه رقم پلاک"/></label>
+      <label className="iran-code-field"><input name={fieldName(prefix, "IranCode")} defaultValue={initial?.iranCode || ""} required={required} inputMode="numeric" maxLength={2} pattern={numericPattern(2)} placeholder="ایران" onInput={(event) => numericInput(event, 2)} aria-label="کد ایران"/></label>
     </div>
   </fieldset>;
 }

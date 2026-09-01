@@ -204,6 +204,9 @@ function vehicleOption(row, includeVin = false) {
     operationalReference: cleanText(row.operational_reference, 100) || null,
     ...(includeVin ? { vin: cleanText(row.full_vin, 17) || null } : {}),
     currentStatus: cleanText(row.vehicle_status, 100) || "نامشخص",
+    openActionCount: Number(row.open_action_count || 0),
+    urgentActionCount: Number(row.urgent_action_count || 0),
+    thumbnailHref: row.thumbnail_file_id ? `/api/p0/operation-files/${encodeURIComponent(String(row.thumbnail_file_id))}/content` : null,
     cycles: [{
       cycleKey: String(row.cycle_id),
       label: cycleLabel(row),
@@ -252,7 +255,16 @@ async function scopedVehicles(db, actor, filters = {}) {
   const result = await all(db, [
     "SELECT vehicle.id AS vehicle_id,vehicle.name AS vehicle_name,vehicle.plate,vehicle.status AS vehicle_status,",
     "identity.full_vin,cycle.id AS cycle_id,cycle.cycle_number,cycle.opened_on,cycle.closed_on,cycle.status AS cycle_status,",
-    "intake.operational_reference,profile.plate_type_code",
+    "intake.operational_reference,profile.plate_type_code,",
+    `(SELECT COUNT(*) FROM p0_work_orders action WHERE action.organization_id=intake.organization_id
+      AND action.vehicle_id=vehicle.id AND action.ownership_cycle_id=cycle.id
+      AND action.status NOT IN ('تأیید شده','لغو شده')) AS open_action_count,`,
+    `(SELECT COUNT(*) FROM p0_work_orders action WHERE action.organization_id=intake.organization_id
+      AND action.vehicle_id=vehicle.id AND action.ownership_cycle_id=cycle.id AND action.priority='فوری'
+      AND action.status NOT IN ('تأیید شده','لغو شده')) AS urgent_action_count,`,
+    `(SELECT file.id FROM p0_operation_files file WHERE file.organization_id=intake.organization_id
+      AND file.source_kind='vehicle_intake' AND file.source_id=intake.id AND file.state='available'
+      AND file.deleted_at IS NULL AND file.content_type LIKE 'image/%' ORDER BY file.created_at LIMIT 1) AS thumbnail_file_id`,
     "FROM vehicles vehicle JOIN vehicle_asset_identities identity ON identity.vehicle_id=vehicle.id",
     "JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id AND cycle.status='فعال' AND cycle.closed_on IS NULL",
     "LEFT JOIN p0_vehicle_intakes_v2 intake ON intake.vehicle_id=vehicle.id AND intake.ownership_cycle_id=cycle.id",
@@ -483,6 +495,7 @@ async function workspacePayload(db, actor) {
       createProvider: actor.capabilities.has("p0.provider.write"),
       manageEvidence: actor.capabilities.has("p0.evidence.write"),
       quickReports: actor.capabilities.has("p0.quick_report.write"),
+      archiveVehicle: actor.roleId === "ROLE-MANAGEMENT",
     },
     vehicles,
     assignees: await assigneeChoices(db, actor),
@@ -1515,6 +1528,83 @@ async function vehicleWorkspace(env, actor, vehicleId, cycleId) {
   });
 }
 
+async function commandStatus(env, actor, commandType, key) {
+  requireCapability(actor, "p0.vehicle.intake");
+  if (commandType !== "p0.vehicle.find_or_create") throw new P0Error("P0_COMMAND_STATUS_TYPE_INVALID", 400, "نوع درخواست قابل بررسی نیست");
+  const normalizedKey = requireValue(key, "کلید ثبت", 200);
+  const row = await first(env.DB, `SELECT state,target_kind,target_id,result_json FROM p0_command_receipts
+    WHERE organization_id=? AND command_type=? AND idempotency_key=?`, actor.organizationId, commandType, normalizedKey);
+  if (!row) return noStore({ state: "unknown", result: null });
+  let result = null;
+  if (row.state === "completed" && row.result_json) {
+    try { result = JSON.parse(String(row.result_json)); } catch { result = null; }
+  }
+  return noStore({ state: String(row.state), targetKind: row.target_kind || null, targetId: row.target_id || null, result });
+}
+
+async function archiveVehicle(request, env, actor, vehicleId) {
+  if (actor.roleId !== "ROLE-MANAGEMENT") throw new P0Error("P0_AUTHORIZATION_DENIED", 403, "بایگانی پرونده فقط برای نقش مجاز است");
+  const body = await bodyJson(request);
+  const reason = requireValue(body.reason, "دلیل بایگانی", 500);
+  const context = await first(env.DB, `SELECT vehicle.id AS vehicle_id,cycle.id AS cycle_id FROM vehicles vehicle
+    JOIN vehicle_ownership_cycles cycle ON cycle.vehicle_id=vehicle.id AND cycle.status='فعال' AND cycle.closed_on IS NULL
+    WHERE vehicle.id=? AND COALESCE(vehicle.sold,0)=0`, vehicleId);
+  if (!context) throw new P0Error("P0_RESOURCE_NOT_FOUND", 404, "پرونده فعال برای بایگانی پیدا نشد");
+  if (!hasObjectScope(actor, String(context.vehicle_id), String(context.cycle_id))) throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "این پرونده خارج از محدوده دسترسی شماست");
+  const key = request.headers.get("idempotency-key") || "";
+  const commandType = "p0.vehicle.archive";
+  const requestFingerprint = await objectHash({ vehicleId, cycleId: context.cycle_id, reason });
+  const existing = await loadReceipt(env.DB, actor, commandType, key, requestFingerprint);
+  const previous = completedResult(existing);
+  if (previous) return noStore({ ...previous, replayed: true });
+  const now = new Date().toISOString();
+  const receiptId = existing?.id || await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const result = { vehicleKey: vehicleId, cycleKey: String(context.cycle_id), archived: true };
+  const statements = [];
+  if (!existing) statements.push(receiptInsert(env.DB, receiptId, actor, commandType, key, requestFingerprint));
+  statements.push(
+    env.DB.prepare("UPDATE vehicles SET sold=1,status='بایگانی شده',updated_at=? WHERE id=? AND COALESCE(sold,0)=0").bind(now, vehicleId),
+    env.DB.prepare("UPDATE vehicle_ownership_cycles SET status='بسته',closed_on=? WHERE id=? AND status='فعال' AND closed_on IS NULL").bind(now.slice(0, 10), context.cycle_id),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:archive`), actor, "vehicle_archived", "vehicle", vehicleId,
+      vehicleId, String(context.cycle_id), requestFingerprint, { reason }),
+    receiptComplete(env.DB, receiptId, "vehicle", vehicleId, result),
+  );
+  await env.DB.batch(statements);
+  return noStore(result);
+}
+
+async function updateIntake(request, env, actor, intakeId) {
+  requireCapability(actor, "p0.vehicle.intake");
+  const intake = await first(env.DB, `SELECT id,vehicle_id,ownership_cycle_id FROM p0_vehicle_intakes_v2
+    WHERE id=? AND organization_id=? AND deleted_at IS NULL`, intakeId, actor.organizationId);
+  if (!intake || !hasObjectScope(actor, String(intake.vehicle_id), String(intake.ownership_cycle_id))) {
+    throw new P0Error("P0_OBJECT_SCOPE_DENIED", 403, "این پذیرش خارج از محدوده دسترسی شماست");
+  }
+  await vehicleCycle(env.DB, actor, String(intake.vehicle_id), String(intake.ownership_cycle_id));
+  const body = await bodyJson(request);
+  const description = cleanText(body.description, 3000);
+  const key = request.headers.get("idempotency-key") || "";
+  const commandType = "p0.vehicle_intake.update";
+  const requestFingerprint = await objectHash({ intakeId, description });
+  const existing = await loadReceipt(env.DB, actor, commandType, key, requestFingerprint);
+  const previous = completedResult(existing);
+  if (previous) return noStore({ ...previous, replayed: true });
+  const receiptId = existing?.id || await stableId("P0-RECEIPT", `${actor.organizationId}:${commandType}:${key}`);
+  const now = new Date().toISOString();
+  const result = { intakeKey: intakeId, description };
+  const statements = [];
+  if (!existing) statements.push(receiptInsert(env.DB, receiptId, actor, commandType, key, requestFingerprint));
+  statements.push(
+    env.DB.prepare("UPDATE p0_vehicle_intake_details SET description=?,updated_at=? WHERE intake_id=? AND organization_id=?")
+      .bind(description || null, now, intakeId, actor.organizationId),
+    auditInsert(env.DB, await stableId("P0-AUDIT", `${receiptId}:intake-update`), actor, "vehicle_intake_updated",
+      "vehicle_intake", intakeId, String(intake.vehicle_id), String(intake.ownership_cycle_id), requestFingerprint, { fields: ["description"] }),
+    receiptComplete(env.DB, receiptId, "vehicle_intake", intakeId, result),
+  );
+  await env.DB.batch(statements);
+  return noStore(result);
+}
+
 export function isP0Path(pathname) {
   return pathname === PREFIX || pathname.startsWith(`${PREFIX}/`);
 }
@@ -1541,7 +1631,14 @@ export async function handleP0Api(request, env, profile) {
         iranCode: url.searchParams.get("iranCode") || "",
       }) });
     }
+    if (url.pathname === `${PREFIX}/commands/status` && request.method === "GET") {
+      return await commandStatus(env, actor, url.searchParams.get("type") || "", url.searchParams.get("key") || "");
+    }
     if (url.pathname === `${PREFIX}/vehicles` && request.method === "POST") return await createVehicle(request, env, actor);
+    const archiveMatch = url.pathname.match(/^\/api\/p0\/vehicles\/([^/]+)\/archive$/);
+    if (archiveMatch && request.method === "POST") return await archiveVehicle(request, env, actor, decodeURIComponent(archiveMatch[1]));
+    const intakeUpdateMatch = url.pathname.match(/^\/api\/p0\/vehicle-intakes\/([^/]+)$/);
+    if (intakeUpdateMatch && request.method === "POST") return await updateIntake(request, env, actor, decodeURIComponent(intakeUpdateMatch[1]));
     if (url.pathname === `${PREFIX}/providers` && request.method === "POST") return await createProvider(request, env, actor);
     if (url.pathname === `${PREFIX}/work-orders` && request.method === "POST") return await createWorkOrder(request, env, actor);
     const progressMatch = url.pathname.match(/^\/api\/p0\/work-orders\/([^/]+)\/updates$/);
