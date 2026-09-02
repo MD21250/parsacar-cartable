@@ -112,8 +112,8 @@ function legacyEnvironment(env: Env): Env {
 
 function pilotQuickReportManifest() {
   return Response.json({
-    name: "ثبت سریع",
-    short_name: "ثبت سریع",
+    name: "کارتابل پارساکار",
+    short_name: "کارتابل پارساکار",
     description: "ثبت گزارش روزانه و عملیات خودرو در پارساکار",
     lang: "fa",
     dir: "rtl",

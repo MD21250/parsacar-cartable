@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (relative) => readFile(path.join(root, relative), "utf8");
+const [component, layout, globals, legacy, legacyCss, manifest] = await Promise.all([
+  read("app/pwa-install-prompt.tsx"),
+  read("app/layout.tsx"),
+  read("app/globals.css"),
+  read("public/app-v18.js"),
+  read("public/app-v18.css"),
+  read("public/manifest-v18.webmanifest"),
+]);
+
+test("mobile PWA prompt supports Android, iPhone, dismissal, and installed mode", () => {
+  assert.match(component, /beforeinstallprompt/);
+  assert.match(component, /installPrompt\.prompt\(\)/);
+  assert.match(component, /installPrompt\.userChoice/);
+  assert.match(component, /display-mode: standalone/);
+  assert.match(component, /standalone === true/);
+  assert.match(component, /iPad\|iPhone\|iPod/);
+  assert.match(component, /افزودن به صفحه اصلی/);
+  assert.match(component, /نصب کارتابل پارساکار/);
+  assert.match(component, /serviceWorker\.register\("\/sw-v18\.js\?release=20\.2"/);
+  assert.match(layout, /<PwaInstallPrompt \/>/);
+  assert.match(layout, /appleWebApp/);
+  assert.match(globals, /@media \(min-width: 781px\)[\s\S]*\.pwa-install-notice \{ display: none; \}/);
+});
+
+test("legacy pages receive the same guarded install experience", () => {
+  assert.match(legacy, /beforeinstallprompt/);
+  assert.match(legacy, /prompt\.prompt\(\)/);
+  assert.match(legacy, /pendingPwaInstallPrompt = event/);
+  assert.match(legacy, /افزودن به صفحه اصلی/);
+  assert.match(legacy, /نصب کارتابل پارساکار/);
+  assert.match(legacy, /pwaStandalone\(\)/);
+  assert.match(legacyCss, /@media\(min-width:781px\)\{\.v18-pwa-install\{display:none\}\}/);
+});
+
+test("manifest exposes stable identity and installable PNG icon sizes", () => {
+  const parsed = JSON.parse(manifest);
+  assert.equal(parsed.name, "کارتابل پارساکار");
+  assert.equal(parsed.short_name, "کارتابل پارساکار");
+  assert.equal(parsed.id, "/");
+  assert.equal(parsed.display, "standalone");
+  assert.ok(parsed.icons.some((icon) => icon.src === "/app-icon-192.png" && icon.sizes === "192x192"));
+  assert.ok(parsed.icons.some((icon) => icon.src === "/app-icon-512.png" && icon.sizes === "512x512"));
+});

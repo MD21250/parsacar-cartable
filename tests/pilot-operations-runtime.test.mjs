@@ -108,6 +108,8 @@ test("pilot real config pins the existing durable D1 and R2 resources and quick-
   assert.match(config, /7f843a3d-9fe3-4c4e-9038-ee599476c468/);
   assert.match(config, /parsacar-operations-pilot-real-v1-files/g);
   assert.match(config, /"RUNTIME_ENVIRONMENT": "pilot-real"/);
+  assert.match(worker, /name:\s*"کارتابل پارساکار"/);
+  assert.match(worker, /short_name:\s*"کارتابل پارساکار"/);
   assert.match(worker, /start_url:\s*"\/operations-v18\?view=reports"/);
 });
 

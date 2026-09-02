@@ -1,4 +1,103 @@
 const logoPath = "/parsacar-logo.jpg";
+const pwaDismissedAtKey = "parsacar-pwa-install-dismissed-at";
+const pwaDismissForMs = 7 * 24 * 60 * 60 * 1000;
+let pendingPwaInstallPrompt = null;
+
+function pwaStandalone() {
+  return window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+}
+
+function pwaIos() {
+  return /iPad|iPhone|iPod/i.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function pwaMobile() {
+  return navigator.userAgentData?.mobile === true || pwaIos() || /Android|Mobile/i.test(navigator.userAgent);
+}
+
+function pwaRecentlyDismissed() {
+  try {
+    const dismissedAt = Number(localStorage.getItem(pwaDismissedAtKey) || 0);
+    return Number.isFinite(dismissedAt) && Date.now() - dismissedAt < pwaDismissForMs;
+  } catch { return false; }
+}
+
+function dismissPwaInstallNotice() {
+  try { localStorage.setItem(pwaDismissedAtKey, String(Date.now())); } catch {}
+  document.querySelector(".v18-pwa-install")?.remove();
+}
+
+function installPwaNotice() {
+  if (!document.body || document.querySelector(".v18-pwa-install") || pwaStandalone() || !pwaMobile() || pwaRecentlyDismissed()) return;
+  const ios = pwaIos();
+  if (!ios && !pendingPwaInstallPrompt) return;
+  const notice = document.createElement("aside");
+  notice.className = "v18-pwa-install";
+  notice.setAttribute("role", "dialog");
+  notice.setAttribute("aria-modal", "false");
+  notice.setAttribute("aria-labelledby", "v18-pwa-install-title");
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "v18-pwa-install-close";
+  close.setAttribute("aria-label", "بستن پیشنهاد نصب");
+  close.textContent = "×";
+  close.addEventListener("click", dismissPwaInstallNotice);
+  const icon = document.createElement("img");
+  icon.src = "/app-icon-192.png";
+  icon.alt = "";
+  icon.width = 52;
+  icon.height = 52;
+  const copy = document.createElement("div");
+  copy.className = "v18-pwa-install-copy";
+  const title = document.createElement("strong");
+  title.id = "v18-pwa-install-title";
+  title.textContent = "نصب کارتابل پارساکار";
+  const detail = document.createElement("p");
+  detail.textContent = ios
+    ? "در Safari دکمه اشتراک‌گذاری را بزنید، سپس «افزودن به صفحه اصلی» و «افزودن» را انتخاب کنید."
+    : "برای دسترسی سریع‌تر، کارتابل پارساکار را روی گوشی نصب کنید.";
+  copy.append(title, detail);
+  const actions = document.createElement("div");
+  actions.className = "v18-pwa-install-actions";
+  const primary = document.createElement("button");
+  primary.type = "button";
+  primary.className = "v18-pwa-install-primary";
+  primary.textContent = ios ? "متوجه شدم" : "نصب برنامه";
+  primary.addEventListener("click", async () => {
+    if (ios) { dismissPwaInstallNotice(); return; }
+    const prompt = pendingPwaInstallPrompt;
+    if (!prompt) return;
+    primary.disabled = true;
+    primary.textContent = "در حال بازکردن…";
+    try {
+      await prompt.prompt();
+      await prompt.userChoice;
+      pendingPwaInstallPrompt = null;
+      notice.remove();
+    } finally {
+      primary.disabled = false;
+    }
+  });
+  const later = document.createElement("button");
+  later.type = "button";
+  later.className = "v18-pwa-install-secondary";
+  later.textContent = "فعلاً نه";
+  later.addEventListener("click", dismissPwaInstallNotice);
+  actions.append(primary, later);
+  notice.append(close, icon, copy, actions);
+  document.body.append(notice);
+}
+
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  pendingPwaInstallPrompt = event;
+  installPwaNotice();
+});
+window.addEventListener("appinstalled", () => {
+  pendingPwaInstallPrompt = null;
+  document.querySelector(".v18-pwa-install")?.remove();
+});
 
 function installLogo(root = document) {
   for (const element of root.querySelectorAll?.(".logo,.brand-logo,.brandMark,.brand-mark,.brand>i,.brand>.mark") || []) {
@@ -304,7 +403,7 @@ function decorateIcons(root = document) {
 
 async function registerWorker() {
   if (!("serviceWorker" in navigator) || location.protocol !== "https:") return;
-  try { await navigator.serviceWorker.register("/sw-v18.js?release=19.0", { scope: "/", updateViaCache:"none" }); } catch {}
+  try { await navigator.serviceWorker.register("/sw-v18.js?release=20.2", { scope: "/", updateViaCache:"none" }); } catch {}
 }
 
 function bootEnhancements() {
@@ -315,6 +414,7 @@ function bootEnhancements() {
   installDashboardLink();
   installSkipLink();
   installMobileNavigation();
+  installPwaNotice();
   installJalaliInputs();
   registerWorker();
   const observer = new MutationObserver((mutations) => {

@@ -1,10 +1,17 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { PwaInstallPrompt } from "./pwa-install-prompt";
 
 export const metadata: Metadata = {
-  title: "کارتابل اداری پارساکار",
+  title: "کارتابل پارساکار",
   description:
     "سامانه یکپارچه عملیات، وظایف، خودروها، اسناد و کنترل مالی پارساکار",
+  manifest: "/manifest-v18.webmanifest",
+  appleWebApp: {
+    capable: true,
+    title: "کارتابل پارساکار",
+    statusBarStyle: "default",
+  },
   other: {
     "codex-preview": "development",
   },
@@ -22,7 +29,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="fa" dir="rtl">
-      <body>{children}</body>
+      <body>{children}<PwaInstallPrompt /></body>
     </html>
   );
 }
