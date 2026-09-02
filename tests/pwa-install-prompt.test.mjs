@@ -6,14 +6,18 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relative) => readFile(path.join(root, relative), "utf8");
-const [component, layout, globals, legacy, legacyCss, manifest] = await Promise.all([
+const [component, layout, globals, legacy, legacyCss, manifest, icon192, icon512] = await Promise.all([
   read("app/pwa-install-prompt.tsx"),
   read("app/layout.tsx"),
   read("app/globals.css"),
   read("public/app-v18.js"),
   read("public/app-v18.css"),
   read("public/manifest-v18.webmanifest"),
+  readFile(path.join(root, "public/app-icon-192.png")),
+  readFile(path.join(root, "public/app-icon-512.png")),
 ]);
+
+const pngSize = (buffer) => ({ width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) });
 
 test("mobile PWA prompt supports Android, iPhone, dismissal, and installed mode", () => {
   assert.match(component, /beforeinstallprompt/);
@@ -48,4 +52,6 @@ test("manifest exposes stable identity and installable PNG icon sizes", () => {
   assert.equal(parsed.display, "standalone");
   assert.ok(parsed.icons.some((icon) => icon.src === "/app-icon-192.png" && icon.sizes === "192x192"));
   assert.ok(parsed.icons.some((icon) => icon.src === "/app-icon-512.png" && icon.sizes === "512x512"));
+  assert.deepEqual(pngSize(icon192), { width: 192, height: 192 });
+  assert.deepEqual(pngSize(icon512), { width: 512, height: 512 });
 });

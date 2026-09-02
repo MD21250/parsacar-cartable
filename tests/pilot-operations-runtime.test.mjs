@@ -111,6 +111,8 @@ test("pilot real config pins the existing durable D1 and R2 resources and quick-
   assert.match(worker, /name:\s*"کارتابل پارساکار"/);
   assert.match(worker, /short_name:\s*"کارتابل پارساکار"/);
   assert.match(worker, /start_url:\s*"\/operations-v18\?view=reports"/);
+  assert.match(worker, /src:\s*"\/app-icon-192\.png"/);
+  assert.match(worker, /src:\s*"\/app-icon-512\.png"/);
 });
 
 test("pilot v2 migration is additive, retry-safe, and keeps report and file rows soft-delete only", () => {
