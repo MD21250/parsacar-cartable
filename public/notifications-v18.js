@@ -54,7 +54,7 @@ function urlBase64ToUint8Array(base64) {
 
 async function getRegistration() {
   if (!("serviceWorker" in navigator)) throw new Error("این مرورگر Service Worker را پشتیبانی نمی‌کند.");
-  registration = await navigator.serviceWorker.register("/sw-v18.js?release=19.1", { scope:"/", updateViaCache:"none" });
+  registration = await navigator.serviceWorker.register("/sw-v18.js?release=20.3", { scope:"/", updateViaCache:"none" });
   await navigator.serviceWorker.ready;
   return registration;
 }

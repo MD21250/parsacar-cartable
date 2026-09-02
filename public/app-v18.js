@@ -44,7 +44,7 @@ function installPwaNotice() {
   close.textContent = "×";
   close.addEventListener("click", dismissPwaInstallNotice);
   const icon = document.createElement("img");
-  icon.src = "/app-icon-192.png";
+  icon.src = "/pwa/icon-192.png";
   icon.alt = "";
   icon.width = 52;
   icon.height = 52;
@@ -403,7 +403,7 @@ function decorateIcons(root = document) {
 
 async function registerWorker() {
   if (!("serviceWorker" in navigator) || location.protocol !== "https:") return;
-  try { await navigator.serviceWorker.register("/sw-v18.js?release=20.2", { scope: "/", updateViaCache:"none" }); } catch {}
+  try { await navigator.serviceWorker.register("/sw-v18.js?release=20.3", { scope: "/", updateViaCache:"none" }); } catch {}
 }
 
 function bootEnhancements() {

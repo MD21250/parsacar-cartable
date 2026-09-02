@@ -63,4 +63,7 @@
   Cache-Control: no-cache, no-store, must-revalidate
 
 /manifest-v18.webmanifest
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/pwa/*
   Cache-Control: no-cache, must-revalidate

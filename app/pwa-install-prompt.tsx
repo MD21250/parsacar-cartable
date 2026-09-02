@@ -70,7 +70,7 @@ export function PwaInstallPrompt() {
     const iosTimer = isIos() ? window.setTimeout(() => setMode("ios"), 0) : null;
 
     if ("serviceWorker" in navigator && window.location.protocol === "https:") {
-      void navigator.serviceWorker.register("/sw-v18.js?release=20.2", {
+      void navigator.serviceWorker.register("/sw-v18.js?release=20.3", {
         scope: "/",
         updateViaCache: "none",
       }).catch(() => undefined);
@@ -107,7 +107,7 @@ export function PwaInstallPrompt() {
   return (
     <aside className="pwa-install-notice" role="dialog" aria-modal="false" aria-labelledby="pwa-install-title">
       <button className="pwa-install-close" type="button" onClick={dismiss} aria-label="بستن پیشنهاد نصب">×</button>
-      <Image src="/app-icon-192.png" width="52" height="52" alt="" aria-hidden="true" />
+      <Image src="/pwa/icon-192.png" width="52" height="52" alt="" aria-hidden="true" unoptimized />
       <div className="pwa-install-copy">
         <strong id="pwa-install-title">نصب کارتابل پارساکار</strong>
         {mode === "android" ? (

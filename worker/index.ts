@@ -123,8 +123,10 @@ function pilotQuickReportManifest() {
     background_color: "#f3f5f5",
     theme_color: "#f56a2a",
     icons: [
-      { src: "/app-icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" },
-      { src: "/app-icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
+      { src: "/pwa/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+      { src: "/pwa/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+      { src: "/pwa/icon-maskable-192.png", sizes: "192x192", type: "image/png", purpose: "maskable" },
+      { src: "/pwa/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
     ],
   }, { headers: { "cache-control": "private, no-store", "content-type": "application/manifest+json; charset=utf-8" } });
 }
@@ -136,9 +138,22 @@ const worker = {
     if (compatibilityRedirect) return compatibilityRedirect;
     const pilotEnvironment = isPilotOperationsEnvironment(env);
     if (pilotEnvironment) {
-      if (url.pathname === "/manifest-v18.webmanifest" && ["GET", "HEAD"].includes(request.method)) {
+      if (["/manifest-v18.webmanifest", "/manifest.webmanifest"].includes(url.pathname)
+        && ["GET", "HEAD"].includes(request.method)) {
         const manifest = pilotQuickReportManifest();
         return request.method === "HEAD" ? new Response(null, { status: manifest.status, headers: manifest.headers }) : manifest;
+      }
+      if (["GET", "HEAD"].includes(request.method)
+        && (url.pathname === "/sw-v18.js" || url.pathname.startsWith("/pwa/"))) {
+        const assetResponse = await env.ASSETS.fetch(request);
+        if (url.pathname !== "/sw-v18.js") return assetResponse;
+        const headers = new Headers(assetResponse.headers);
+        headers.set("cache-control", "no-cache, no-store, must-revalidate");
+        return new Response(request.method === "HEAD" ? null : assetResponse.body, {
+          status: assetResponse.status,
+          statusText: assetResponse.statusText,
+          headers,
+        });
       }
       const authResponse = await handlePilotAuth(request, env,
         (authRequest: Request) => parsacarWorker.fetch(authRequest, legacyEnvironment(env), ctx));

@@ -1,7 +1,11 @@
-const RELEASE = "parsacar-v20.0";
+const RELEASE = "parsacar-v20.3";
 
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+self.addEventListener("activate", (event) => event.waitUntil((async () => {
+  const cacheNames = await caches.keys();
+  await Promise.all(cacheNames.map((cacheName) => caches.delete(cacheName)));
+  await self.clients.claim();
+})()));
 
 async function newestNotification() {
   try {
@@ -24,8 +28,8 @@ self.addEventListener("push", (event) => {
     const url = notification?.linkUrl || notification?.link_url || "/notifications-v18";
     await self.registration.showNotification(title, {
       body,
-      icon:"/favicon.svg",
-      badge:"/favicon.svg",
+      icon:"/pwa/icon-192.png",
+      badge:"/pwa/icon-192.png",
       tag:notification?.id ? `parsacar-${notification.id}` : RELEASE,
       renotify:true,
       data:{ url, notificationId:notification?.id || null },

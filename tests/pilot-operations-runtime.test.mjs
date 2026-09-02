@@ -111,8 +111,16 @@ test("pilot real config pins the existing durable D1 and R2 resources and quick-
   assert.match(worker, /name:\s*"کارتابل پارساکار"/);
   assert.match(worker, /short_name:\s*"کارتابل پارساکار"/);
   assert.match(worker, /start_url:\s*"\/operations-v18\?view=reports"/);
-  assert.match(worker, /src:\s*"\/app-icon-192\.png"/);
-  assert.match(worker, /src:\s*"\/app-icon-512\.png"/);
+  assert.match(worker, /src:\s*"\/pwa\/icon-192\.png"[\s\S]*purpose:\s*"any"/);
+  assert.match(worker, /src:\s*"\/pwa\/icon-512\.png"[\s\S]*purpose:\s*"any"/);
+  assert.match(worker, /src:\s*"\/pwa\/icon-maskable-192\.png"[\s\S]*purpose:\s*"maskable"/);
+  assert.match(worker, /src:\s*"\/pwa\/icon-maskable-512\.png"[\s\S]*purpose:\s*"maskable"/);
+  const publicPwaRoute = worker.indexOf('url.pathname.startsWith("/pwa/")');
+  const pilotAuth = worker.indexOf("const authResponse = await handlePilotAuth");
+  assert.ok(publicPwaRoute >= 0 && publicPwaRoute < pilotAuth, "PWA icons are served before Pilot authentication");
+  assert.ok(worker.indexOf('url.pathname === "/sw-v18.js"') < pilotAuth,
+    "the service worker is served before Pilot authentication");
+  assert.match(worker, /headers\.set\("cache-control", "no-cache, no-store, must-revalidate"\)/);
 });
 
 test("pilot v2 migration is additive, retry-safe, and keeps report and file rows soft-delete only", () => {

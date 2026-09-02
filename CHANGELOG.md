@@ -2,6 +2,7 @@
 
 ## Operations real-pilot candidate
 
+- Replace the Pilot PWA icon set with owner-supplied regular, maskable, and Apple touch PNGs; publish all install resources before authentication; and invalidate the prior manifest/service-worker cache release.
 - Replace the Android PWA launcher artwork with the owner-provided Parsacar vehicle-cartable icon at the required 192px and 512px manifest sizes.
 - Add a mobile-only PWA installation notice with the native Android install prompt, Safari-specific iPhone guidance, standalone-mode suppression, and complete 192/512 app icons.
 - Correct intake media byte validation with one raw binary request per file, exact per-slot progress, distinct metadata/type/size failures, verified R2 staging, lightweight derivative-only previews, concurrent isolated slots, and a compact secondary document follow-up control without a database migration.
