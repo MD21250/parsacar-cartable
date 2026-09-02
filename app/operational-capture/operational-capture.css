@@ -198,11 +198,11 @@
 .checklist-row { min-width: 0; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; background: var(--capture-soft); display: grid; gap: 7px; transition: background-color .16s, border-color .16s; }
 .checklist-row.is-selected { border-color: #f0b18e; background: var(--capture-orange-soft); }
 .checklist-row-main { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.checklist-row-main label { min-width: 0; min-height: 36px; display: flex; align-items: center; gap: 8px; }
+.checklist-row-main label { min-width: 0; min-height: 36px; display: flex; align-items: center; gap: 8px; flex: 1 1 auto; font-size: 13px; font-weight: 800; }
 .checklist-row-main input[type="checkbox"] { width: 21px; height: 21px; min-height: 21px; margin: 0; padding: 0; accent-color: var(--capture-orange); background: white; box-shadow: none !important; flex: 0 0 auto; }
 .checklist-row-main input[type="checkbox"]:focus { border-color: #cedae0; outline: none; box-shadow: none !important; }
 .checklist-row-main input[type="checkbox"]:focus-visible { outline: 2px solid #f56a2a99; outline-offset: 2px; box-shadow: none !important; }
-.follow-up-toggle { min-height: 34px; padding: 5px 9px; border: 1px solid #c8d7dc; border-radius: 8px; color: var(--capture-navy); background: white; cursor: pointer; font-size: 10px; font-weight: 800; white-space: nowrap; }
+.follow-up-toggle { width: auto; max-width: min(104px, 33%); min-height: 34px; height: 34px; padding: 4px 8px; border: 1px solid #c8d7dc; border-radius: 8px; color: var(--capture-muted); background: white; cursor: pointer; font-size: 9px; font-weight: 700; line-height: 1; white-space: nowrap; flex: 0 1 auto; }
 .follow-up-toggle.is-active { border-color: #eab48f; color: #9a4b1f; background: var(--capture-orange-soft); }
 .follow-up-toggle:focus { outline: none; }
 .follow-up-toggle:focus-visible { outline: 2px solid #f56a2a99; outline-offset: 2px; }
@@ -247,6 +247,7 @@
 .intake-media-actions { min-width: 0; display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; }
 .intake-media-preview { min-width: 0; padding: 8px; border-radius: 10px; background: var(--capture-soft); display: grid; grid-template-columns: 112px minmax(0,1fr) auto; gap: 9px; align-items: center; }
 .intake-media-preview :is(img,video) { width: 112px; height: 80px; object-fit: cover; border-radius: 8px; background: #dfe8eb; }
+.local-media-placeholder { width: 112px; height: 80px; border: 1px solid var(--capture-line); border-radius: 8px; color: var(--capture-muted); background: #e9e5de; display: grid; place-items: center; }
 .intake-media-preview > span { min-width: 0; display: grid; gap: 4px; }
 .intake-media-preview > span b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .intake-media-preview > span small { color: var(--capture-muted); font-size: 10px; }
@@ -486,7 +487,7 @@
   .intake-media-actions { grid-template-columns: 1fr 1fr; }
   .intake-media-actions .danger { grid-column: 1 / -1; }
   .intake-media-preview { grid-template-columns: 82px minmax(0,1fr); }
-  .intake-media-preview :is(img,video) { width: 82px; height: 70px; grid-row: 1 / 3; }
+  .intake-media-preview :is(img,video,.local-media-placeholder) { width: 82px; height: 70px; grid-row: 1 / 3; }
   .intake-media-preview > .secondary { grid-column: 2; width: 100%; }
   .file-preview-grid article { grid-template-columns: 72px minmax(0, 1fr); align-items: center; }
   .file-preview-grid img, .file-preview-grid video { width: 72px; height: 72px; grid-row: 1 / 3; }
@@ -615,7 +616,8 @@
   display: grid;
   gap: 5px;
 }
-.edit-upload-progress > :is(img, video) { display: block; width: 100%; max-width: 320px; height: auto; max-height: 180px; border-radius: 9px; object-fit: cover; background: var(--capture-soft); }
+.edit-upload-progress > :is(img, video, .local-media-placeholder) { display: block; width: 100%; max-width: 320px; height: 180px; border-radius: 9px; object-fit: cover; background: var(--capture-soft); }
+.edit-upload-progress > .local-media-placeholder { display: grid; place-items: center; }
 .secondary.is-disabled { opacity: .55; cursor: not-allowed; pointer-events: none; }
 .measured-upload b,
 .edit-upload-progress b { font-size: 11px; }

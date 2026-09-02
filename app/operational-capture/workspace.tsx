@@ -8,8 +8,8 @@ import { formatJalaliDateTime, jalaliDateTimeToIso, jalaliDateToIsoDate, Persian
 import { IranianPlateField, iranianPlatePartsFromForm, iranianPlateValue, parseIranianPlateParts } from "./iranian-plate";
 import { deleteIntakeDraft, loadIntakeDraft, saveIntakeDraft, type DraftMediaItem, type IntakeDraft, type IntakeDraftScope } from "./intake-draft";
 import {
-  discardStagedIntakeFile, INTAKE_PHOTO_MAX_BYTES, INTAKE_TOTAL_MAX_BYTES,
-  INTAKE_VIDEO_MAX_BYTES, prepareIntakeMedia, stageIntakeFile, type IntakeUploadProgress,
+  discardStagedIntakeFile, prepareIntakeMedia, stageIntakeFile, validateIntakeMediaSelection,
+  type IntakeUploadProgress,
 } from "./intake-media";
 
 type VehicleCycle = { cycleKey: string; label: string; number: number; status: string; openedOn: string; closedOn: string | null };
@@ -150,12 +150,14 @@ function mediaCategoryLabel(category?: string | null) {
 }
 
 function formatFileBytes(value: number) {
+  if (value < 1024) return `${fa.format(Math.max(0, Math.round(value)))} بایت`;
   if (value >= 1024 * 1024) return `${fa.format(Math.round(value / 1024 / 1024 * 10) / 10)} مگابایت`;
-  return `${fa.format(Math.max(1, Math.round(value / 1024)))} کیلوبایت`;
+  return `${fa.format(Math.round(value / 1024 * 10) / 10)} کیلوبایت`;
 }
 
 function formatUploadSpeed(value?: number | null) {
   if (!value || value <= 0) return "در حال محاسبه سرعت…";
+  if (value < 1024) return `${fa.format(Math.max(1, Math.round(value)))} بایت بر ثانیه`;
   return value >= 1024 * 1024
     ? `${fa.format(Math.round(value / 1024 / 1024 * 10) / 10)} مگابایت بر ثانیه`
     : `${fa.format(Math.max(1, Math.round(value / 1024)))} کیلوبایت بر ثانیه`;
@@ -235,13 +237,13 @@ function MultiFileField({ name, label, accept, files, onChange, hint }: { name: 
   return <div className="multi-file-field wide"><span>{label}</span><input ref={input} name={name} type="file" multiple accept={accept} onChange={(event) => choose(event.target.files)}/><button type="button" className="secondary" onClick={() => input.current?.click()}>انتخاب از دوربین یا گالری</button>{hint ? <small>{hint}</small> : null}{files.length ? <div className="file-preview-grid">{files.map((file, index) => { const previewable = file.type.startsWith("image/") || file.type.startsWith("video/"); const url = previewable ? URL.createObjectURL(file) : ""; return <article key={`${file.name}:${file.lastModified}:${index}`}>{file.type.startsWith("image/") ? <Image src={url} alt="پیش‌نمایش فایل" width={96} height={96} unoptimized/> : file.type.startsWith("video/") ? <video src={url} muted/> : <span className="list-icon"><Icon name="file"/></span>}<b>{file.name}</b><button type="button" className="danger" onClick={() => onChange(files.filter((_, itemIndex) => itemIndex !== index))}>حذف</button></article>; })}</div> : null}</div>;
 }
 
-function LocalMediaPreview({ file, previewFile, kind, label }: { file: File; previewFile?: File; kind: "image" | "video"; label: string }) {
-  const displayedFile = previewFile || file;
-  const url = useMemo(() => URL.createObjectURL(displayedFile), [displayedFile]);
-  useEffect(() => () => URL.revokeObjectURL(url), [url]);
-  return kind === "image" || previewFile
-    ? <Image src={url} alt={`پیش‌نمایش ${label}`} width={320} height={180} unoptimized/>
-    : <video src={url} controls preload="none" aria-label={`پیش‌نمایش ${label}`}/>;
+function LocalMediaPreview({ previewFile, kind, label }: { previewFile?: File; kind: "image" | "video"; label: string }) {
+  const url = useMemo(() => previewFile ? URL.createObjectURL(previewFile) : "", [previewFile]);
+  useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
+  if (!url) {
+    return <span className="local-media-placeholder" role="status" aria-label={`در حال آماده‌سازی پیش‌نمایش ${label}`}><Icon name={kind === "video" ? "file" : "car"}/></span>;
+  }
+  return <Image src={url} alt={`پیش‌نمایش ${label}`} width={320} height={180} unoptimized decoding="async"/>;
 }
 
 function IntakeMediaSection({ category, label, kind, open, item, totalBytes, onToggle, onSelect, onRemove, onError }: {
@@ -254,26 +256,27 @@ function IntakeMediaSection({ category, label, kind, open, item, totalBytes, onT
   const accept = kind === "image" ? "image/jpeg,image/png,image/webp" : "video/mp4,video/webm,video/quicktime";
   const select = async (file: File | undefined) => {
     if (!file) return;
+    onError("");
     const localId = crypto.randomUUID();
     const uploadKey = crypto.randomUUID();
     try {
-      if (kind === "image" && !file.type.startsWith("image/")) throw new Error("یک فایل تصویری معتبر انتخاب کنید");
-      if (kind === "video" && !file.type.startsWith("video/")) throw new Error("یک فایل ویدئویی معتبر انتخاب کنید");
-      const perFileLimit = kind === "image" ? INTAKE_PHOTO_MAX_BYTES : INTAKE_VIDEO_MAX_BYTES;
-      if (file.size < 1 || file.size > perFileLimit) throw new Error(kind === "image" ? "حجم عکس نباید بیشتر از ۱۵ مگابایت باشد" : "حجم فیلم نباید بیشتر از ۵۰ مگابایت باشد");
       const replacingBytes = item?.file.size || 0;
-      if (totalBytes - replacingBytes + file.size > INTAKE_TOTAL_MAX_BYTES) throw new Error("مجموع رسانه‌های پذیرش نباید بیشتر از ۲۵۰ مگابایت باشد");
+      const metadata = validateIntakeMediaSelection(file, kind, totalBytes, replacingBytes);
       const base: IntakeMediaItem = {
         localId, idempotencyKey: uploadKey, category, kind, file, durationSeconds: null,
-        status: "queued", progress: 0, loadedBytes: 0, totalBytes: file.size,
+        status: "queued", progress: 0, loadedBytes: 0, totalBytes: metadata.sizeBytes,
         queueReason: navigator.onLine ? "concurrency" : "offline", preparationStatus: "pending",
         networkInFlight: false, derivativeInFlight: false,
       };
       await onSelect(base);
-      onError("");
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : "فایل انتخاب‌شده معتبر نیست");
     }
+  };
+  const choose = (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    input.value = "";
+    void select(file);
   };
   const statusLabel = uploadStatusLabel(item, kind);
   const locked = Boolean(item && (item.networkInFlight || item.derivativeInFlight || item.preparationStatus === "pending"));
@@ -283,14 +286,14 @@ function IntakeMediaSection({ category, label, kind, open, item, totalBytes, onT
     </button>
     {open ? <div className="intake-media-body">
       <strong className="media-destination">ثبت {kind === "image" ? "عکس" : "فیلم"} برای: {label}</strong>
-      <input ref={camera} type="file" accept={accept} capture="environment" disabled={locked} onChange={(event) => void select(event.target.files?.[0])}/>
-      <input ref={gallery} type="file" accept={accept} disabled={locked} onChange={(event) => void select(event.target.files?.[0])}/>
+      <input ref={camera} type="file" accept={accept} capture="environment" disabled={locked} onChange={(event) => choose(event.currentTarget)}/>
+      <input ref={gallery} type="file" accept={accept} disabled={locked} onChange={(event) => choose(event.currentTarget)}/>
       <div className="intake-media-actions">
         <button type="button" className="secondary" disabled={locked} onClick={() => camera.current?.click()}>+ گرفتن {kind === "image" ? `عکس ${label}` : "فیلم پذیرش"}</button>
         <button type="button" className="secondary" disabled={locked} onClick={() => gallery.current?.click()}>انتخاب از Gallery</button>
         {item ? <button type="button" className="danger" disabled={locked} onClick={onRemove}>حذف</button> : null}
       </div>
-      {item ? <><div className="intake-media-preview"><LocalMediaPreview file={item.file} previewFile={item.previewFile} kind={item.kind} label={label}/><span><b>{label}</b><small>{formatFileBytes(item.file.size)}{item.durationSeconds ? ` · ${fa.format(Math.ceil(item.durationSeconds))} ثانیه` : ""}</small><small>{statusLabel}</small></span><button type="button" className="secondary" disabled={locked} onClick={() => gallery.current?.click()}>جایگزینی</button></div>{["uploading", "verifying"].includes(item.status) ? <div className="measured-upload"><progress value={item.progress} max="100">{item.progress}%</progress><b>{formatFileBytes(item.loadedBytes || 0)} از {formatFileBytes(item.totalBytes || item.file.size)} — {fa.format(item.progress)}٪</b><small>{formatUploadSpeed(item.bytesPerSecond)} • {item.etaSeconds == null ? "در حال محاسبه زمان…" : `حدود ${fa.format(Math.max(1, Math.ceil(item.etaSeconds)))} ثانیه باقی‌مانده`}</small></div> : null}</> : null}
+      {item ? <><div className="intake-media-preview"><LocalMediaPreview previewFile={item.previewFile} kind={item.kind} label={label}/><span><b>{label}</b><small>{formatFileBytes(item.file.size)}{item.durationSeconds ? ` · ${fa.format(Math.ceil(item.durationSeconds))} ثانیه` : ""}</small><small>{statusLabel}</small></span><button type="button" className="secondary" disabled={locked} onClick={() => gallery.current?.click()}>جایگزینی</button></div>{["uploading", "verifying"].includes(item.status) ? <div className="measured-upload"><progress value={item.progress} max="100">{item.progress}%</progress><b>{formatFileBytes(item.loadedBytes || 0)} از {formatFileBytes(item.totalBytes || item.file.size)} — {fa.format(item.progress)}٪</b><small>{formatUploadSpeed(item.bytesPerSecond)} • {item.etaSeconds == null ? "در حال محاسبه زمان…" : `حدود ${fa.format(Math.max(1, Math.ceil(item.etaSeconds)))} ثانیه باقی‌مانده`}</small></div> : null}</> : null}
     </div> : null}
   </article>;
 }
@@ -695,6 +698,13 @@ function VehicleIntake({ draftScope, disabled, onCreated, onReturn }: { draftSco
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState<VehicleOption | null>(null);
   const [invalidSection, setInvalidSection] = useState<typeof openSection>(null);
+  const mediaDraftCheckpoint = useMemo(() => media.map((item) => [
+    item.localId, item.idempotencyKey, item.category, item.kind,
+    item.file.name, item.file.type, item.file.size, item.file.lastModified,
+    item.durationSeconds ?? "", item.status, item.stageKey ?? "", item.fileKey ?? "",
+    item.previewFile?.name ?? "", item.previewFile?.size ?? "", item.previewFile?.lastModified ?? "",
+    item.preparationStatus ?? "", item.error ?? "",
+  ].join("\u001f")).join("\u001e"), [media]);
 
   const formFields = () => {
     if (!formRef.current) return {};
@@ -734,7 +744,7 @@ function VehicleIntake({ draftScope, disabled, onCreated, onReturn }: { draftSco
   }, [draftScope]);
   // State changes are the debounce trigger; scheduleDraft intentionally remains outside dependencies.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { scheduleDraft(); }, [vehicleType, description, selectedDocuments, selectedBelongings, documentFollowUps, insuranceExpiry, inspectionExpiry, fuelPin, media, audio, serverResult]);
+  useEffect(() => { scheduleDraft(); }, [vehicleType, description, selectedDocuments, selectedBelongings, documentFollowUps, insuranceExpiry, inspectionExpiry, fuelPin, mediaDraftCheckpoint, audio, serverResult]);
 
   const restoreDraft = () => {
     if (!draftCandidate) return;
@@ -1040,7 +1050,7 @@ function VehicleIntake({ draftScope, disabled, onCreated, onReturn }: { draftSco
           <section data-section="documents" className={`collapsible-form-section intake-form-card wide${invalidSection === "documents" ? " is-invalid" : ""}`}>
             <CollapsibleIntakeHeading title="مدارک دریافتی" summary={selectedDocuments.size ? `${fa.format(selectedDocuments.size)} گزینه ثبت شده` : "انتخاب حداقل یک گزینه الزامی است"} icon="file" open={openSection === "documents"} onToggle={() => setOpenSection(openSection === "documents" ? null : "documents")}/>
             {openSection === "documents" ? <div className="checklist-rows">{documents.map(([code,label]) => <article key={code} className={`checklist-row${selectedDocuments.has(code) ? " is-selected" : ""}`}>
-              <div className="checklist-row-main"><label><input type="checkbox" checked={selectedDocuments.has(code)} onChange={(event) => toggleDocument(code, event.target.checked)}/><span>{label}</span></label>{code !== "none" ? <button type="button" className={`follow-up-toggle${documentFollowUps.has(code) ? " is-active" : ""}`} aria-pressed={documentFollowUps.has(code)} onClick={() => toggleDocumentFollowUp(code)}>{documentFollowUps.has(code) ? "− پیگیری" : "+ پیگیری"}</button> : null}</div>
+              <div className="checklist-row-main"><label><input type="checkbox" checked={selectedDocuments.has(code)} onChange={(event) => toggleDocument(code, event.target.checked)}/><span>{label}</span></label>{code !== "none" ? <button type="button" className={`follow-up-toggle${documentFollowUps.has(code) ? " is-active" : ""}`} aria-pressed={documentFollowUps.has(code)} aria-label={`${documentFollowUps.has(code) ? "حذف" : "افزودن"} پیگیری ${label}`} onClick={() => toggleDocumentFollowUp(code)}>{documentFollowUps.has(code) ? "− پیگیری" : "+ پیگیری"}</button> : null}</div>
               {selectedDocuments.has(code) && ["insurance", "fuel_card", "technical_inspection"].includes(code) ? openDocumentEditor === code ? <div className="document-inline-editor">
                 {code === "insurance" ? <PersianDateTimeField name="insuranceExpiresOnEditor" label="تاریخ پایان بیمه‌نامه (در صورت معلوم بودن)" initial={new Date()} required={false} dateOnly startEmpty={!insuranceExpiry} onValueChange={setInsuranceExpiry} onConfirmed={() => setOpenDocumentEditor(null)}/> : null}
                 {code === "technical_inspection" ? <PersianDateTimeField name="technicalInspectionExpiresOnEditor" label="تاریخ پایان معاینه فنی" initial={new Date()} dateOnly startEmpty={!inspectionExpiry} onValueChange={setInspectionExpiry} onConfirmed={() => setOpenDocumentEditor(null)}/> : null}
@@ -1186,7 +1196,6 @@ function IntakeEditDialog({ dossier, onClose, onSaved }: { dossier: Dossier; onC
   const documentOptions = [["vehicle_card","کارت خودرو"],["green_title","برگ سبز"],["insurance","بیمه‌نامه"],["fuel_card","کارت سوخت"],["technical_inspection","معاینه فنی"],["contract","وکالت‌نامه یا مبایعه‌نامه"],["none","هیچ مدرکی دریافت نشد"]] as const;
   const belongingOptions = [["main_key","کلید اصلی"],["spare_key","کلید یدک"],["remote","دزدگیر"],["spare_tire","لاستیک زاپاس"],["jack","جک"],["rod","میله"],["wheel_wrench","آچار چرخ"],["none","هیچ اقلامی دریافت نشد"]] as const;
   const visualFiles = intake.files.filter((file) => file.contentType.startsWith("image/") || file.contentType.startsWith("video/"));
-  const mediaBusy = newMedia.some((item) => item.networkInFlight || item.derivativeInFlight || item.preparationStatus === "pending");
   const markDirty = () => { setDirty(true); saveKeyRef.current = null; };
   useEffect(() => {
     if (!dirty) return;
@@ -1286,14 +1295,16 @@ function IntakeEditDialog({ dossier, onClose, onSaved }: { dossier: Dossier; onC
   };
   const addMedia = async (file?: File) => {
     if (!file) return;
-    const kind = file.type.startsWith("image/") ? "image" : file.type.startsWith("video/") ? "video" : null;
-    if (!kind) { setError("فقط عکس یا فیلم پذیرش انتخاب کنید"); return; }
+    setError("");
+    const contentType = typeof file.type === "string" ? file.type.split(";", 1)[0].trim().toLowerCase() : "";
+    const kind = contentType.startsWith("image/") ? "image" : contentType.startsWith("video/") ? "video" : null;
+    if (!kind) { setError(contentType ? "فقط عکس یا فیلم پذیرش انتخاب کنید" : "نوع فایل قابل بررسی نیست؛ فایل را دوباره انتخاب کنید"); return; }
     const category = kind === "video" ? "intake_video" : mediaCategory;
-    const limit = kind === "image" ? INTAKE_PHOTO_MAX_BYTES : INTAKE_VIDEO_MAX_BYTES;
-    if (file.size < 1 || file.size > limit) { setError(kind === "image" ? "حجم عکس نباید بیشتر از ۱۵ مگابایت باشد" : "حجم فیلم نباید بیشتر از ۵۰ مگابایت باشد"); return; }
     const activeBytes = visualFiles.filter((item) => !filesToDelete.has(item.fileKey) && item.mediaCategory !== category).reduce((sum, item) => sum + item.sizeBytes, 0);
     const newBytes = newMedia.filter((item) => item.category !== category).reduce((sum, item) => sum + item.file.size, 0);
-    if (activeBytes + newBytes + file.size > INTAKE_TOTAL_MAX_BYTES) { setError("مجموع رسانه‌های پذیرش نباید بیشتر از ۲۵۰ مگابایت باشد"); return; }
+    let sizeBytes = 0;
+    try { sizeBytes = validateIntakeMediaSelection(file, kind, activeBytes + newBytes).sizeBytes; }
+    catch (caught) { setError(caught instanceof Error ? caught.message : "فایل انتخاب‌شده معتبر نیست"); return; }
     const localId = crypto.randomUUID();
     const uploadKey = crypto.randomUUID();
     const previous = newMedia.find((entry) => entry.category === category);
@@ -1302,7 +1313,7 @@ function IntakeEditDialog({ dossier, onClose, onSaved }: { dossier: Dossier; onC
       catch (caught) { setError(caught instanceof Error ? caught.message : "پاک‌سازی فایل قبلی کامل نشد"); return; }
     }
     const item: IntakeMediaItem = { localId, idempotencyKey: uploadKey, category, kind, file, durationSeconds: null,
-      status: "uploading", progress: 0, totalBytes: file.size, loadedBytes: 0, preparationStatus: "pending",
+      status: "uploading", progress: 0, totalBytes: sizeBytes, loadedBytes: 0, preparationStatus: "pending",
       networkInFlight: false, derivativeInFlight: false };
     markDirty(); setError(""); setNewMedia((current) => [...current.filter((entry) => entry.category !== category), item]);
     setFilesToDelete((current) => new Set([...current, ...visualFiles.filter((entry) => entry.mediaCategory === category).map((entry) => entry.fileKey)]));
@@ -1362,9 +1373,9 @@ function IntakeEditDialog({ dossier, onClose, onSaved }: { dossier: Dossier; onC
     <label><span>رنگ خودرو</span><select name="color" required defaultValue={colorCodeForLabel(dossier.vehicle.color)}>{VEHICLE_COLOR_OPTIONS.map(([code,label]) => <option value={code} key={code}>{label}</option>)}</select></label>
     <PersianDateTimeField name="openedAtEdit" label="تاریخ و ساعت ورود" initial={intake.occurredAt || `${intake.businessDate}T12:00:00+03:30`}
       initialTimeIncluded={intake.timeProvided} optionalTime onValueChange={markDirty}/>
-    <fieldset className="checklist edit-checklist wide"><legend>مدارک دریافتی</legend>{documentOptions.map(([code,label]) => <div className="edit-checklist-row" key={code}><div className="edit-checklist-main"><label><input type="checkbox" checked={documents.has(code)} onChange={(event) => setDocuments(exclusive(documents, code, event.target.checked))}/><span>{label}</span></label>{code !== "none" ? <button type="button" className={`follow-up-toggle${followUps.has(code) ? " is-active" : ""}`} onClick={() => { const next = new Set(followUps); if (next.has(code)) next.delete(code); else next.add(code); setFollowUps(next); markDirty(); }}>{followUps.has(code) ? "− پیگیری" : "+ پیگیری"}</button> : null}</div>{documents.has(code) && code === "insurance" ? <PersianDateTimeField name="insuranceEdit" label="تاریخ پایان بیمه‌نامه" initial={intake.insuranceExpiresOn || new Date()} initialValue={insuranceExpiry || undefined} dateOnly required={false} startEmpty={!insuranceExpiry} onValueChange={(value) => { setInsuranceExpiry(value); markDirty(); }}/> : null}{documents.has(code) && code === "fuel_card" ? <label className="wide"><span>رمز جدید کارت سوخت</span><input type="password" inputMode="numeric" maxLength={4} value={fuelPin} onChange={(event) => setFuelPin(toLatinDigits(event.target.value).replace(/\D/g, "").slice(0, 4))} placeholder={intake.fuelCardPinSet ? "برای حفظ رمز فعلی خالی بگذارید" : "چهار رقم"}/></label> : null}{documents.has(code) && code === "technical_inspection" ? <PersianDateTimeField name="inspectionEdit" label="تاریخ پایان معاینه فنی" initial={intake.technicalInspectionExpiresOn || new Date()} initialValue={inspectionExpiry || undefined} dateOnly startEmpty={!inspectionExpiry} onValueChange={(value) => { setInspectionExpiry(value); markDirty(); }}/> : null}</div>)}</fieldset>
+    <fieldset className="checklist edit-checklist wide"><legend>مدارک دریافتی</legend>{documentOptions.map(([code,label]) => <div className="edit-checklist-row" key={code}><div className="edit-checklist-main"><label><input type="checkbox" checked={documents.has(code)} onChange={(event) => setDocuments(exclusive(documents, code, event.target.checked))}/><span>{label}</span></label>{code !== "none" ? <button type="button" className={`follow-up-toggle${followUps.has(code) ? " is-active" : ""}`} aria-pressed={followUps.has(code)} aria-label={`${followUps.has(code) ? "حذف" : "افزودن"} پیگیری ${label}`} onClick={() => { const next = new Set(followUps); if (next.has(code)) next.delete(code); else next.add(code); setFollowUps(next); markDirty(); }}>{followUps.has(code) ? "− پیگیری" : "+ پیگیری"}</button> : null}</div>{documents.has(code) && code === "insurance" ? <PersianDateTimeField name="insuranceEdit" label="تاریخ پایان بیمه‌نامه" initial={intake.insuranceExpiresOn || new Date()} initialValue={insuranceExpiry || undefined} dateOnly required={false} startEmpty={!insuranceExpiry} onValueChange={(value) => { setInsuranceExpiry(value); markDirty(); }}/> : null}{documents.has(code) && code === "fuel_card" ? <label className="wide"><span>رمز جدید کارت سوخت</span><input type="password" inputMode="numeric" maxLength={4} value={fuelPin} onChange={(event) => setFuelPin(toLatinDigits(event.target.value).replace(/\D/g, "").slice(0, 4))} placeholder={intake.fuelCardPinSet ? "برای حفظ رمز فعلی خالی بگذارید" : "چهار رقم"}/></label> : null}{documents.has(code) && code === "technical_inspection" ? <PersianDateTimeField name="inspectionEdit" label="تاریخ پایان معاینه فنی" initial={intake.technicalInspectionExpiresOn || new Date()} initialValue={inspectionExpiry || undefined} dateOnly startEmpty={!inspectionExpiry} onValueChange={(value) => { setInspectionExpiry(value); markDirty(); }}/> : null}</div>)}</fieldset>
     <fieldset className="checklist wide"><legend>اقلام همراه خودرو</legend>{belongingOptions.map(([code,label]) => <label key={code}><input type="checkbox" checked={belongings.has(code)} onChange={(event) => setBelongings(exclusive(belongings, code, event.target.checked))}/><span>{label}</span></label>)}</fieldset>
-    <section className="edit-media wide"><h3>عکس‌ها و فیلم‌ها</h3><div className="edit-existing-media">{visualFiles.map((file) => <article className={filesToDelete.has(file.fileKey) ? "is-removed" : ""} key={file.fileKey}><span><b>{mediaCategoryLabel(file.mediaCategory)}</b><small>{formatFileBytes(file.sizeBytes)}</small></span><button type="button" className="danger" disabled={mediaBusy} onClick={() => { markDirty(); setFilesToDelete((current) => { const next = new Set(current); if (next.has(file.fileKey)) next.delete(file.fileKey); else next.add(file.fileKey); return next; }); }}>{filesToDelete.has(file.fileKey) ? "برگرداندن" : "حذف از پرونده"}</button></article>)}</div><div className="edit-media-picker"><label><span>دسته رسانه</span><select value={mediaCategory} disabled={mediaBusy} onChange={(event) => setMediaCategory(event.target.value)}>{INTAKE_PHOTO_GROUPS.flatMap(([, , categories]) => categories).map(([code,label]) => <option value={code} key={code}>{label}</option>)}<option value="intake_video">فیلم پذیرش</option></select></label><label className={`secondary${mediaBusy ? " is-disabled" : ""}`}>افزودن یا جایگزینی<input type="file" disabled={mediaBusy} accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" onChange={(event) => void addMedia(event.target.files?.[0])}/></label></div>{newMedia.map((item) => <div className="edit-upload-progress" key={item.localId}><LocalMediaPreview file={item.file} previewFile={item.previewFile} kind={item.kind} label={mediaCategoryLabel(item.category)}/><span><b>{mediaCategoryLabel(item.category)} · {formatFileBytes(item.file.size)}</b><small>{uploadStatusLabel(item, item.kind)}</small>{["uploading","verifying"].includes(item.status) ? <><small>{formatFileBytes(item.loadedBytes || 0)} از {formatFileBytes(item.totalBytes || item.file.size)} — {fa.format(item.progress)}٪</small><small>{formatUploadSpeed(item.bytesPerSecond)} • {item.etaSeconds == null ? "در حال محاسبه زمان…" : `حدود ${fa.format(Math.max(1, Math.ceil(item.etaSeconds)))} ثانیه باقی‌مانده`}</small></> : null}</span><progress max="100" value={item.progress}/><div>{item.status === "failed" ? <button type="button" className="secondary" onClick={() => void processEditMedia(item)}>تلاش مجدد</button> : null}<button type="button" className="danger" disabled={Boolean(item.networkInFlight || item.derivativeInFlight || item.preparationStatus === "pending")} onClick={() => void removeNewMedia(item)}>حذف فایل</button></div>{item.status === "failed" ? <small className="form-error">{item.error}</small> : null}</div>)}</section>
+    <section className="edit-media wide"><h3>عکس‌ها و فیلم‌ها</h3><div className="edit-existing-media">{visualFiles.map((file) => <article className={filesToDelete.has(file.fileKey) ? "is-removed" : ""} key={file.fileKey}><span><b>{mediaCategoryLabel(file.mediaCategory)}</b><small>{formatFileBytes(file.sizeBytes)}</small></span><button type="button" className="danger" onClick={() => { markDirty(); setFilesToDelete((current) => { const next = new Set(current); if (next.has(file.fileKey)) next.delete(file.fileKey); else next.add(file.fileKey); return next; }); }}>{filesToDelete.has(file.fileKey) ? "برگرداندن" : "حذف از پرونده"}</button></article>)}</div><div className="edit-media-picker"><label><span>دسته رسانه</span><select value={mediaCategory} onChange={(event) => setMediaCategory(event.target.value)}>{INTAKE_PHOTO_GROUPS.flatMap(([, , categories]) => categories).map(([code,label]) => <option value={code} key={code}>{label}</option>)}<option value="intake_video">فیلم پذیرش</option></select></label><label className="secondary">افزودن یا جایگزینی<input type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" onChange={(event) => { const input = event.currentTarget; const file = input.files?.[0]; input.value = ""; void addMedia(file); }}/></label></div>{newMedia.map((item) => <div className="edit-upload-progress" key={item.localId}><LocalMediaPreview previewFile={item.previewFile} kind={item.kind} label={mediaCategoryLabel(item.category)}/><span><b>{mediaCategoryLabel(item.category)} · {formatFileBytes(item.file.size)}</b><small>{uploadStatusLabel(item, item.kind)}</small>{["uploading","verifying"].includes(item.status) ? <><small>{formatFileBytes(item.loadedBytes || 0)} از {formatFileBytes(item.totalBytes || item.file.size)} — {fa.format(item.progress)}٪</small><small>{formatUploadSpeed(item.bytesPerSecond)} • {item.etaSeconds == null ? "در حال محاسبه زمان…" : `حدود ${fa.format(Math.max(1, Math.ceil(item.etaSeconds)))} ثانیه باقی‌مانده`}</small></> : null}</span><progress max="100" value={item.progress}/><div>{item.status === "failed" ? <button type="button" className="secondary" onClick={() => void processEditMedia(item)}>تلاش مجدد</button> : null}<button type="button" className="danger" disabled={Boolean(item.networkInFlight || item.derivativeInFlight || item.preparationStatus === "pending")} onClick={() => void removeNewMedia(item)}>حذف فایل</button></div>{item.status === "failed" ? <small className="form-error">{item.error}</small> : null}</div>)}</section>
     <label className="wide"><span>توضیحات پذیرش</span><textarea rows={5} maxLength={3000} value={description} onChange={(event) => setDescription(event.target.value)}/></label></fieldset>
     {error ? <div className="form-error wide" role="alert">{error}</div> : null}<footer className="editor-actions wide"><button type="button" className="secondary" onClick={close}>انصراف</button><button className="primary" disabled={saving || newMedia.some((item) => !["staged","confirmed"].includes(item.status))}>{saving ? "در حال ذخیره…" : "ذخیره تغییرات"}</button></footer>
   </form></section></div>;

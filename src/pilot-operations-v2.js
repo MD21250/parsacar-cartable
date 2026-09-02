@@ -17,19 +17,58 @@ const INTAKE_PHOTO_CATEGORIES = new Set(["front", "rear", "driver_side", "passen
 const INTAKE_DERIVATIVE_KINDS = new Set(["thumbnail", "poster"]);
 
 function mp4DurationSeconds(buffer) {
-  const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
-  for (let index = 4; index + 32 <= bytes.length; index += 1) {
-    if (bytes[index] !== 0x6d || bytes[index + 1] !== 0x76 || bytes[index + 2] !== 0x68 || bytes[index + 3] !== 0x64) continue;
-    const version = bytes[index + 4];
-    const timeScaleOffset = version === 1 ? index + 24 : index + 16;
-    const durationOffset = version === 1 ? index + 28 : index + 20;
-    if (durationOffset + (version === 1 ? 8 : 4) > bytes.length) return null;
+  const typeAt = (offset) => String.fromCharCode(
+    view.getUint8(offset), view.getUint8(offset + 1), view.getUint8(offset + 2), view.getUint8(offset + 3),
+  );
+  const boxAt = (offset, end) => {
+    if (offset + 8 > end) return null;
+    let size = view.getUint32(offset);
+    const type = typeAt(offset + 4);
+    let headerSize = 8;
+    if (size === 1) {
+      if (offset + 16 > end) return null;
+      const extended = view.getBigUint64(offset + 8);
+      if (extended > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+      size = Number(extended);
+      headerSize = 16;
+    } else if (size === 0) {
+      size = end - offset;
+    }
+    if (size < headerSize || offset + size > end) return null;
+    return { type, size, headerSize };
+  };
+  const movieHeaderDuration = (offset, end) => {
+    if (offset + 20 > end) return null;
+    const version = view.getUint8(offset);
+    if (version !== 0 && version !== 1) return null;
+    const timeScaleOffset = version === 1 ? offset + 20 : offset + 12;
+    const durationOffset = version === 1 ? offset + 24 : offset + 16;
+    if (durationOffset + (version === 1 ? 8 : 4) > end) return null;
     const timeScale = view.getUint32(timeScaleOffset);
     const duration = version === 1 ? Number(view.getBigUint64(durationOffset)) : view.getUint32(durationOffset);
     return timeScale > 0 && duration > 0 ? duration / timeScale : null;
+  };
+  const findDuration = (start, end, insideMovie = false) => {
+    for (let offset = start; offset + 8 <= end;) {
+      const box = boxAt(offset, end);
+      if (!box) return null;
+      const payloadStart = offset + box.headerSize;
+      const boxEnd = offset + box.size;
+      if (box.type === "mvhd" && (insideMovie || start === 0)) return movieHeaderDuration(payloadStart, boxEnd);
+      if (box.type === "moov") {
+        const duration = findDuration(payloadStart, boxEnd, true);
+        if (duration != null) return duration;
+      }
+      offset = boxEnd;
+    }
+    return null;
+  };
+  try {
+    return findDuration(0, buffer.byteLength);
+  } catch {
+    return null;
   }
-  return null;
 }
 
 function ebmlValue(bytes, index) {
@@ -449,6 +488,44 @@ function baseContentType(value) {
   return clean(value, 100).toLowerCase().split(";", 1)[0].trim();
 }
 
+function validatedFileSize(file) {
+  if (typeof file?.size !== "number" || !Number.isSafeInteger(file.size) || file.size < 0) {
+    throw new PilotOpsV2Error("P0_FILE_SIZE_METADATA_INVALID", 400, "اطلاعات حجم فایل معتبر یا قابل خواندن نیست");
+  }
+  if (file.size === 0) {
+    throw new PilotOpsV2Error("P0_FILE_SIZE_INVALID", 400, "فایل انتخاب‌شده خالی است");
+  }
+  return file.size;
+}
+
+export function validateStagedIntakeMediaMetadata(file, mediaCategoryInput) {
+  const sizeBytes = validatedFileSize(file);
+  const contentType = baseContentType(file?.type);
+  const mediaCategory = required(mediaCategoryInput, "دسته فایل پذیرش", 40);
+  if (!FILE_TYPES.has(contentType)) {
+    throw new PilotOpsV2Error("P0_FILE_TYPE_INVALID", 415, "نوع این فایل مجاز نیست");
+  }
+  if (contentType.startsWith("image/")) {
+    if (!INTAKE_PHOTO_CATEGORIES.has(mediaCategory)) {
+      throw new PilotOpsV2Error("P0_INTAKE_MEDIA_CATEGORY_INVALID", 400, "دسته عکس پذیرش معتبر نیست");
+    }
+    if (sizeBytes > MAX_INTAKE_PHOTO_BYTES) {
+      throw new PilotOpsV2Error("P0_INTAKE_PHOTO_SIZE_INVALID", 413, "حجم هر عکس پذیرش باید حداکثر ۱۵ مگابایت باشد");
+    }
+    return { kind: "image", contentType, mediaCategory, sizeBytes };
+  }
+  if (contentType.startsWith("video/")) {
+    if (mediaCategory !== "intake_video") {
+      throw new PilotOpsV2Error("P0_INTAKE_MEDIA_CATEGORY_INVALID", 400, "دسته فیلم پذیرش معتبر نیست");
+    }
+    if (sizeBytes > MAX_INTAKE_VIDEO_BYTES) {
+      throw new PilotOpsV2Error("P0_INTAKE_VIDEO_SIZE_INVALID", 413, "فیلم پذیرش باید حداکثر ۵۰ مگابایت باشد");
+    }
+    return { kind: "video", contentType, mediaCategory, sizeBytes };
+  }
+  throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TYPE_INVALID", 415, "در صف پذیرش فقط عکس یا فیلم مجاز است");
+}
+
 function decodeMetadataText(value, fallback = "") {
   try { return decodeURIComponent(String(value || fallback)); } catch { return String(fallback); }
 }
@@ -565,34 +642,108 @@ export async function verifyStagedIntakeMedia(env, actor, submissionKeyInput, ma
   return true;
 }
 
+const RAW_STAGE_FORMAT = "raw-binary-v1";
+
+function rawStageHeader(request, name, maxLength, label, { optional = false } = {}) {
+  const value = request.headers.get(name);
+  if (value == null || value === "") {
+    if (optional) return "";
+    throw new PilotOpsV2Error("P0_RAW_UPLOAD_HEADER_REQUIRED", 400, `${label} در درخواست فایل ارسال نشده است`);
+  }
+  if (value.length > maxLength || /[\r\n\u0000]/.test(value)) {
+    throw new PilotOpsV2Error("P0_RAW_UPLOAD_HEADER_INVALID", 400, `${label} در درخواست فایل معتبر نیست`);
+  }
+  return value;
+}
+
+function decodedRawFileName(value) {
+  let decoded;
+  try { decoded = decodeURIComponent(value); } catch {
+    throw new PilotOpsV2Error("P0_RAW_UPLOAD_HEADER_INVALID", 400, "نام فایل در درخواست معتبر نیست");
+  }
+  return safeFileName(decoded);
+}
+
+async function stagedUploadInput(request) {
+  const rawFormat = request.headers.get("x-p0-upload-format");
+  if (rawFormat == null) {
+    let form;
+    try { form = await request.formData(); } catch {
+      throw new PilotOpsV2Error("P0_MULTIPART_REQUIRED", 400, "فایل ارسال نشده است");
+    }
+    return {
+      submissionKey: form.get("submissionKey"), uploadKey: form.get("uploadKey"),
+      file: form.get("file"), mediaCategory: form.get("mediaCategory"),
+      durationSeconds: form.get("durationSeconds"), derivativeKind: form.get("derivativeKind"),
+      parentUploadKey: form.get("parentUploadKey"),
+    };
+  }
+  if (rawFormat !== RAW_STAGE_FORMAT) {
+    throw new PilotOpsV2Error("P0_RAW_UPLOAD_FORMAT_INVALID", 400, "نسخه ارسال مستقیم فایل پشتیبانی نمی‌شود");
+  }
+  const contentTypeHeader = request.headers.get("content-type");
+  if (!contentTypeHeader) {
+    throw new PilotOpsV2Error("P0_FILE_TYPE_REQUIRED", 400, "نوع فایل در درخواست ارسال نشده است");
+  }
+  if (contentTypeHeader.length > 100) {
+    throw new PilotOpsV2Error("P0_FILE_TYPE_INVALID", 415, "نوع این فایل مجاز نیست");
+  }
+  const contentType = baseContentType(contentTypeHeader);
+  if (!contentType) {
+    throw new PilotOpsV2Error("P0_FILE_TYPE_REQUIRED", 400, "نوع فایل در درخواست ارسال نشده است");
+  }
+  const submissionKey = rawStageHeader(request, "x-p0-submission-key", 180, "کلید پیش‌نویس");
+  const uploadKey = rawStageHeader(request, "x-p0-upload-key", 180, "کلید فایل");
+  const fileName = decodedRawFileName(rawStageHeader(request, "x-p0-file-name", 2048, "نام فایل"));
+  const mediaCategory = rawStageHeader(request, "x-p0-media-category", 40, "دسته فایل پذیرش");
+  const durationSeconds = rawStageHeader(request, "x-p0-duration-seconds", 30, "مدت فیلم", { optional: true });
+  const derivativeKind = rawStageHeader(request, "x-p0-derivative-kind", 20, "نوع پیش‌نمایش", { optional: true });
+  const parentUploadKey = rawStageHeader(request, "x-p0-parent-upload-key", 180, "کلید فایل اصلی", { optional: true });
+  // A single materialization keeps the 50 MiB ceiling safely below the Worker
+  // memory budget; wrapping request.blob() and then copying to ArrayBuffer would
+  // retain two complete representations while hashing and writing to R2.
+  const bytes = await request.arrayBuffer();
+  const file = {
+    name: fileName,
+    type: contentType,
+    size: bytes.byteLength,
+    arrayBuffer: async () => bytes,
+  };
+  return {
+    submissionKey, uploadKey, file, mediaCategory, durationSeconds, derivativeKind, parentUploadKey,
+  };
+}
+
 async function stageOperationFile(request, env, actor) {
   requireCapability(actor, "p0.operation_file.write");
   requireCapability(actor, "p0.intake.details.write");
   if (!env.FILES?.put || !env.FILES?.head || !env.FILES?.list) {
     throw new PilotOpsV2Error("P0_FILE_STORAGE_UNAVAILABLE", 503, "فضای نگهداری فایل در دسترس نیست");
   }
-  let form;
-  try { form = await request.formData(); } catch { throw new PilotOpsV2Error("P0_MULTIPART_REQUIRED", 400, "فایل ارسال نشده است"); }
-  const submissionKey = stableClientKey(form.get("submissionKey"), "کلید پیش‌نویس");
-  const uploadKey = stableClientKey(form.get("uploadKey"), "کلید فایل");
-  const derivativeKind = clean(form.get("derivativeKind"), 20).toLowerCase() || null;
+  const input = await stagedUploadInput(request);
+  const submissionKey = stableClientKey(input.submissionKey, "کلید پیش‌نویس");
+  const uploadKey = stableClientKey(input.uploadKey, "کلید فایل");
+  const derivativeKind = clean(input.derivativeKind, 20).toLowerCase() || null;
   const parentUploadKey = derivativeKind
-    ? stableClientKey(form.get("parentUploadKey"), "کلید فایل اصلی") : uploadKey;
+    ? stableClientKey(input.parentUploadKey, "کلید فایل اصلی") : uploadKey;
   if (derivativeKind && !INTAKE_DERIVATIVE_KINDS.has(derivativeKind)) {
     throw new PilotOpsV2Error("P0_DERIVATIVE_KIND_INVALID", 400, "نوع پیش‌نمایش فایل معتبر نیست");
   }
-  const file = form.get("file");
+  const file = input.file;
   if (!file || typeof file.arrayBuffer !== "function") throw new PilotOpsV2Error("P0_FILE_REQUIRED", 400, "یک فایل انتخاب کنید");
-  if (file.size < 1) throw new PilotOpsV2Error("P0_FILE_SIZE_INVALID", 413, "فایل انتخاب‌شده خالی است");
+  const fileSize = validatedFileSize(file);
   const paths = await draftObjectPaths(actor, submissionKey, parentUploadKey);
-  const bytes = await file.arrayBuffer();
   const contentType = baseContentType(file.type);
-  const contentSha256 = await sha256(bytes);
 
   if (derivativeKind) {
-    if (contentType !== "image/webp" || file.size > MAX_DERIVATIVE_BYTES || !hasMediaSignature(bytes, contentType)) {
+    if (contentType !== "image/webp" || fileSize > MAX_DERIVATIVE_BYTES) {
       throw new PilotOpsV2Error("P0_DERIVATIVE_INVALID", 413, "پیش‌نمایش باید WebP و حداکثر ۲۵۶ کیلوبایت باشد");
     }
+    const bytes = await file.arrayBuffer();
+    if (!hasMediaSignature(bytes, contentType)) {
+      throw new PilotOpsV2Error("P0_DERIVATIVE_INVALID", 415, "محتوای پیش‌نمایش با نوع فایل مطابقت ندارد");
+    }
+    const contentSha256 = await sha256(bytes);
     const original = await env.FILES.head(paths.original);
     if (!original) throw new PilotOpsV2Error("P0_STAGED_ORIGINAL_REQUIRED", 409, "ابتدا فایل اصلی را ارسال کنید");
     const originalType = String(original.customMetadata?.contentType || "");
@@ -601,10 +752,10 @@ async function stageOperationFile(request, env, actor) {
       throw new PilotOpsV2Error("P0_DERIVATIVE_KIND_MISMATCH", 400, "پیش‌نمایش با نوع فایل اصلی سازگار نیست");
     }
     const derivativeKey = paths[derivativeKind];
-    const requestFingerprint = await fingerprint({ derivativeKind, parentUploadKey, contentType, size: file.size, contentSha256 });
+    const requestFingerprint = await fingerprint({ derivativeKind, parentUploadKey, contentType, size: fileSize, contentSha256 });
     const existing = await env.FILES.head(derivativeKey);
     if (existing) {
-      if (Number(existing.size) !== file.size || existing.customMetadata?.fingerprint !== requestFingerprint) {
+      if (Number(existing.size) !== fileSize || existing.customMetadata?.fingerprint !== requestFingerprint) {
         throw new PilotOpsV2Error("P0_IDEMPOTENCY_CONFLICT", 409, "این کلید پیش‌نمایش قبلاً برای فایل متفاوتی استفاده شده است");
       }
       return noStore(stagedFilePayload({ ...existing.customMetadata, sizeBytes: existing.size }, paths,
@@ -614,65 +765,59 @@ async function stageOperationFile(request, env, actor) {
       httpMetadata: { contentType: "image/webp" },
       customMetadata: {
         fingerprint: requestFingerprint, sha256: contentSha256, contentType: "image/webp",
-        sizeBytes: String(file.size), derivativeKind, parentSha256: String(original.customMetadata?.sha256 || ""),
+        sizeBytes: String(fileSize), derivativeKind, parentSha256: String(original.customMetadata?.sha256 || ""),
         fileNameEncoded: encodeURIComponent(safeFileName(file.name)), uploadKey: parentUploadKey,
       },
       sha256: contentSha256,
     });
     const verified = await env.FILES.head(derivativeKey);
     if (!verified || !verified.version || !(verified.etag || verified.httpEtag)
-      || Number(verified.size) !== file.size || verified.customMetadata?.fingerprint !== requestFingerprint) {
+      || Number(verified.size) !== fileSize || verified.customMetadata?.fingerprint !== requestFingerprint) {
       throw new PilotOpsV2Error("P0_FILE_STORAGE_FAILED", 502, "ثبت و تأیید پیش‌نمایش کامل نشد");
     }
     return noStore(stagedFilePayload({ ...verified.customMetadata, sizeBytes: verified.size }, paths, { derivativeKind }), 201);
   }
 
-  const mediaCategory = required(form.get("mediaCategory"), "دسته فایل پذیرش", 40);
+  const metadata = validateStagedIntakeMediaMetadata(file, input.mediaCategory);
+  const { mediaCategory } = metadata;
+  const declaredDurationText = metadata.kind === "video" ? clean(input.durationSeconds, 30) : "";
+  const declaredDuration = declaredDurationText ? Number(declaredDurationText) : null;
+  if (declaredDuration != null
+    && (!Number.isFinite(declaredDuration) || declaredDuration <= 0 || declaredDuration > 90)) {
+    throw new PilotOpsV2Error("P0_INTAKE_VIDEO_DURATION_INVALID", 400, "فیلم پذیرش باید قابل بررسی و حداکثر ۹۰ ثانیه باشد");
+  }
+  const bytes = await file.arrayBuffer();
   let durationSeconds = null;
-  if (contentType.startsWith("image/")) {
-    if (!INTAKE_PHOTO_CATEGORIES.has(mediaCategory)) {
-      throw new PilotOpsV2Error("P0_INTAKE_MEDIA_CATEGORY_INVALID", 400, "دسته عکس پذیرش معتبر نیست");
-    }
-    if (file.size > MAX_INTAKE_PHOTO_BYTES) {
-      throw new PilotOpsV2Error("P0_INTAKE_PHOTO_SIZE_INVALID", 413, "حجم هر عکس پذیرش باید حداکثر ۱۵ مگابایت باشد");
-    }
+  if (metadata.kind === "image") {
     if (!hasMediaSignature(bytes, contentType)) throw new PilotOpsV2Error("P0_INTAKE_MEDIA_SIGNATURE_INVALID", 415, "محتوای عکس با نوع فایل مطابقت ندارد");
-  } else if (contentType.startsWith("video/")) {
-    if (!FILE_TYPES.has(contentType) || mediaCategory !== "intake_video" || file.size > MAX_INTAKE_VIDEO_BYTES) {
-      throw new PilotOpsV2Error("P0_INTAKE_VIDEO_SIZE_INVALID", 413, "فیلم پذیرش باید معتبر و حداکثر ۵۰ مگابایت باشد");
-    }
-    const declaredDurationText = clean(form.get("durationSeconds"), 30);
-    const declaredDuration = declaredDurationText ? Number(declaredDurationText) : null;
+  } else {
     durationSeconds = videoDurationSeconds(bytes, contentType);
     if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 90
-      || (declaredDuration != null && (!Number.isFinite(declaredDuration) || declaredDuration <= 0
-        || declaredDuration > 90 || Math.abs(durationSeconds - declaredDuration) > 2))) {
+      || (declaredDuration != null && Math.abs(durationSeconds - declaredDuration) > 2)) {
       throw new PilotOpsV2Error("P0_INTAKE_VIDEO_DURATION_INVALID", 400, "فیلم پذیرش باید قابل بررسی و حداکثر ۹۰ ثانیه باشد");
     }
     if (!hasMediaSignature(bytes, contentType)) throw new PilotOpsV2Error("P0_INTAKE_MEDIA_SIGNATURE_INVALID", 415, "محتوای فیلم با نوع فایل مطابقت ندارد");
-  } else {
-    throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TYPE_INVALID", 415, "در صف پذیرش فقط عکس یا فیلم مجاز است");
   }
-  if (!FILE_TYPES.has(contentType)) throw new PilotOpsV2Error("P0_FILE_TYPE_INVALID", 415, "نوع این فایل مجاز نیست");
+  const contentSha256 = await sha256(bytes);
   const fileName = safeFileName(file.name);
-  const requestFingerprint = await fingerprint({ submissionKey, uploadKey, fileName, contentType, size: file.size,
+  const requestFingerprint = await fingerprint({ submissionKey, uploadKey, fileName, contentType, size: fileSize,
     contentSha256, mediaCategory, durationSeconds });
   const existing = await env.FILES.head(paths.original);
   if (existing) {
-    if (Number(existing.size) !== file.size || existing.customMetadata?.fingerprint !== requestFingerprint) {
+    if (Number(existing.size) !== fileSize || existing.customMetadata?.fingerprint !== requestFingerprint) {
       throw new PilotOpsV2Error("P0_IDEMPOTENCY_CONFLICT", 409, "این کلید فایل قبلاً برای محتوای متفاوتی استفاده شده است");
     }
     return noStore(stagedFilePayload({ ...existing.customMetadata, sizeBytes: existing.size }, paths, { replayed: true }));
   }
   const currentDraftBytes = await listedDraftOriginalBytes(env.FILES, paths.prefix, paths.original);
-  if (currentDraftBytes + file.size > MAX_INTAKE_MEDIA_BYTES) {
+  if (currentDraftBytes + fileSize > MAX_INTAKE_MEDIA_BYTES) {
     throw new PilotOpsV2Error("P0_INTAKE_MEDIA_TOTAL_INVALID", 413, "مجموع رسانه‌های هر پذیرش باید حداکثر ۲۵۰ مگابایت باشد");
   }
   await env.FILES.put(paths.original, bytes, {
     httpMetadata: { contentType: file.type },
     customMetadata: {
       fingerprint: requestFingerprint, sha256: contentSha256, contentType: file.type,
-      baseContentType: contentType, sizeBytes: String(file.size), mediaCategory,
+      baseContentType: contentType, sizeBytes: String(fileSize), mediaCategory,
       ...(durationSeconds ? { durationSeconds: String(durationSeconds) } : {}),
       fileNameEncoded: encodeURIComponent(fileName), uploadKey, draftId: paths.draftId,
       createdBySubjectId: actor.subjectId, organizationId: actor.organizationId,
@@ -681,7 +826,7 @@ async function stageOperationFile(request, env, actor) {
   });
   const verified = await env.FILES.head(paths.original);
   if (!verified || !verified.version || !(verified.etag || verified.httpEtag)
-    || Number(verified.size) !== file.size || verified.customMetadata?.fingerprint !== requestFingerprint) {
+    || Number(verified.size) !== fileSize || verified.customMetadata?.fingerprint !== requestFingerprint) {
     throw new PilotOpsV2Error("P0_FILE_STORAGE_FAILED", 502, "ثبت و تأیید فایل کامل نشد");
   }
   return noStore(stagedFilePayload({ ...verified.customMetadata, sizeBytes: verified.size }, paths), 201);

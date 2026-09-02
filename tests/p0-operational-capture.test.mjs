@@ -5,6 +5,7 @@ import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
 import { handleP0Api } from "../src/p0-operational-capture.js";
+import { validateStagedIntakeMediaMetadata } from "../src/pilot-operations-v2.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const drizzleDir = path.join(root, "drizzle");
@@ -107,7 +108,7 @@ function seedSubject(raw, subjectId, roleId, scopeKind = "organization", objectI
     .run(`scope-${subjectId}`, membershipId, scopeKind, objectId, "2026-01-01T00:00:00.000Z");
 }
 
-async function call(env, subjectId, pathname, { method = "GET", body, key, form, requestHeaders } = {}) {
+async function call(env, subjectId, pathname, { method = "GET", body, key, form, rawBody, requestHeaders } = {}) {
   if (pathname === "/api/p0/vehicles" && method === "POST" && body && key) {
     const staged = [];
     for (const [index, item] of (Array.isArray(body.media) ? body.media : []).entries()) {
@@ -143,6 +144,7 @@ async function call(env, subjectId, pathname, { method = "GET", body, key, form,
   const headers = new Headers(requestHeaders);
   let requestBody;
   if (form) requestBody = form;
+  else if (rawBody != null) requestBody = rawBody;
   else if (body != null) { headers.set("content-type", "application/json"); requestBody = JSON.stringify(body); }
   if (key) headers.set("idempotency-key", key);
   const response = await handleP0Api(new Request(`https://staging.example.test${pathname}`, { method, headers, body: requestBody }), env, { id: subjectId, fullName: `کاربر مصنوعی ${subjectId}` });
@@ -189,6 +191,95 @@ function syntheticWebp() {
   return bytes;
 }
 
+function sizedJpeg(sizeBytes) {
+  const bytes = Buffer.alloc(sizeBytes);
+  syntheticJpeg().copy(bytes, 0);
+  return bytes;
+}
+
+function sizedMp4(sizeBytes, durationSeconds = 45) {
+  const bytes = Buffer.alloc(sizeBytes);
+  syntheticMp4(durationSeconds).copy(bytes, 0);
+  return bytes;
+}
+
+function mp4Box(type, payload) {
+  const bytes = Buffer.alloc(8 + payload.length);
+  bytes.writeUInt32BE(bytes.length, 0);
+  bytes.write(type, 4, "ascii");
+  payload.copy(bytes, 8);
+  return bytes;
+}
+
+function boxedMp4WithMdatDecoy(actualDurationSeconds) {
+  const ftyp = mp4Box("ftyp", Buffer.from("isom\0\0\0\0", "binary"));
+  const decoy = Buffer.alloc(24);
+  decoy.write("mvhd", 0, "ascii");
+  decoy.writeUInt8(0, 4);
+  decoy.writeUInt32BE(1000, 16);
+  decoy.writeUInt32BE(30 * 1000, 20);
+  const movieHeaderPayload = Buffer.alloc(20);
+  movieHeaderPayload.writeUInt8(0, 0);
+  movieHeaderPayload.writeUInt32BE(1000, 12);
+  movieHeaderPayload.writeUInt32BE(actualDurationSeconds * 1000, 16);
+  return Buffer.concat([ftyp, mp4Box("mdat", decoy), mp4Box("moov", mp4Box("mvhd", movieHeaderPayload))]);
+}
+
+test("staged media metadata accepts exact byte boundaries and distinguishes missing size from oversize", () => {
+  const photoCases = [171, 43 * 1024, 996 * 1024, Math.round(1.8 * 1024 * 1024), 15 * 1024 * 1024];
+  for (const size of photoCases) {
+    assert.deepEqual(validateStagedIntakeMediaMetadata({ size, type: "image/jpeg" }, "front"), {
+      kind: "image", contentType: "image/jpeg", mediaCategory: "front", sizeBytes: size,
+    });
+  }
+  const fortyMiB = 40 * 1024 * 1024;
+  assert.deepEqual(validateStagedIntakeMediaMetadata({ size: fortyMiB, type: "video/mp4" }, "intake_video"), {
+    kind: "video", contentType: "video/mp4", mediaCategory: "intake_video", sizeBytes: fortyMiB,
+  });
+  const fiftyMiB = 50 * 1024 * 1024;
+  assert.equal(validateStagedIntakeMediaMetadata({ size: fiftyMiB, type: "video/mp4" }, "intake_video").sizeBytes, fiftyMiB);
+
+  assert.throws(
+    () => validateStagedIntakeMediaMetadata({ size: 15 * 1024 * 1024 + 1, type: "image/jpeg" }, "front"),
+    (error) => error?.code === "P0_INTAKE_PHOTO_SIZE_INVALID" && error.status === 413,
+  );
+  assert.throws(
+    () => validateStagedIntakeMediaMetadata({ size: fiftyMiB + 1, type: "video/mp4" }, "intake_video"),
+    (error) => error?.code === "P0_INTAKE_VIDEO_SIZE_INVALID" && error.status === 413,
+  );
+  for (const size of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, 1.5, -1]) {
+    assert.throws(
+      () => validateStagedIntakeMediaMetadata({ size, type: "image/jpeg" }, "front"),
+      (error) => error?.code === "P0_FILE_SIZE_METADATA_INVALID" && error.status === 400,
+    );
+  }
+  assert.throws(
+    () => validateStagedIntakeMediaMetadata({ size: 171, type: "" }, "front"),
+    (error) => error?.code === "P0_FILE_TYPE_INVALID" && error.status === 415,
+  );
+  assert.throws(
+    () => validateStagedIntakeMediaMetadata({ size: 0, type: "image/jpeg" }, "front"),
+    (error) => error?.code === "P0_FILE_SIZE_INVALID" && error.status === 400,
+  );
+});
+
+test("intake manifest rejects a total above 250 MiB before any D1 or R2 mutation", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-total-limit", "ROLE-OPERATIONS");
+  const media = Array.from({ length: 6 }, (_, index) => ({
+    kind: "video", category: "intake_video", contentType: "video/mp4", durationSeconds: 45,
+    uploadKey: `synthetic-total-upload-${index}`, sizeBytes: 50 * 1024 * 1024,
+  }));
+  const response = await call(env, "synthetic-total-limit", "/api/p0/vehicles", {
+    method: "POST", key: "synthetic-total-limit", body: completeIntake({ media }),
+  });
+  assert.equal(response.status, 413);
+  assert.equal(response.body.error.code, "P0_INTAKE_MEDIA_TOTAL_INVALID");
+  assert.equal(env.raw.prepare("SELECT COUNT(*) count FROM vehicles").get().count, 0);
+  assert.equal(env.FILES.totalObjects(), 0);
+  env.raw.close();
+});
+
 function operationFileForm(sourceKind, sourceKey, type = "audio/webm", name = "synthetic-audio.webm", options = {}) {
   const form = new FormData();
   form.set("sourceKind", sourceKind);
@@ -223,6 +314,163 @@ function stagedDerivativeForm(submissionKey, uploadKey, derivativeKind, content 
   form.set("file", new Blob([content], { type: "image/webp" }), `${derivativeKind}.webp`);
   return form;
 }
+
+function rawStageHeaders(submissionKey, uploadKey, type, name, options = {}) {
+  const headers = {
+    "content-type": type,
+    "x-p0-upload-format": "raw-binary-v1",
+    "x-p0-submission-key": submissionKey,
+    "x-p0-upload-key": uploadKey,
+    "x-p0-file-name": encodeURIComponent(name),
+    "x-p0-media-category": options.mediaCategory || (type.startsWith("video/") ? "intake_video" : "front"),
+  };
+  if (options.durationSeconds != null) headers["x-p0-duration-seconds"] = String(options.durationSeconds);
+  if (options.derivativeKind) headers["x-p0-derivative-kind"] = options.derivativeKind;
+  if (options.parentUploadKey) headers["x-p0-parent-upload-key"] = options.parentUploadKey;
+  return headers;
+}
+
+test("raw-binary-v1 staging accepts a 171-byte image and replays the same verified object identity", async () => {
+  const env = database();
+  seedSubject(env.raw, "synthetic-raw-small", "ROLE-OPERATIONS");
+  const bytes = Buffer.concat([syntheticPng(), Buffer.alloc(171 - syntheticPng().length)]);
+  const headers = rawStageHeaders("raw-small-submission", "raw-small-upload", "image/png", "tiny-camera.png");
+  const first = await call(env, "synthetic-raw-small", "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: bytes, requestHeaders: headers,
+  });
+  assert.equal(first.status, 201);
+  assert.equal(first.body.draftFile.sizeBytes, 171);
+  assert.equal(first.body.draftFile.contentType, "image/png");
+  assert.equal(first.body.draftFile.fileName, "tiny-camera.png");
+  assert.equal(first.body.draftFile.uploadKey, "raw-small-upload");
+  assert.match(first.body.draftFile.objectIdentity, /^P0-INTAKE-UPLOAD-[0-9a-f]{32}$/);
+  assert.equal(env.FILES.drafts.size, 1);
+
+  const replay = await call(env, "synthetic-raw-small", "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: bytes, requestHeaders: headers,
+  });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.replayed, true);
+  assert.equal(replay.body.draftFile.objectIdentity, first.body.draftFile.objectIdentity);
+  assert.equal(env.FILES.drafts.size, 1);
+
+  const derivative = await call(env, "synthetic-raw-small", "/api/p0/operation-files/stage", {
+    method: "PUT",
+    rawBody: syntheticWebp(),
+    requestHeaders: rawStageHeaders("raw-small-submission", "raw-small-upload-thumbnail", "image/webp", "tiny-camera-thumb.webp", {
+      mediaCategory: "front", derivativeKind: "thumbnail", parentUploadKey: "raw-small-upload",
+    }),
+  });
+  assert.equal(derivative.status, 201);
+  assert.equal(derivative.body.draftFile.derivativeKind, "thumbnail");
+  assert.equal(derivative.body.draftFile.objectIdentity, first.body.draftFile.objectIdentity);
+  assert.equal(env.FILES.drafts.size, 2);
+  env.raw.close();
+});
+
+test("raw-binary-v1 staging enforces exact photo and video byte boundaries", async () => {
+  const subjectId = "synthetic-raw-boundaries";
+
+  const photoEnv = database();
+  seedSubject(photoEnv.raw, subjectId, "ROLE-OPERATIONS");
+  const exactPhoto = await call(photoEnv, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: sizedJpeg(15 * 1024 * 1024),
+    requestHeaders: rawStageHeaders("raw-photo-boundary", "raw-photo-exact", "image/jpeg", "exact.jpg"),
+  });
+  assert.equal(exactPhoto.status, 201);
+  assert.equal(exactPhoto.body.draftFile.sizeBytes, 15 * 1024 * 1024);
+  const oversizedPhoto = await call(photoEnv, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: sizedJpeg(15 * 1024 * 1024 + 1),
+    requestHeaders: rawStageHeaders("raw-photo-boundary", "raw-photo-over", "image/jpeg", "over.jpg"),
+  });
+  assert.equal(oversizedPhoto.status, 413);
+  assert.equal(oversizedPhoto.body.error.code, "P0_INTAKE_PHOTO_SIZE_INVALID");
+  assert.equal(photoEnv.FILES.drafts.size, 1);
+  photoEnv.FILES.drafts.clear();
+  photoEnv.raw.close();
+
+  const videoEnv = database();
+  seedSubject(videoEnv.raw, subjectId, "ROLE-OPERATIONS");
+  const fortyMiBVideo = await call(videoEnv, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: sizedMp4(40 * 1024 * 1024, 45),
+    requestHeaders: rawStageHeaders("raw-video-forty", "raw-video-forty", "video/mp4", "forty.mp4", { durationSeconds: 45 }),
+  });
+  assert.equal(fortyMiBVideo.status, 201);
+  assert.equal(fortyMiBVideo.body.draftFile.sizeBytes, 40 * 1024 * 1024);
+  assert.equal(fortyMiBVideo.body.draftFile.durationSeconds, 45);
+  videoEnv.FILES.drafts.clear();
+
+  const exactVideo = await call(videoEnv, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: sizedMp4(50 * 1024 * 1024, 45),
+    requestHeaders: rawStageHeaders("raw-video-boundary", "raw-video-exact", "video/mp4", "exact.mp4", { durationSeconds: 45 }),
+  });
+  assert.equal(exactVideo.status, 201);
+  assert.equal(exactVideo.body.draftFile.sizeBytes, 50 * 1024 * 1024);
+  videoEnv.FILES.drafts.clear();
+
+  const oversizedVideo = await call(videoEnv, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: sizedMp4(50 * 1024 * 1024 + 1, 45),
+    requestHeaders: rawStageHeaders("raw-video-boundary", "raw-video-over", "video/mp4", "over.mp4", { durationSeconds: 45 }),
+  });
+  assert.equal(oversizedVideo.status, 413);
+  assert.equal(oversizedVideo.body.error.code, "P0_INTAKE_VIDEO_SIZE_INVALID");
+  assert.equal(videoEnv.FILES.drafts.size, 0);
+  videoEnv.raw.close();
+});
+
+test("raw-binary-v1 staging differentiates missing headers, missing MIME, invalid MIME, and empty data", async () => {
+  const env = database();
+  const subjectId = "synthetic-raw-errors";
+  seedSubject(env.raw, subjectId, "ROLE-OPERATIONS");
+  const base = rawStageHeaders("raw-errors-submission", "raw-errors-upload", "image/png", "errors.png");
+
+  const missingHeader = { ...base };
+  delete missingHeader["x-p0-upload-key"];
+  const missingHeaderResponse = await call(env, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: syntheticPng(), requestHeaders: missingHeader,
+  });
+  assert.equal(missingHeaderResponse.status, 400);
+  assert.equal(missingHeaderResponse.body.error.code, "P0_RAW_UPLOAD_HEADER_REQUIRED");
+
+  const missingType = { ...base };
+  delete missingType["content-type"];
+  const missingTypeResponse = await call(env, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: syntheticPng(), requestHeaders: missingType,
+  });
+  assert.equal(missingTypeResponse.status, 400);
+  assert.equal(missingTypeResponse.body.error.code, "P0_FILE_TYPE_REQUIRED");
+
+  const invalidTypeResponse = await call(env, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: syntheticPng(), requestHeaders: { ...base, "content-type": "application/pdf" },
+  });
+  assert.equal(invalidTypeResponse.status, 415);
+  assert.equal(invalidTypeResponse.body.error.code, "P0_INTAKE_MEDIA_TYPE_INVALID");
+
+  const emptyResponse = await call(env, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT", rawBody: Buffer.alloc(0), requestHeaders: base,
+  });
+  assert.equal(emptyResponse.status, 400);
+  assert.equal(emptyResponse.body.error.code, "P0_FILE_SIZE_INVALID");
+  assert.equal(env.FILES.totalObjects(), 0);
+  env.raw.close();
+});
+
+test("raw video duration ignores mvhd-like bytes inside mdat and validates the real movie header", async () => {
+  const env = database();
+  const subjectId = "synthetic-raw-mp4-boxes";
+  seedSubject(env.raw, subjectId, "ROLE-OPERATIONS");
+  const response = await call(env, subjectId, "/api/p0/operation-files/stage", {
+    method: "PUT",
+    rawBody: boxedMp4WithMdatDecoy(91),
+    requestHeaders: rawStageHeaders("raw-boxes-submission", "raw-boxes-upload", "video/mp4", "duration.mp4", {
+      mediaCategory: "intake_video",
+    }),
+  });
+  assert.equal(response.status, 400);
+  assert.equal(response.body.error.code, "P0_INTAKE_VIDEO_DURATION_INVALID");
+  assert.equal(env.FILES.totalObjects(), 0);
+  env.raw.close();
+});
 
 async function stageVisualFixture(env, subjectId, submissionKey, uploadKey, {
   kind = "image", contentType = "image/jpeg", category = "front", durationSeconds = null, variant = 0,
@@ -751,9 +999,12 @@ test("staging accepts valid image and video signatures but rejects content-type 
   const jpeg = await stageVisualFixture(env, "synthetic-media-signature", submissionKey, "valid-jpeg-upload");
   assert.equal(jpeg.contentType, "image/jpeg");
   const png = await call(env, "synthetic-media-signature", "/api/p0/operation-files/stage", {
-    method: "PUT", form: stagedOperationFileForm(submissionKey, "valid-png-upload", "image/png", "valid.png"),
+    method: "PUT", form: stagedOperationFileForm(submissionKey, "valid-png-upload", "image/png", "valid.png", {
+      content: Buffer.concat([syntheticPng(), Buffer.alloc(171 - syntheticPng().length)]),
+    }),
   });
   assert.equal(png.status, 201);
+  assert.equal(png.body.draftFile.sizeBytes, 171);
   const video = await call(env, "synthetic-media-signature", "/api/p0/operation-files/stage", {
     method: "PUT", form: stagedOperationFileForm(submissionKey, "valid-video-upload", "video/mp4", "valid.mp4", {
       mediaCategory: "intake_video", durationSeconds: 37,
@@ -761,6 +1012,14 @@ test("staging accepts valid image and video signatures but rejects content-type 
   });
   assert.equal(video.status, 201);
   assert.equal(video.body.draftFile.durationSeconds, 37);
+
+  const tooLongVideo = await call(env, "synthetic-media-signature", "/api/p0/operation-files/stage", {
+    method: "PUT", form: stagedOperationFileForm(submissionKey, "too-long-video-upload", "video/mp4", "too-long.mp4", {
+      mediaCategory: "intake_video", durationSeconds: 91,
+    }),
+  });
+  assert.equal(tooLongVideo.status, 400);
+  assert.equal(tooLongVideo.body.error.code, "P0_INTAKE_VIDEO_DURATION_INVALID");
 
   const objectsBeforeSpoof = env.FILES.totalObjects();
   const spoofed = await call(env, "synthetic-media-signature", "/api/p0/operation-files/stage", {

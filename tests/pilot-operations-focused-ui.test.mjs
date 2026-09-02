@@ -81,6 +81,18 @@ test("intake media starts measured staging immediately and client/server limits 
 
   assert.match(intakeMedia, /new XMLHttpRequest\(\)/);
   assert.match(intakeMedia, /request\.open\("PUT", "\/api\/p0\/operation-files\/stage"\)/);
+  const stageClient = intakeMedia.slice(
+    intakeMedia.indexOf("export function stageIntakeFile"),
+    intakeMedia.indexOf("export async function discardStagedIntakeFile"),
+  );
+  assert.match(stageClient, /setRequestHeader\("x-p0-upload-format", "raw-binary-v1"\)/);
+  assert.match(stageClient, /setRequestHeader\("x-p0-submission-key", options\.submissionKey\)/);
+  assert.match(stageClient, /setRequestHeader\("x-p0-upload-key", options\.uploadKey\)/);
+  assert.match(stageClient, /request\.send\(options\.file\)/);
+  assert.doesNotMatch(stageClient, /new FormData\(\)/);
+  assert.match(mediaApi, /const RAW_STAGE_FORMAT = "raw-binary-v1"/);
+  assert.match(mediaApi, /const bytes = await request\.arrayBuffer\(\)/);
+  assert.match(mediaApi, /size: bytes\.byteLength/);
   assert.match(intakeMedia, /request\.upload\.onprogress/);
   assert.match(intakeMedia, /bytesPerSecond:/);
   assert.match(intakeMedia, /etaSeconds:/);
@@ -90,6 +102,13 @@ test("intake media starts measured staging immediately and client/server limits 
   assert.match(workspace, /formatUploadSpeed\(item\.bytesPerSecond\)/);
   assert.match(workspace, /queueReason:\s*navigator\.onLine\s*\?\s*"concurrency"\s*:\s*"offline"/);
   assert.match(workspace, /item\.queueReason === "offline" \? "در صف ارسال — آفلاین" : "در صف ارسال — محدودیت هم‌زمانی"/);
+  assert.match(workspace, /const mediaDraftCheckpoint = useMemo\(\(\) => media\.map/);
+  assert.match(workspace, /fuelPin, mediaDraftCheckpoint, audio, serverResult/);
+  const checkpointSource = workspace.slice(
+    workspace.indexOf("const mediaDraftCheckpoint = useMemo"),
+    workspace.indexOf("const formFields = () =>", workspace.indexOf("const mediaDraftCheckpoint = useMemo")),
+  );
+  assert.doesNotMatch(checkpointSource, /item\.(?:progress|loadedBytes|totalBytes|bytesPerSecond|etaSeconds)/);
   assert.match(workspace, /finalizePending/);
   assert.match(workspace, /status:\s*"confirmed"/);
   assert.match(intakeDraft, /"preparing"\s*\|\s*"queued"\s*\|\s*"uploading"\s*\|\s*"verifying"\s*\|\s*"staged"\s*\|\s*"confirmed"\s*\|\s*"failed"/);
@@ -101,6 +120,16 @@ test("media previews are derivative-first, originals are demand-loaded, and vide
   assert.match(intakeMedia, /blob\.size > 100 \* 1024/);
   assert.match(intakeMedia, /createVideoPoster/);
   assert.match(intakeMedia, /video\.preload = "metadata"/);
+
+  const localPreview = componentSource("LocalMediaPreview", "IntakeMediaSection");
+  assert.match(localPreview, /previewFile \? URL\.createObjectURL\(previewFile\) : ""/);
+  assert.match(localPreview, /if \(!url\)/);
+  assert.doesNotMatch(localPreview, /URL\.createObjectURL\(file\)/);
+
+  const intakeSlot = componentSource("IntakeMediaSection", "AudioRecorder");
+  assert.match(intakeSlot, /onError\(""\)[\s\S]*validateIntakeMediaSelection\(file, kind, totalBytes, replacingBytes\)/);
+  assert.match(intakeSlot, /input\.value = ""/);
+  assert.doesNotMatch(intakeSlot, /type="file"[^>]*\bmultiple\b/);
 
   const gallery = componentSource("DossierMediaGallery", "DeleteVehicleDialog");
   assert.match(gallery, /const preview = image \? file\.thumbnailHref : video \? file\.posterHref : null/);
@@ -115,6 +144,13 @@ test("media previews are derivative-first, originals are demand-loaded, and vide
   assert.match(mediaApi, /"content-range"/);
   assert.match(mediaApi, /representation === "thumbnail"/);
   assert.match(mediaApi, /representation === "poster"/);
+});
+
+test("document follow-up remains a compact secondary action and is absent for the none option", () => {
+  const intake = componentSource("VehicleIntake", "TaskDesk");
+  assert.match(intake, /code !== "none" \? <button[^>]*className=\{`follow-up-toggle/);
+  assert.match(css, /\.follow-up-toggle\s*\{[^}]*width:\s*auto[^}]*max-width:\s*min\(104px, 33%\)[^}]*height:\s*34px/s);
+  assert.match(css, /\.checklist-row-main label\s*\{[^}]*flex:\s*1 1 auto[^}]*font-weight:\s*800/s);
 });
 
 test("the dossier is tabbed, responsive master-detail, and exposes real edit and guarded disposition flows", () => {
